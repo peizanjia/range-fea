@@ -1,0 +1,164 @@
+"""Build and run the bounded nonlinear native-FE/ROM benchmark inside this checkout."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+
+
+ROOT = Path(__file__).resolve().parents[3]
+BENCHMARK = Path(__file__).resolve().parent
+MODULE_ROOT = ROOT / "src/range-workflow/python"
+
+
+def under(value, base):
+    path = value.resolve()
+    if path == base or not path.is_relative_to(base):
+        raise ValueError(f"Path must be below {base}: {path}")
+    return path
+
+
+def read_make_flags(path, name):
+    prefix = name + " ="
+    for line in path.read_text().splitlines():
+        if line.startswith(prefix):
+            return shlex.split(line[len(prefix):].strip())
+    raise ValueError(f"Missing {name} in {path}")
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def inventory(paths):
+    return {str(path.resolve()): sha256(path) for path in paths}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--libraries", type=Path, default=ROOT / "build/linux-review")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--build", type=Path, default=ROOT / "build/nonlinear-piezo-20261119")
+    parser.add_argument("--python", type=Path, default=ROOT / "artifacts/piezo-current-20261105/python/bin/python3")
+    parser.add_argument("--reuse-build", action="store_true")
+    parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--sensor-only", action="store_true", help="Use the benchmark sensor-only feedback configuration")
+    arguments = parser.parse_args()
+    libraries = arguments.libraries.resolve()
+    default_name = "nonlinear-sensor" if arguments.sensor_only else "nonlinear"
+    output = under(arguments.output or ROOT / "artifacts/coursework-innovations-20261119" / default_name,
+                   ROOT / "artifacts")
+    build = under(arguments.build, ROOT / "build")
+    if not arguments.verify_only and output.exists() and any(output.iterdir()):
+        raise ValueError("Native runs require a fresh output directory. Choose --output or use --verify-only.")
+    runtime = arguments.python.resolve()
+    if not runtime.is_file():
+        raise ValueError(f"Missing selected NumPy/SciPy Python runtime: {runtime}")
+    temporary = under(output / "tmp", output)
+    for path in (output, build, temporary):
+        path.mkdir(parents=True, exist_ok=True)
+    environment = os.environ.copy()
+    environment.update(PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+    for variable in ("TMPDIR", "TMP", "TEMP"):
+        environment[variable] = str(temporary)
+    profile = under(output / "profile", output)
+    for name, suffix in (("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
+                         ("XDG_CACHE_HOME", "cache"), ("XDG_STATE_HOME", "state"),
+                         ("XDG_RUNTIME_DIR", "run"), ("HOME", "home"), ("USERPROFILE", "home")):
+        path = under(profile / suffix, profile)
+        path.mkdir(parents=True, exist_ok=True)
+        environment[name] = str(path)
+    Path(environment["XDG_RUNTIME_DIR"]).chmod(0o700)
+    executable = build / "nonlinear_benchmark"
+    source = BENCHMARK / "benchmark.cpp"
+    build_receipt = build / "linked-inputs.json"
+    python_files = [runtime, BENCHMARK / "run.py", BENCHMARK / "rom.py", BENCHMARK / "verify.py",
+                    *sorted((MODULE_ROOT / "range_workflow").rglob("*.py"))]
+    python_inputs = inventory(python_files)
+    native_arguments = ["--sensor-only"] if arguments.sensor_only else []
+    archives = [libraries / group / f"lib{group}.a" for group in
+                ("range-application-lib", "range-solver-lib", "range-model-lib", "range-base-lib", "TetGen")]
+    linked_inputs = None
+    if not arguments.verify_only:
+        flags = libraries / "range-application-lib/CMakeFiles/range-application-lib.dir/flags.make"
+        compile_inputs = [source, flags, *archives]
+        compile_identity = inventory(compile_inputs)
+        if not arguments.reuse_build:
+            defines = read_make_flags(flags, "CXX_DEFINES")
+            qt_flags = shlex.split(subprocess.check_output(
+                ["pkg-config", "--cflags", "--libs", "Qt6Core", "Qt6Gui", "Qt6Network"], text=True))
+            includes = [f"-I{ROOT / 'src' / group / 'include'}" for group in
+                        ("range-application-lib", "range-solver-lib", "range-model-lib", "range-base-lib")]
+            command = ["c++", "-std=c++20", "-O2", "-fopenmp", *defines, *includes,
+                       f"-I{ROOT / 'src/TetGen'}", str(source), "-o", str(executable),
+                       *map(str, archives), *qt_flags, "-lcrypto"]
+            with (output / "build.log").open("w") as log:
+                subprocess.run(command, check=True, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
+            if inventory(compile_inputs) != compile_identity:
+                raise RuntimeError("Native benchmark sources or archives changed during compilation")
+            linked_inputs = {"compile_inputs": compile_identity, "executable_sha256": sha256(executable)}
+            build_receipt.write_text(json.dumps(linked_inputs, indent=2) + "\n", encoding="utf-8")
+        else:
+            linked_inputs = json.loads(build_receipt.read_text(encoding="utf-8"))
+            if linked_inputs != {"compile_inputs": compile_identity, "executable_sha256": sha256(executable)}:
+                raise RuntimeError("The reused native executable or its recorded build inputs have changed. Rebuild it.")
+        for kind in ("none", "LQR", "MPC"):
+            with (output / f"{kind}-export.log").open("w") as log:
+                subprocess.run([str(executable), str(output), kind, str(runtime),
+                                str(MODULE_ROOT), "--export-only", *native_arguments],
+                               check=True, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
+        # The independently controlled ROM must pass before any native FE integration.
+        with (output / "rom-first.log").open("w") as log:
+            subprocess.run([str(runtime), "-B", str(ROOT / "scripts/benchmark/nonlinear-piezo/rom.py"), str(output)],
+                           check=True, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
+        processes = []
+        try:
+            for kind in ("none", "LQR", "MPC"):
+                log = (output / f"{kind}.log").open("w")
+                process = subprocess.Popen([str(executable), str(output), kind, str(runtime),
+                                            str(MODULE_ROOT), *native_arguments],
+                                           cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
+                processes.append((kind, process, log))
+            failures = []
+            for kind, process, log in processes:
+                code = process.wait()
+                log.close()
+                if code:
+                    failures.append(f"{kind} exited {code}")
+            if failures:
+                raise RuntimeError("; ".join(failures))
+        finally:
+            for _, process, log in processes:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait()
+                log.close()
+    with (output / "rom.log").open("w") as log:
+        subprocess.run([str(runtime), "-B", str(ROOT / "scripts/benchmark/nonlinear-piezo/rom.py"), str(output)],
+                       check=True, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
+    with (output / "verify.log").open("w") as log:
+        subprocess.run([str(runtime), "-B", str(ROOT / "scripts/benchmark/nonlinear-piezo/verify.py"), str(output)],
+                       check=True, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
+    if inventory(python_files) != python_inputs:
+        raise RuntimeError("Python benchmark inputs changed during the run")
+    identities = {
+        "sourceCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        "python_inputs": python_inputs,
+        "execution": "verify-only" if arguments.verify_only else "native-and-verification",
+    }
+    if linked_inputs is not None:
+        identities["native_build"] = linked_inputs
+    receipt_name = "verification-identities.json" if arguments.verify_only else "identities.json"
+    (output / receipt_name).write_text(json.dumps(identities, indent=2) + "\n", encoding="utf-8")
+    # Empty task-owned profiles and temporary paths are reproducible.
+    for path in (temporary, *sorted(profile.glob("*")), profile):
+        if path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+    print(output / "verification.json")
+
+
+if __name__ == "__main__":
+    main()

@@ -33,6 +33,7 @@
 - [2026-11-07-residual-repair · 残差驱动诊断与修复路线提案](rounds/2026-11-07-residual-repair/README.md)
 - [2026-11-07-manual-gui · 不依赖助手的手动GUI全流程优化](rounds/2026-11-07-manual-gui/README.md)
 - [2026-11-11-repository-organization · 按历史目标实体整理仓库](rounds/2026-11-11-repository-organization/README.md)
+- [2026-11-19-coursework-innovations · 目标导向加密、压电闭环、参数辨识与弧长法](rounds/2026-11-19-coursework-innovations/README.md)
 
 ## 留在目录外的明确例外
 
