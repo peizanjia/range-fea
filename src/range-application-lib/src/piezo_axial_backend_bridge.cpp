@@ -20,20 +20,20 @@
 namespace {
 using V=std::vector<double>;
 void require(bool ok,const char *message){if(!ok)throw std::invalid_argument(message);}
-double finite(double v){require(std::isfinite(v),"Native backend nonfinite numeric value");return v;}
+double checkedFinite(double v){require(std::isfinite(v),"Native backend nonfinite numeric value");return v;}
 QByteArray canonical(const QJsonObject &o){return QJsonDocument(o).toJson(QJsonDocument::Compact);}
 QJsonObject object(const QByteArray &bytes,const char *label){
     QJsonParseError e;const auto d=QJsonDocument::fromJson(bytes,&e);
     if(e.error!=QJsonParseError::NoError || !d.isObject())throw std::invalid_argument(label);return d.object();
 }
-QJsonArray array(const V &v){QJsonArray a;for(double x:v)a.append(finite(x));return a;}
+QJsonArray array(const V &v){QJsonArray a;for(double x:v)a.append(checkedFinite(x));return a;}
 QJsonArray matrix(const V &v,size_t rows,size_t cols){
     require(v.size()==rows*cols,"Native backend matrix shape mismatch");QJsonArray a;
-    for(size_t i=0;i<rows;++i){QJsonArray row;for(size_t j=0;j<cols;++j)row.append(finite(v[i*cols+j]));a.append(row);}return a;
+    for(size_t i=0;i<rows;++i){QJsonArray row;for(size_t j=0;j<cols;++j)row.append(checkedFinite(v[i*cols+j]));a.append(row);}return a;
 }
 V vector(const QJsonValue &value,size_t n){
     require(value.isArray(),"Backend vector missing");const auto a=value.toArray();require(size_t(a.size())==n,"Backend vector dimension mismatch");V v;
-    for(const auto &x:a){require(x.isDouble(),"Backend vector must contain numbers");v.push_back(finite(x.toDouble()));}return v;
+    for(const auto &x:a){require(x.isDouble(),"Backend vector must contain numbers");v.push_back(checkedFinite(x.toDouble()));}return v;
 }
 V dense(const QJsonValue &value,size_t n){
     require(value.isArray() && size_t(value.toArray().size())==n,"Backend C dimensions mismatch");V out;
@@ -88,7 +88,7 @@ QJsonObject initialization(const Ops &op,const Channels &o,const V &C,const V &b
     const size_t nf=columns.size();V Bforce(r*nf),Dforce(ny*nf),S(n*nf);for(size_t j=0;j<nf;++j)S[columns[j]*nf+j]=1;for(size_t i=0;i<r;++i)for(size_t j=0;j<nf;++j)Bforce[i*nf+j]=o.forceMap[i*n+columns[j]];
     return {{"op","initialize"},{"sourceFingerprint",fp},{"M",matrix(op.free.M,r,r)},{"K",matrix(op.free.K,r,r)},{"C",matrix(C,r,r)},{"B",matrix(o.B,r,m)},
         {"Lq",matrix(o.Lq,ny,r)},{"Lv",matrix(o.Lv,ny,r)},{"La",matrix(o.La,ny,r)},{"D",matrix(o.D,ny,m)},{"physicalForceDirections",matrix(S,n,nf)},{"sourceFrame",QJsonObject{{"family","axialRod"},{"frame",QJsonObject{{"origin",QJsonArray{0,0,0}},{"ex",QJsonArray{1,0,0}},{"ey",QJsonArray{0,1,0}},{"ez",QJsonArray{0,0,1}}}}}},{"Bforce",matrix(Bforce,r,nf)},{"Dforce",matrix(Dforce,ny,nf)},{"disturbanceInputs",disturbances},
-        {"initialTime",finite(time)},{"biasForce",array(bias)},{"dt",dt},{"controlEveryFESteps",double(N)},{"dofs",o.dofs},{"inputs",o.inputs},{"outputs",o.outputs},{"actuatorVoltages0",array(o.va0)},{"nodeIds",o.nodes},{"physicalComponentsPerNode",3},{"forceCatalog",catalog},
+        {"initialTime",checkedFinite(time)},{"biasForce",array(bias)},{"dt",dt},{"controlEveryFESteps",double(N)},{"dofs",o.dofs},{"inputs",o.inputs},{"outputs",o.outputs},{"actuatorVoltages0",array(o.va0)},{"nodeIds",o.nodes},{"physicalComponentsPerNode",3},{"forceCatalog",catalog},
         {"configuration",QJsonObject{{"design",design},{"controller",controller},{"excitation",excitation}}}};
 }
 V reduced(const V &full,const Ops &op){const size_t r=op.free.dofs,n=op.full.dofs;require(full.size()==n*n,"Full axial C dimensions mismatch");V out(r*r);for(size_t i=0;i<r;++i)for(size_t j=0;j<r;++j)out[i*r+j]=full[op.freeToFull[i]*n+op.freeToFull[j]];return out;}
@@ -97,15 +97,15 @@ QJsonArray readouts(const Ops &op,const Channels &o,const RStructuralTrussDynami
     QJsonArray out;for(const auto &entry:o.readouts){if(!selected.count(entry.id))continue;double value=0;
         if(entry.mechanical){const auto &v=entry.quantity=="displacement"?state.displacements:entry.quantity=="velocity"?state.velocities:state.accelerations;require(v.size()==op.full.dofs,"Native physical readout dimensions mismatch");value=v[entry.fullIndex];if(entry.quantity=="displacement")value-=op.q0[entry.fullIndex];}
         else {const auto p=std::find_if(samples.begin(),samples.end(),[&](const auto &x){return x.portId==entry.id;});require(p!=samples.end() && !p->actionRecord && p->unit==entry.unit,"Native electrical readout identity mismatch");value=p->deltaValue;}
-        out.append(QJsonObject{{"portId",entry.id},{"unit",entry.unit},{"deltaValue",finite(value)},{"actionRecord",false}});
+        out.append(QJsonObject{{"portId",entry.id},{"unit",entry.unit},{"deltaValue",checkedFinite(value)},{"actionRecord",false}});
     }return out;
 }
-V forceFeedthrough(const Ops &op,const Channels &o){const size_t r=op.free.dofs,n=op.full.dofs,ny=o.readouts.size();V out(ny*n);for(size_t row=0;row<ny;++row)for(size_t i=0;i<r;++i){require(op.free.M[i*r+i]>0,"Axial mass diagonal must be positive");for(size_t j=0;j<r;++j)if(i!=j)require(op.free.M[i*r+j]==0,"Axial native mass must be lumped");out[row*n+op.freeToFull[i]]=finite(o.La[row*r+i]/op.free.M[i*r+i]);}return out;}
+V forceFeedthrough(const Ops &op,const Channels &o){const size_t r=op.free.dofs,n=op.full.dofs,ny=o.readouts.size();V out(ny*n);for(size_t row=0;row<ny;++row)for(size_t i=0;i<r;++i){require(op.free.M[i*r+i]>0,"Axial mass diagonal must be positive");for(size_t j=0;j<r;++j)if(i!=j)require(op.free.M[i*r+j]==0,"Axial native mass must be lumped");out[row*n+op.freeToFull[i]]=checkedFinite(o.La[row*r+i]/op.free.M[i*r+i]);}return out;}
 
 void keys(const QJsonObject &o,const std::set<QString> &required,const std::set<QString> &optional={}){
     for(const auto &k:required)require(o.contains(k),"Material/member source field missing");for(auto i=o.constBegin();i!=o.constEnd();++i)require(required.count(i.key()) || optional.count(i.key()),"Unknown material/member source field");
 }
-double numeric(const QJsonObject &o,const char *key){require(o.value(key).isDouble(),"Material/member source number required");return finite(o.value(key).toDouble());}
+double numeric(const QJsonObject &o,const char *key){require(o.value(key).isDouble(),"Material/member source number required");return checkedFinite(o.value(key).toDouble());}
 QString text(const QJsonObject &o,const char *key){require(o.value(key).isString() && !o.value(key).toString().isEmpty(),"Material/member source identity required");return o.value(key).toString();}
 void closeLocal(double actual,double expected,const char *message){const double scale=std::max(std::abs(actual),std::abs(expected));require(std::isfinite(actual) && std::isfinite(expected) && (scale==0 || std::abs(actual/scale-expected/scale)<=1e-10),message);}
 template<size_t N> std::array<double,N> fixedArray(const QJsonValue &value){const auto v=vector(value,N);std::array<double,N> out;std::copy(v.begin(),v.end(),out.begin());return out;}
@@ -140,7 +140,7 @@ void certifyMaterials(const QJsonObject &recipe,const RModel &model,const RStruc
         const auto &left=system.referenceNodes[member.node1],&right=system.referenceNodes[member.node2];
         const double length=std::hypot(right[0]-left[0],right[1]-left[1],right[2]-left[2]);require(length>0 && std::isfinite(length),"Member original chord invalid");
         const auto *actualLine=[&]{for(uint line=0;line<model.getNLines();++line){const auto &group=model.getLine(line);for(uint i=0;i<group.size();++i)if(model.getElementPhysicalId(group.get(i))==physical)return &group;}throw std::invalid_argument("Declared member line geometry missing");}();closeLocal(actualLine->getCrossArea(),area,"Declared material area differs from native mesh area");
-        const double memberMass=finite(material.density*area*length);require(memberMass>0,"Declared original member mass must be positive");mass[member.node1]=finite(mass[member.node1]+memberMass*.5);mass[member.node2]=finite(mass[member.node2]+memberMass*.5);
+        const double memberMass=checkedFinite(material.density*area*length);require(memberMass>0,"Declared original member mass must be positive");mass[member.node1]=checkedFinite(mass[member.node1]+memberMass*.5);mass[member.node2]=checkedFinite(mass[member.node2]+memberMass*.5);
         if(kind=="active"){
             require(material.piezoelectric && o.contains("portId") && o.contains("polarity"),"Active material needs piezoelectric tensors, port and polarity");const auto port=text(o,"portId");const double polarity=numeric(o,"polarity");require(polarity==1 || polarity==-1,"Active electrode polarity must be +1 or -1");
             const auto *law=std::get_if<RStructuralTrussPiezoLaw>(&member.law);require(law,"Declared active member differs from native classification");const auto expected=rStructuralPiezoCompileAxialMember(material,area,length);
@@ -151,7 +151,7 @@ void certifyMaterials(const QJsonObject &recipe,const RModel &model,const RStruc
             const auto &lineMaterial=actualLine->getMaterial();const auto densityIndex=lineMaterial.findPosition(RMaterialProperty::Density);require(densityIndex<lineMaterial.size() && !lineMaterial.get(densityIndex).empty(),"Passive/cable native density missing");
             if(kind=="passive")closeLocal(lineMaterial.get(densityIndex).get(293.15),material.density,"Passive material/native member density mismatch");
             if(kind=="cable"){const auto spec=std::find_if(native.cableMembers.begin(),native.cableMembers.end(),[&](const auto &x){return x.physicalElementId==physical;});require(spec!=native.cableMembers.end(),"Native cable source declaration missing");if(spec->massSource==RStructuralTrussMassSource::FixedMemberMass)closeLocal(spec->fixedMass,memberMass,"Cable material/native fixed mass mismatch");else closeLocal(lineMaterial.get(densityIndex).get(293.15),material.density,"Cable material/native density mismatch");}
-            const double rigidity=finite(rStructuralPiezoReduceFreeStress(material,{0},0).elasticity[0]*area);
+            const double rigidity=checkedFinite(rStructuralPiezoReduceFreeStress(material,{0},0).elasticity[0]*area);
             if(kind=="passive"){const auto *law=std::get_if<RStructuralTrussPassiveLaw>(&member.law);require(law,"Declared passive member differs from native classification");closeLocal(law->referenceLength,length,"Passive reference length differs from original geometry");closeLocal(law->axialRigidity,rigidity,"Material/native passive rigidity mismatch");}
             else {require(kind=="cable","Unknown declared member kind");const auto *law=std::get_if<RStructuralTrussCableLaw>(&member.law);require(law,"Declared cable differs from native classification");closeLocal(law->axialRigidity,rigidity,"Material/native cable rigidity mismatch");if(o.contains("initialTension")){const double tension=numeric(o,"initialTension");require(tension>=0,"Declared cable tension must be nonnegative");closeLocal(law->initialTension,tension,"Declared/native cable tension mismatch");}else require(law->initialTension==0,"Nonzero native cable tension needs explicit source initialTension");const auto *input=std::get_if<RStructuralTrussCableLength>(&adapter.initialCompleteInputs().memberInputs[found->second]);require(input,"Cable length input missing");closeLocal(input->value,length,"Cable reference length differs from original geometry");}
         }
@@ -183,7 +183,7 @@ PiezoAxialBackendBridge::Result PiezoAxialBackendBridge::create(const RModel &so
     const auto o=channels(op,mechanical);require(!o.va0.empty() || controller.value("kind").toString()=="none","A pure sensing axial source requires controller none");const size_t r=op.free.dofs,n=op.full.dofs,m=o.va0.size(),ny=o.readouts.size(),p=op.full.ports;
     for(size_t j=0;j<m;++j){const auto id=o.inputs[int(j)].toArray()[0].toString();const auto member=adapter.maps().memberByPortId.at(id);const auto *actual=std::get_if<RStructuralTrussVoltage>(&adapter.initialCompleteInputs().memberInputs.at(member));require(actual && actual->value==o.va0[j],"Initial actual actuator voltage differs from workpoint reference; separate initialApplied API required");}
     QJsonArray materials;QString materialQualification;certifyMaterials(recipe,definition,adapter,materials,materialQualification);
-    V bias(r);for(size_t i=0;i<r;++i){const auto row=op.freeToFull[i];bias[i]=finite(adapter.initialCompleteInputs().externalForces.at(row)-op.f0[row]);}
+    V bias(r);for(size_t i=0;i<r;++i){const auto row=op.freeToFull[i];bias[i]=checkedFinite(adapter.initialCompleteInputs().externalForces.at(row)-op.f0[row]);}
     auto provider=std::make_shared<PiezoNumericTransport>(python,moduleRoot);auto damping=config("damping",{{"kind","none"}});require(damping.value("kind").isString(),"Damping kind missing");QString kind=damping.value("kind").toString();
     if(kind=="uniformModal")kind="uniform";if(kind=="perMode")kind="per_mode";if(kind=="perCluster")kind="per_cluster";damping["kind"]=kind;
     require(kind=="none" || kind=="rayleigh" || kind=="uniform" || kind=="per_mode" || kind=="per_cluster" || kind=="imported","Unknown axial source damping authority");
@@ -204,7 +204,7 @@ PiezoAxialBackendBridge::Result PiezoAxialBackendBridge::create(const RModel &so
     else require(damping.size()==2 && damping.contains("zeta"),"Modal source parameters mismatch");
     V fullC(n*n),freeC(r*r);const bool modal=kind=="uniform" || kind=="per_mode" || kind=="per_cluster";
     if(kind=="imported"){require(damping.contains("imported_C"),"Imported damping requires full physical imported_C");fullC=dense(damping.value("imported_C"),n);freeC=reduced(fullC,op);damping["imported_C"]=matrix(freeC,r,r);}
-    else if(kind=="rayleigh"){require(damping.value("alpha").isDouble() && damping.value("beta").isDouble(),"Rayleigh coefficients missing");const double alpha=finite(damping.value("alpha").toDouble()),beta=finite(damping.value("beta").toDouble());require(alpha>=0 && beta>=0,"Rayleigh coefficients must be nonnegative");for(size_t i=0;i<n*n;++i)fullC[i]=finite(alpha*op.full.M[i]+beta*op.full.K[i]);freeC=reduced(fullC,op);}
+    else if(kind=="rayleigh"){require(damping.value("alpha").isDouble() && damping.value("beta").isDouble(),"Rayleigh coefficients missing");const double alpha=checkedFinite(damping.value("alpha").toDouble()),beta=checkedFinite(damping.value("beta").toDouble());require(alpha>=0 && beta>=0,"Rayleigh coefficients must be nonnegative");for(size_t i=0;i<n*n;++i)fullC[i]=checkedFinite(alpha*op.full.M[i]+beta*op.full.K[i]);freeC=reduced(fullC,op);}
     if(!requestedDamping.isUndefined())require(requestedDamping.isObject() && (requestedDamping.toObject()==damping || requestedDamping.toObject()==config("damping",{{"kind","none"}})),"Design damping override differs from source authority");
     if(modal){auto initial=initialization(op,o,freeC,bias,{{"damping",damping}},{{"kind","none"}},{{"channels",QJsonArray{}}},N,fingerprint,initialTime,dt);const auto result=provider->request(initial);freeC=dense(result.value("authoritativeC"),r);fullC=lifted(freeC,op);
         if(!clusterEnds.isUndefined()){require(kind=="per_cluster" && clusterEnds.isArray(),"clusterEnds applies only to per-cluster source authority");const auto clusters=result.value("design").toObject().value("clusters").toArray(),ends=clusterEnds.toArray();require(clusters.size()==ends.size(),"Source modal clusters differ from actual complete eigensystem");uint next=0;for(int i=0;i<clusters.size();++i){for(const auto &index:clusters[i].toArray()){require(index.isDouble() && index.toDouble()==next,"Modal cluster order invalid");++next;}require(ends[i].isDouble() && ends[i].toDouble()==next,"Source clusterEnds differs from native eigensystem");}}
@@ -221,11 +221,11 @@ PiezoAxialBackendBridge::Result PiezoAxialBackendBridge::create(const RModel &so
     for(size_t row=0;row<ny;++row){const auto values=vector(direct[int(row)],m+nf);for(size_t col=0;col<nf;++col){const auto expected=Dforce[row*nf+col],actual=values[m+col];require(std::abs(actual-expected)<=1e-10*std::max({std::abs(actual),std::abs(expected),std::numeric_limits<double>::min()}),"Backend acceleration-force direct term differs from native mass");}}
     Result output;auto &cb=output.callbacks;cb.recipeConfiguration=setup.recipeConfiguration;cb.sourceFingerprint=fingerprint;cb.authoritativeFullC=fullC;cb.controlEveryFESteps=N;
     cb.backendIdentity="range-fea/native-python-axial/v1:"+identity(provider->runtimeIdentity().toUtf8()+canonical(backendIdentity));cb.forcingIdentity=backendIdentity.value("excitationSourceHash").toString()+":"+backendIdentity.value("excitationLoadedCodeHash").toString();cb.controllerIdentity=backendIdentity.value("configurationIdentity").toString();cb.initialOpaqueControllerState=canonical(result.value("initialOpaqueState").toObject());
-    const auto envelopes=result.value("envelopes").toObject();const bool any=envelopes.value("lower").isArray() || envelopes.value("upper").isArray() || envelopes.value("deltaPerSample").isArray();if(any){require(envelopes.value("lower").isArray() && envelopes.value("upper").isArray() && envelopes.value("deltaPerSample").isArray(),"Amplitude and rate limits must be supplied together");const auto lower=vector(envelopes.value("lower"),m),upper=vector(envelopes.value("upper"),m),delta=vector(envelopes.value("deltaPerSample"),m);for(size_t i=0;i<m;++i){const double rate=finite(delta[i]/finite(N*dt));require(rate>0 && lower[i]<upper[i] && o.va0[i]>=lower[i] && o.va0[i]<=upper[i],"Axial voltage envelope invalid");cb.envelopes.push_back({lower[i],upper[i],rate});}}
+    const auto envelopes=result.value("envelopes").toObject();const bool any=envelopes.value("lower").isArray() || envelopes.value("upper").isArray() || envelopes.value("deltaPerSample").isArray();if(any){require(envelopes.value("lower").isArray() && envelopes.value("upper").isArray() && envelopes.value("deltaPerSample").isArray(),"Amplitude and rate limits must be supplied together");const auto lower=vector(envelopes.value("lower"),m),upper=vector(envelopes.value("upper"),m),delta=vector(envelopes.value("deltaPerSample"),m);for(size_t i=0;i<m;++i){const double rate=checkedFinite(delta[i]/checkedFinite(N*dt));require(rate>0 && lower[i]<upper[i] && o.va0[i]>=lower[i] && o.va0[i]<=upper[i],"Axial voltage envelope invalid");cb.envelopes.push_back({lower[i],upper[i],rate});}}
     const bool sensorOnly=controller.value("stateSource").toString(controller.value("kind").toString()=="external"?"sensor_only":"full_fe")=="sensor_only";std::set<QString> selected;
     if(controller.contains("selectedOutputs")){require(controller.value("selectedOutputs").isArray(),"Selected outputs must be an array");for(const auto &value:controller.value("selectedOutputs").toArray()){require(value.isString() && selected.insert(value.toString()).second,"Selected output ID invalid");require(std::any_of(o.readouts.begin(),o.readouts.end(),[&](const auto &x){return x.id==value.toString();}),"Selected output is not independent");}}
     if(!sensorOnly || !controller.contains("selectedOutputs"))for(const auto &x:o.readouts)selected.insert(x.id);
-    cb.perturbationForce=[provider,n](double time){return vector(provider->request({{"op","force"},{"time",finite(time)}}).value("forces"),n);};
+    cb.perturbationForce=[provider,n](double time){return vector(provider->request({{"op","force"},{"time",checkedFinite(time)}}).value("forces"),n);};
     if(excitation.value("externalSources").isArray() && !excitation.value("externalSources").toArray().isEmpty()){
         // This selection is only a query context. Accepted state lives exclusively
         // in the NativeRun transaction; neither force query nor bind commits it.
@@ -235,30 +235,30 @@ PiezoAxialBackendBridge::Result PiezoAxialBackendBridge::create(const RModel &so
             require(step.isDouble() && std::isfinite(step.toDouble()) && step.toDouble()>=0 && step.toDouble()<=1000000 && step.toDouble()==std::floor(step.toDouble()),"Frozen force ledger FE step invalid");*ledger=next;
         };
         cb.prepareFE=[provider](double time,uint step,const QByteArray &bytes){
-            const auto answer=provider->request({{"op","force"},{"time",finite(time)},{"feStep",double(step)},{"opaqueState",object(bytes,"Force candidate must be JSON")}});
+            const auto answer=provider->request({{"op","force"},{"time",checkedFinite(time)},{"feStep",double(step)},{"opaqueState",object(bytes,"Force candidate must be JSON")}});
             require(answer.value("candidateOpaqueState").isObject(),"External force omitted candidate state");return canonical(answer.value("candidateOpaqueState").toObject());
         };
         cb.perturbationForce=[provider,ledger,n,initialTime,dt](double time){
-            finite(time);const uint step=uint(ledger->value("feStep").toDouble());
-            const auto clock=[=](uint index){return index?finite(initialTime+double(index)*dt):initialTime;};
+            checkedFinite(time);const uint step=uint(ledger->value("feStep").toDouble());
+            const auto clock=[=](uint index){return index?checkedFinite(initialTime+double(index)*dt):initialTime;};
             uint boundary=0;
             if(time==initialTime)boundary=0;
             else if(time==clock(step))boundary=step;
             else if(time==clock(step+1))boundary=step+1;
-            else {const double index=finite((time-initialTime)/dt);require(index>=0 && index<=1000000,"Force ledger time outside canonical grid");boundary=uint(std::llround(index));}
+            else {const double index=checkedFinite((time-initialTime)/dt);require(index>=0 && index<=1000000,"Force ledger time outside canonical grid");boundary=uint(std::llround(index));}
             require(time==clock(boundary),"External force requires a canonical FE boundary");
             const uint interval=boundary?boundary-1:0;
-            return vector(provider->request({{"op","force"},{"time",finite(time)},{"feStep",double(interval)},{"opaqueState",*ledger},{"replayOnly",true}}).value("forces"),n);
+            return vector(provider->request({{"op","force"},{"time",checkedFinite(time)},{"feStep",double(interval)},{"opaqueState",*ledger},{"replayOnly",true}}).value("forces"),n);
         };
-        cb.intervalPerturbationForce=[provider,ledger,n](double time){return vector(provider->request({{"op","force"},{"time",finite(time)},{"feStep",ledger->value("feStep")},{"opaqueState",*ledger},{"replayOnly",true}}).value("forces"),n);};
+        cb.intervalPerturbationForce=[provider,ledger,n](double time){return vector(provider->request({{"op","force"},{"time",checkedFinite(time)},{"feStep",ledger->value("feStep")},{"opaqueState",*ledger},{"replayOnly",true}}).value("forces"),n);};
     }
     cb.propose=[provider,op,o,sensorOnly,selected,r,m](const auto &state,const auto &samples,uint completed,uint tick,const QByteArray &old){const auto opaque=object(old,"Opaque state must be JSON");require(opaque.value("feStep").toDouble()==completed && opaque.value("controlTick").toDouble()==tick,"Proposal counters differ from opaque history");QJsonObject message{{"op","propose"},{"opaqueState",opaque},{"readouts",readouts(op,o,state,samples,selected)}};
-        if(!sensorOnly){require(state.displacements.size()==op.full.dofs && state.velocities.size()==op.full.dofs,"FE physical state shape mismatch");V q(r),v(r);for(size_t i=0;i<r;++i){const auto row=op.freeToFull[i];q[i]=finite(state.displacements[row]-op.q0[row]);v[i]=state.velocities[row];}message["q"]=array(q);message["v"]=array(v);}
+        if(!sensorOnly){require(state.displacements.size()==op.full.dofs && state.velocities.size()==op.full.dofs,"FE physical state shape mismatch");V q(r),v(r);for(size_t i=0;i<r;++i){const auto row=op.freeToFull[i];q[i]=checkedFinite(state.displacements[row]-op.q0[row]);v[i]=state.velocities[row];}message["q"]=array(q);message["v"]=array(v);}
         const auto answer=provider->request(message);require(answer.value("candidateOpaqueState").isObject(),"Proposal candidate state missing");RStructuralPiezoAxialControllerProposal p;p.requestedVoltages=vector(answer.value("absoluteVoltages"),m);p.nextOpaqueState=canonical(answer.value("candidateOpaqueState").toObject());p.lastFrameBytes=canonical(answer);return p;};
     cb.postFE=[provider](const auto &,const auto &,uint completed,uint tick,const V &applied,const QByteArray &old){const auto answer=provider->request({{"op","postFE"},{"opaqueState",object(old,"Opaque state must be JSON")},{"appliedVoltages",array(applied)},{"feStep",double(completed)}});require(answer.value("candidateOpaqueState").isObject(),"postFE candidate state missing");const auto next=answer.value("candidateOpaqueState").toObject();require(next.value("controlTick").toDouble()==tick,"postFE control tick mismatch");return canonical(next);};
     cb.validateOpaque=[provider,N](const QByteArray &state,uint completed,uint tick,uint phase){require(phase==completed%N,"Axial controller FE phase mismatch");provider->request({{"op","validate"},{"opaqueState",object(state,"Opaque state must be JSON")},{"feStep",double(completed)},{"controlTick",double(tick)},{"phase","ready"}});};
     cb.validateAcceptedBoundary=[provider,m](const RStructuralPiezoAxialRunState &state){require(state.lastApplied.size()==m,"Accepted actuator dimensions mismatch");provider->request({{"op","validate"},{"opaqueState",object(state.opaqueControllerState,"Opaque state must be JSON")},{"feStep",double(state.completedFE)},{"controlTick",double(state.controlTick)},{"phase","ready"},{"appliedVoltages",array(state.lastApplied)},{"heldVoltages",array(state.heldRequested)}});};
-    V T(n*r),P(n*n);double totalMass=0;for(double mass:op.nativeSystem.nodalLumpedMass)totalMass=finite(totalMass+mass);for(size_t i=0;i<r;++i)T[op.freeToFull[i]*r+i]=1;for(size_t i=0;i<n;++i)P[i*n+i]=1;
+    V T(n*r),P(n*n);double totalMass=0;for(double mass:op.nativeSystem.nodalLumpedMass)totalMass=checkedFinite(totalMass+mass);for(size_t i=0;i<r;++i)T[op.freeToFull[i]*r+i]=1;for(size_t i=0;i<n;++i)P[i*n+i]=1;
     QJsonArray ports,nodes,members;for(size_t i=0;i<p;++i){const auto &id=op.orderedPortIds[i];const auto &catalog=adapter.piezoReadoutSetup().ports;const auto port=std::find_if(catalog.begin(),catalog.end(),[&](const auto &x){return x.portId==id;});require(port!=catalog.end(),"Export port classification missing");ports.append(QJsonObject{{"portId",id},{"role",int(port->role)},{"readout",int(port->readout)},{"unit",rStructuralPiezoReadoutUnit(port->readout)},{"actionRecord",port->readout==RStructuralPiezoReadoutMode::None},{"Cf",port->Cf},{"amplifierPolarity",port->amplifierPolarity},{"Qref",port->Qref},{"VoutBias",port->VoutBias}});}
     for(size_t i=0;i<adapter.maps().orderedPhysicalNodeIds.size();++i)nodes.append(QJsonObject{{"physicalNodeId",double(adapter.maps().orderedPhysicalNodeIds[i])},{"physicalOffset",double(3*i)},{"units",QJsonArray{"m","m","m"}},{"fixedLumpedMass",op.nativeSystem.nodalLumpedMass[i]}});
     for(const auto &member:op.nativeSystem.members)members.append(QJsonObject{{"physicalElementId",double(member.physicalElementId)},{"physicalNodeIds",QJsonArray{double(adapter.maps().orderedPhysicalNodeIds[member.node1]),double(adapter.maps().orderedPhysicalNodeIds[member.node2])}}});

@@ -1,3 +1,5 @@
+#include <array>
+
 #include <QVBoxLayout>
 #include <QGroupBox>
 #include <QLabel>
@@ -29,10 +31,13 @@ ReportDialog::ReportDialog(uint modelID, QWidget *parent)
     QVBoxLayout *mainLayout = new QVBoxLayout;
     this->setLayout(mainLayout);
 
-    QLabel *titleLabel = new QLabel(tr("Generate report for model") + " <b>" + Application::instance()->getSession()->getModel(this->modelID).getName() + "</b>");
+    QLabel *titleLabel = new QLabel(tr("Export report for %1").arg(
+        Application::instance()->getSession()->getModel(this->modelID).getName()));
+    titleLabel->setTextFormat(Qt::PlainText);
+    titleLabel->setWordWrap(true);
     mainLayout->addWidget(titleLabel);
 
-    QGroupBox *fileGroupBox = new QGroupBox(tr("File"));
+    QGroupBox *fileGroupBox = new QGroupBox(tr("Export formats"));
     mainLayout->addWidget(fileGroupBox);
 
     QVBoxLayout *fileLayout = new QVBoxLayout;
@@ -103,14 +108,59 @@ ReportDialog::ReportDialog(uint modelID, QWidget *parent)
                                                         "PDF " + tr("files") + " (*.pdf);;" + tr("Any files") + " (*)");
     pdfFileLayout->addWidget(this->pdfFileChooserButton);
 
+    QLabel *validationLabel = new QLabel;
+    validationLabel->setWordWrap(true);
+    mainLayout->addWidget(validationLabel);
+
     QDialogButtonBox *buttonBox = new QDialogButtonBox;
     mainLayout->addWidget(buttonBox);
 
     QPushButton *cancelButton = new QPushButton(cancelIcon, tr("Cancel"));
     buttonBox->addButton(cancelButton,QDialogButtonBox::RejectRole);
 
-    QPushButton *okButton = new QPushButton(okIcon, tr("Ok"));
+    QPushButton *okButton = new QPushButton(okIcon, tr("Create report"));
     buttonBox->addButton(okButton,QDialogButtonBox::AcceptRole);
+
+    struct ReportFormat
+    {
+        QGroupBox *groupBox;
+        RFileChooserButton *fileChooser;
+    };
+    const std::array<ReportFormat,4> formats = {{
+        {this->htmlGroupBox,this->htmlFileChooserButton},
+        {this->markdownGroupBox,this->markdownFileChooserButton},
+        {this->odfGroupBox,this->odfFileChooserButton},
+        {this->pdfGroupBox,this->pdfFileChooserButton}
+    }};
+    const auto updateValidation = [this,formats,okButton,validationLabel]() {
+        QString reason;
+        bool hasSelectedFormat = false;
+        for (const ReportFormat &format : formats)
+        {
+            const bool selected = format.groupBox->isChecked();
+            format.fileChooser->setVisible(selected);
+            if (selected)
+            {
+                hasSelectedFormat = true;
+                if (format.fileChooser->getFileName().isEmpty())
+                    reason = this->tr("Choose a report file for each selected format.");
+            }
+        }
+        if (!hasSelectedFormat)
+        {
+            reason = this->tr("Select at least one report format.");
+        }
+
+        okButton->setEnabled(reason.isEmpty());
+        validationLabel->setText(reason);
+        validationLabel->setVisible(!reason.isEmpty());
+    };
+    for (const ReportFormat &format : formats)
+    {
+        QObject::connect(format.groupBox,&QGroupBox::toggled,this,updateValidation);
+        QObject::connect(format.fileChooser,&RFileChooserButton::fileNameChanged,this,updateValidation);
+    }
+    updateValidation();
 
     QObject::connect(buttonBox,&QDialogButtonBox::rejected,this,&QDialog::reject);
     QObject::connect(buttonBox,&QDialogButtonBox::accepted,this,&QDialog::accept);

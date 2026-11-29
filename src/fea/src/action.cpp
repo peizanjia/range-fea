@@ -1,7 +1,20 @@
 #include <QString>
+#include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QApplication>
+#include <QClipboard>
+#include <QDialogButtonBox>
+#include <QHBoxLayout>
+#include <QJsonArray>
+#include <QLabel>
 #include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScopeGuard>
+#include <QVBoxLayout>
 #include <exception>
+#include <memory>
 
 #include <rbl_error.h>
 #include <rbl_logger.h>
@@ -12,7 +25,7 @@
 #include <rgl_application_settings_dialog.h>
 #include <rgl_cloud_file_manager_dialog.h>
 #include <rgl_cloud_session_dialog.h>
-#include <rgl_log_browser_dialog.h>
+#include <rgl_log_browser.h>
 #include <rgl_message_box.h>
 #include <rgl_release_notes_dialog.h>
 #include <rgl_software_manager_dialog.h>
@@ -620,16 +633,66 @@ void Action::onModelExportStlBinary()
 void Action::onModelClose()
 {
     R_LOG_TRACE_IN;
-    int response = QMessageBox::question(Application::instance()->getMainWindow(),
-                                         tr("Close model?"),
-                                         tr("Are you sure you want to close selected models?"));
-    if (response == QMessageBox::Yes)
+    auto *session = Application::instance()->getSession();
+    auto *window = Application::instance()->getMainWindow();
+    const auto selected = session->getSelectedModelIDs();
+    if (selected.isEmpty()) return;
+
+    QList<QPair<QString, quint64>> targets;
+    QStringList names;
+    QStringList paths;
+    bool mayDiscardChanges = false;
+    for (uint id : selected)
     {
-        QList<uint> modelIDs = Application::instance()->getSession()->getSelectedModelIDs();
-        for (int i=0;i<modelIDs.size();i++)
+        targets.append(session->modelCommandStamp(id));
+        const auto &model = session->getModel(id);
+        const auto status = session->documentProjectContext(id).value("unsaved").toObject().value("status").toString();
+        const bool unsaved = model.getFileName().isEmpty() || status != "saved" || session->hasDocumentDraft(id);
+        QString name = model.getName();
+        const QString fileName = model.getFileName();
+        const QString baseName = QFileInfo(fileName).fileName();
+        if (name.isEmpty()) name = baseName;
+        if (name.isEmpty()) name = tr("Unnamed model");
+        if (!baseName.isEmpty() && baseName != name)
+            name = tr("%1 — %2").arg(name, baseName);
+        if (selected.size() > 1)
+            name = tr("%1. %2").arg(targets.size()).arg(name);
+        paths.append(tr("%1\n%2").arg(name, fileName.isEmpty() ? tr("No model file") : QDir::toNativeSeparators(fileName)));
+        names.append(unsaved ? tr("%1 (unsaved or unverified)").arg(name) : name);
+        mayDiscardChanges |= unsaved;
+    }
+
+    QMessageBox confirmation(QMessageBox::Question, tr("Close models"),
+        tr("Close these models?\n%1").arg(names.join(QLatin1Char('\n'))),
+        QMessageBox::Cancel, window);
+    confirmation.setTextFormat(Qt::PlainText);
+    if (selected.size() > 1)
+        confirmation.setDetailedText(paths.join(QStringLiteral("\n\n")));
+    if (mayDiscardChanges)
+        confirmation.setInformativeText(tr("To keep changes, cancel and save the affected models first."));
+    auto *closeButton = confirmation.addButton(mayDiscardChanges ? tr("Close without saving") : tr("Close"),
+                                               QMessageBox::DestructiveRole);
+    confirmation.setDefaultButton(QMessageBox::Cancel);
+    confirmation.exec();
+    if (confirmation.clickedButton() != closeButton) return;
+
+    for (const auto &target : targets)
+    {
+        const uint id = session->findModelByCommandIdentity(target.first);
+        if (id == RConstants::eod || session->modelCommandStamp(id) != target)
         {
-            RLogger::info("Closing model \'%s\'\n",Application::instance()->getSession()->getModel(uint(modelIDs.size()-i-1)).getName().toUtf8().constData());
-            Application::instance()->getSession()->removeModel(modelIDs[modelIDs.size()-i-1]);
+            QMessageBox::information(window, tr("Models changed"),
+                tr("A selected model changed while confirming. Review the selection and close again."));
+            return;
+        }
+    }
+    for (auto target = targets.crbegin(); target != targets.crend(); ++target)
+    {
+        const uint id = session->findModelByCommandIdentity(target->first);
+        if (id != RConstants::eod && session->modelCommandStamp(id) == *target)
+        {
+            RLogger::info("Closing model '%s'\n", qPrintable(session->getModel(id).getName()));
+            session->removeModel(id);
         }
     }
     R_LOG_TRACE_OUT;
@@ -1728,11 +1791,31 @@ void Action::onGeometryEntityRemove()
 void Action::onGeometryGenerateTetrahedra()
 {
     R_LOG_TRACE_IN;
-    QList<uint> modelIDs = Application::instance()->getSession()->getSelectedModelIDs();
+    auto *app = Application::instance();
+    auto *session = app->getSession();
+    const QString epoch = session->getModelCommandHost()->sessionEpoch();
+    QList<QPair<QString, quint64>> targets;
+    for (uint id : session->getSelectedModelIDs())
+        targets.append(session->modelCommandStamp(id));
 
-    for (int i=0;i<modelIDs.size();i++)
+    for (const auto &stamp : targets)
     {
-        MeshGeneratorDialog meshGeneratorDialog(modelIDs[i],Application::instance()->getMainWindow());
+        std::unique_ptr<Model> snapshot;
+        if (session->trylock(0))
+        {
+            const auto unlock = qScopeGuard([session] { session->unlock(); });
+            const uint id = session->findModelByCommandIdentity(stamp.first);
+            if (!stamp.first.isEmpty() && id != RConstants::eod && session->modelCommandStamp(id) == stamp &&
+                session->getModelCommandHost()->sessionEpoch() == epoch)
+                snapshot = std::make_unique<Model>(session->getModel(id));
+        }
+        if (!snapshot)
+        {
+            QMessageBox::information(app->getMainWindow(), tr("Mesh setup unavailable"),
+                                     tr("Select the source model again after pending model operations finish."));
+            continue;
+        }
+        MeshGeneratorDialog meshGeneratorDialog(std::move(snapshot), stamp, epoch, app->getMainWindow());
         meshGeneratorDialog.exec();
     }
     R_LOG_TRACE_OUT;
@@ -2017,7 +2100,7 @@ void Action::onProblemReset()
         Application::instance()->getSession()->getModel(modelIDs[i]).clearInitialConditions();
         Application::instance()->getSession()->getModel(modelIDs[i]).clearEnvironmentConditions();
         Application::instance()->getSession()->getModel(modelIDs[i]).clearEntityVariableData();
-        Application::instance()->getSession()->setModelChanged(modelIDs[i]);
+        Application::instance()->getSession()->setModelInputsChanged(modelIDs[i]);
     }
     R_LOG_TRACE_OUT;
 }
@@ -2119,6 +2202,55 @@ void Action::onReportModelStatistics()
     R_LOG_TRACE_OUT;
 }
 
+namespace
+{
+void addReportContext(QDialog &dialog, const QString &modelName, const QStringList &artifactPaths,
+                      const QString &jobId = {}, const QString &provenance = {})
+{
+    auto *layout = qobject_cast<QVBoxLayout *>(dialog.layout());
+    if (!layout) return;
+
+    const QString document = modelName.isEmpty() ? QObject::tr("Unnamed model") : modelName;
+    const QString summary = jobId.isEmpty() ? document : QObject::tr("Job %1 · %2").arg(jobId, document);
+    auto *row = new QHBoxLayout;
+    auto *label = new QLabel(summary);
+    label->setTextFormat(Qt::PlainText);
+    label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    label->setToolTip(QStringLiteral("<qt>%1</qt>").arg(summary.toHtmlEscaped()));
+    row->addWidget(label, 1);
+    auto *detailsButton = new QPushButton(QObject::tr("Details"));
+    detailsButton->setObjectName(QStringLiteral("reportContextDetailsButton"));
+    detailsButton->setCheckable(true);
+    detailsButton->setAutoDefault(false);
+    row->addWidget(detailsButton);
+
+    QStringList details{QObject::tr("Model: %1").arg(document)};
+    if (!provenance.isEmpty()) details.append(provenance);
+    details.append(artifactPaths);
+    auto *detailsView = new QPlainTextEdit(details.join(QLatin1Char('\n')));
+    detailsView->setObjectName(QStringLiteral("reportContextDetails"));
+    detailsView->setAccessibleName(QObject::tr("Report source details"));
+    detailsView->setReadOnly(true);
+    detailsView->setTabChangesFocus(true);
+    detailsView->setMaximumHeight(detailsView->fontMetrics().lineSpacing() * 6);
+    detailsView->hide();
+
+    layout->insertLayout(0, row);
+    layout->insertWidget(1, detailsView);
+    QObject::connect(detailsButton, &QPushButton::toggled, detailsView, &QWidget::setVisible);
+}
+
+void showReportUnavailable(QWidget *parent, const QString &title, const QString &reason,
+                           const QString &modelName, const QString &provenance = {})
+{
+    QMessageBox notice(QMessageBox::Information, title, {}, QMessageBox::Ok, parent);
+    notice.setTextFormat(Qt::PlainText);
+    notice.setText(modelName.isEmpty() ? reason : QObject::tr("%1\n\n%2").arg(modelName, reason));
+    if (!provenance.isEmpty()) notice.setDetailedText(provenance);
+    notice.exec();
+}
+}
+
 void Action::onReportSolverLog()
 {
     R_LOG_TRACE_IN;
@@ -2126,14 +2258,31 @@ void Action::onReportSolverLog()
 
     for (int i=0;i<modelIDs.size();i++)
     {
-        QString fileName(RFileUtils::findLastFile(Application::instance()->getSession()->getModel(modelIDs[i]).buildTmpFileName("log",QString("*"))));
+        const QString modelName = Application::instance()->getSession()->getModel(modelIDs[i]).getName();
+        const QJsonObject artifacts = SolverManager::getInstance().reportArtifacts(modelIDs[i]);
+        const QString scope = artifacts.value(QStringLiteral("scope")).toString();
+        const QString fileName = artifacts.value(QStringLiteral("solverLog")).toString();
         if (fileName.isEmpty())
         {
-            QMessageBox::information(Application::instance()->getMainWindow(),tr("No solver log file"),tr("There is no file containing solver log."));
+            showReportUnavailable(Application::instance()->getMainWindow(), tr("No solver log file"),
+                                  artifacts.value(QStringLiteral("message")).toString(), modelName, scope);
         }
         else
         {
-            RLogBrowserDialog logBrowserDialog(fileName,Application::instance()->getMainWindow());
+            QDialog logBrowserDialog(Application::instance()->getMainWindow());
+            logBrowserDialog.setWindowTitle(tr("Solver log"));
+            logBrowserDialog.resize(720, 440);
+            auto *layout = new QVBoxLayout(&logBrowserDialog);
+            layout->addWidget(new RLogBrowser(fileName, &logBrowserDialog), 1);
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+            auto *copy = buttons->addButton(tr("Copy path"), QDialogButtonBox::ActionRole);
+            connect(copy, &QPushButton::clicked, &logBrowserDialog, [fileName] {
+                QApplication::clipboard()->setText(fileName);
+            });
+            connect(buttons, &QDialogButtonBox::rejected, &logBrowserDialog, &QDialog::reject);
+            layout->addWidget(buttons);
+            addReportContext(logBrowserDialog, modelName, {fileName}, artifacts.value(QStringLiteral("jobId")).toString(), scope);
+            logBrowserDialog.setProperty("reportJobScope", artifacts);
             logBrowserDialog.exec();
         }
     }
@@ -2147,36 +2296,23 @@ void Action::onReportConvergenceGraph()
 
     for (int i=0;i<modelIDs.size();i++)
     {
+        const QString modelName = Application::instance()->getSession()->getModel(modelIDs[i]).getName();
+        const QJsonObject artifacts = SolverManager::getInstance().reportArtifacts(modelIDs[i]);
+        const QString scope = artifacts.value(QStringLiteral("scope")).toString();
         QStringList fileNames;
-
-        QString filePattern(Application::instance()->getSession()->getModel(modelIDs[i]).buildTmpFileName("cvg",QString("*")));
-
-        std::vector<RProblemType> problemTypes = RProblem::getTypes(R_PROBLEM_ALL);
-        for (uint i=0;i<problemTypes.size();i++)
-        {
-            QString fileName(RFileUtils::findLastFile(RFileUtils::getFileNameWithSuffix(filePattern,RProblem::getId(problemTypes[i]))));
-            if (!fileName.isEmpty())
-            {
-                fileNames.append(fileName);
-            }
-        }
-
-        for (RMatrixSolverType type=RMatrixSolverConf::None;type<RMatrixSolverConf::NTypes;type++)
-        {
-            QString fileName(RFileUtils::findLastFile(RFileUtils::getFileNameWithSuffix(filePattern,RMatrixSolverConf::getId(type))));
-            if (!fileName.isEmpty())
-            {
-                fileNames.append(fileName);
-            }
-        }
+        for (const QJsonValue &file : artifacts.value(QStringLiteral("convergence")).toArray())
+            fileNames.append(file.toString());
 
         if (fileNames.isEmpty())
         {
-            QMessageBox::information(Application::instance()->getMainWindow(),tr("No convergence file"),tr("There is no file containing convergence values."));
+            showReportUnavailable(Application::instance()->getMainWindow(), tr("No convergence file"),
+                                  artifacts.value(QStringLiteral("message")).toString(), modelName, scope);
         }
         else
         {
             ConvergenceGraphDialog *convergenceGraphDialog = new ConvergenceGraphDialog(fileNames,Application::instance()->getMainWindow());
+            addReportContext(*convergenceGraphDialog, modelName, fileNames, artifacts.value(QStringLiteral("jobId")).toString(), scope);
+            convergenceGraphDialog->setProperty("reportJobScope", artifacts);
             convergenceGraphDialog->setModal(false);
             convergenceGraphDialog->show();
         }
@@ -2191,14 +2327,20 @@ void Action::onReportMonitoringPointGraph()
 
     for (int i=0;i<modelIDs.size();i++)
     {
-        QString fileName(RFileUtils::findLastFile(Application::instance()->getSession()->getModel(modelIDs[i]).buildTmpFileName("mon",QString("*"))));
+        const QString modelName = Application::instance()->getSession()->getModel(modelIDs[i]).getName();
+        const QJsonObject artifacts = SolverManager::getInstance().reportArtifacts(modelIDs[i]);
+        const QString scope = artifacts.value(QStringLiteral("scope")).toString();
+        const QString fileName = artifacts.value(QStringLiteral("monitoring")).toString();
         if (fileName.isEmpty())
         {
-            QMessageBox::information(Application::instance()->getMainWindow(),tr("No monitoring file"),tr("There is no file containing monitoring points."));
+            showReportUnavailable(Application::instance()->getMainWindow(), tr("No monitoring file"),
+                                  artifacts.value(QStringLiteral("message")).toString(), modelName, scope);
         }
         else
         {
             MonitoringPointGraphDialog monitoringPointGraphDialog(fileName,Application::instance()->getMainWindow());
+            addReportContext(monitoringPointGraphDialog, modelName, {fileName}, artifacts.value(QStringLiteral("jobId")).toString(), scope);
+            monitoringPointGraphDialog.setProperty("reportJobScope", artifacts);
             monitoringPointGraphDialog.exec();
         }
     }

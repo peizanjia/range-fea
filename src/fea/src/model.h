@@ -64,6 +64,8 @@ class Model : public RModel
         std::optional<RProjectCatalog::SourceBinding> loadedSourceBinding;
         //! Native metadata normalized by Model::read/update after accepting source data.
         bool nativeReadNormalization = false;
+        enum class ResultAssociation { Unverified, Current, Stale };
+        ResultAssociation resultAssociation = ResultAssociation::Unverified;
         //! Mesh generator input object.
         RMeshInput meshInput;
         //! View-factor matrix.
@@ -109,6 +111,11 @@ class Model : public RModel
                                                uint              position);
 
     public:
+
+        bool hasStaleResults() const { return resultAssociation == ResultAssociation::Stale && getNVariables() > 0; }
+        bool hasUnverifiedResults() const { return resultAssociation == ResultAssociation::Unverified && getNVariables() > 0; }
+        void markResultInputsChanged() { resultAssociation = ResultAssociation::Stale; }
+        void markResultsCurrent() { resultAssociation = ResultAssociation::Current; }
 
         //! Constructor.
         Model();
@@ -498,7 +505,7 @@ class Model : public RModel
         void unloadViewFactorMatrix();
 
         //! Update (recompute) internal structures.
-        void consolidate(int consolidateActionMask);
+        bool consolidate(int consolidateActionMask);
 
         //! Build file name from data directory.
         QString buildDataFileName(const QString &format, bool withTimeStep = false) const;

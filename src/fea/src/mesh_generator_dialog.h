@@ -5,10 +5,13 @@
 #include <QCheckBox>
 #include <QGroupBox>
 #include <QComboBox>
+#include <memory>
 
 #include <rml_mesh_input.h>
 
 #include "value_line_edit.h"
+
+class Model;
 
 class MeshGeneratorDialog : public QDialog
 {
@@ -16,8 +19,9 @@ class MeshGeneratorDialog : public QDialog
 
     protected:
 
-        //! Model ID.
-        uint modelID;
+        std::unique_ptr<Model> snapshot;
+        const QPair<QString, quint64> sourceStamp;
+        const QString sessionEpoch;
         //! Keep results check box.
         QCheckBox *surfaceIntegrityCheck;
         //! Quality mesh group box.
@@ -46,10 +50,12 @@ class MeshGeneratorDialog : public QDialog
     public:
 
         //! Constructor.
-        explicit MeshGeneratorDialog(uint modelID, QWidget *parent = nullptr);
+        explicit MeshGeneratorDialog(std::unique_ptr<Model> snapshot, const QPair<QString, quint64> &sourceStamp,
+                                     const QString &sessionEpoch, QWidget *parent = nullptr);
+        ~MeshGeneratorDialog() override;
 
         //! Overloaded exec function.
-        int exec();
+        int exec() override;
 
     private:
 

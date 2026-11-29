@@ -1,30 +1,33 @@
 #ifndef MESH_GENERATOR_H
 #define MESH_GENERATOR_H
 
+#include <atomic>
+#include <memory>
 
-#include <QObject>
-
+#include <QPair>
+#include <QString>
 #include <rbl_job.h>
+
+class Model;
 
 class MeshGenerator : public RJob
 {
     Q_OBJECT
 
-    protected:
+public:
+    MeshGenerator(std::unique_ptr<Model> snapshot, const QPair<QString, quint64> &sourceStamp,
+                  const QString &sessionEpoch);
+    ~MeshGenerator() override;
 
-        //! Model ID.
-        uint modelID;
+protected:
+    int perform() override final;
 
-    public:
-
-        //! Constructor.
-        explicit MeshGenerator(uint modelID);
-
-    protected:
-
-        //! Overloaded run method.
-        virtual int perform() override final;
-
+private:
+    enum class State { Pending, Cancelled, Publishing };
+    std::atomic<State> state{State::Pending};
+    std::unique_ptr<Model> snapshot;
+    const QPair<QString, quint64> sourceStamp;
+    const QString sessionEpoch;
 };
 
 #endif // MESH_GENERATOR_H

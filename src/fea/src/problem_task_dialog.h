@@ -14,6 +14,8 @@ class ProblemTaskDialog : public QDialog
 
         //! Identity and revision of the model shown in this editor.
         QPair<QString, quint64> modelStamp;
+        //! Initial task tree as presented in the editor.
+        RProblemTaskItem originalTaskTree;
         //! Problem task tree widget.
         ProblemTaskTree *taskTree;
         //! OK button.

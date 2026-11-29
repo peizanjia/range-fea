@@ -1,3 +1,4 @@
+#include "pzt_prestress_fixture.h"
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QCryptographicHash>
@@ -5,6 +6,7 @@
 #include <QJsonArray>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <rbl_error.h>
 #include <rbl_logger.h>
 #include <rstructural_piezo_element_operators.h>
@@ -82,7 +84,6 @@ struct Reference {
 struct Sample {double time=0;V x,physicalQ,physicalV,physicalA,y,applied,force;std::vector<RStructuralPiezoNativeReadoutSample> absoluteElectrical;};
 struct Trace {std::vector<Sample> samples;QByteArray finalBytes;double voltagePeak=0,kktPeak=0;uint ticks=0,limitedFESteps=0;};
 
-RModel pztSource();
 class Experiment {
 public:
     RModel model;
@@ -95,7 +96,7 @@ public:
     explicit Experiment(QJsonObject r,const RModel *frozenSource=nullptr):recipe(r),axial(r["family"].toString()=="axialRod"){
         if (frozenSource) model=*frozenSource;
         else {
-            RModel source=pztSource();source.getTimeSolver().setInputStartTime(r["dt"].toDouble());
+            RModel source=RPztPrestressFixture::source();source.getTimeSolver().setInputStartTime(r["dt"].toDouble());
             const auto p=RPiezoExperimentService::preview(source,r);require(p.valid,qPrintable(p.message));model=p.candidate;
         }
         const QString python=QString::fromUtf8(RANGE_PIEZO_BACKEND_PYTHON),root=QString::fromUtf8(RANGE_PIEZO_BACKEND_MODULE_ROOT);
@@ -167,16 +168,10 @@ private:
 // Independent numerical material/fixture specification. Supplier PZT-5A
 // values are typical data, not a measured device or hardware qualification.
 constexpr double pztEps0=8.8541878128e-12;
-constexpr double pztArea=1e-6;
+constexpr double pztArea=RPztPrestressFixture::area;
 constexpr double pztDensity=7950.;
 constexpr const char *pztPdfSha="b8c70bbc4c3dd44de306bdefa0188b7807bded155d9c4b059dc4b2f462bdbe3b";
 constexpr const char *pztPdfUrl="https://info.piezo.com/hubfs/Data-Sheets/piezo-material-properties-data-sheet-20201112.pdf";
-RModel pztSource(){
-    RModel m;const double xy[5][2]={{-.1,0},{0,.12},{.08,.04},{.02,-.09},{0,0}};
-    for(uint i=0;i<5;++i){m.addNode(RNode(xy[i][0],xy[i][1],0));m.setNodePhysicalId(i,1001+i);}
-    for(uint i=0;i<4;++i){RElement e(R_ELEMENT_TRUSS1);e.setNodeId(0,i);e.setNodeId(1,4);m.addElement(e,true,0);m.setElementPhysicalId(i,2001+i);}
-    m.getLine(0).setCrossArea(pztArea);return m;
-}
 QJsonObject pztMaterial(){
     // Supplier axes: poling axis 3. Engineering order xx yy zz yz xz xy.
     V s(36),d(18),eps(9);
@@ -196,7 +191,7 @@ QJsonObject pztMaterial(){
 }
 struct PztMember {uint elementId=0;QString port;double length0=0,length=0,extension=0,k=0,g=0,ce=0,mass=0,voltage=0,charge=0,force=0;V direction;bool open=false;};
 struct PztPhysics {
-    RModel source=pztSource();V q0=V(15),f0=V(15),internal=V(15);std::vector<PztMember> members;
+    RModel source=RPztPrestressFixture::source();V q0=V(15),f0=V(15),internal=V(15);std::vector<PztMember> members;
     PztPhysics(){
         q0[12]=2e-7;q0[13]=-1e-7;
         for(uint i=0;i<4;++i){const auto &n=source.getNode(i);q0[3*i]=1e-4*n.getX();q0[3*i+1]=1e-4*n.getY();}
@@ -508,14 +503,50 @@ void TestPiezoPztPrestress::savedExperimentControllerPhases_data(){
 }
 void TestPiezoPztPrestress::savedExperimentControllerPhases() try {
     QFETCH(QString,family);QFETCH(QString,extension);QFETCH(uint,stride);QFETCH(QString,kind);auto setup=scenario(family,kind,true,stride);setup.recipe["steps"]=int(2*stride+1);Experiment complete(setup.recipe);verifyPztWorkingPoint(complete);const auto expected=complete.run().finalBytes;QTemporaryDir dir;QVERIFY(dir.isValid());
+    const QString destination=qEnvironmentVariable("RANGE_PIEZO_DELIVERY_EVIDENCE_DIR");
+    const QString caseName=QString::fromLatin1(QTest::currentDataTag());
+    QJsonArray phaseReceipts;
+    auto writeReceipt=[&](const QString &status){
+        if(destination.isEmpty())return;
+        require(QDir().mkpath(destination),"Cannot create PZT persistence evidence directory");
+        const QJsonObject receipt{{"schema","range.piezo-persistence-case-run/v1"},
+            {"case",caseName},{"family",family},{"controllerKind",kind},{"extension",extension},
+            {"controlEveryFESteps",int(stride)},{"qualificationStatus",status},{"qualified",status=="QUALIFIED"},
+            {"sourceFingerprint",complete.exported["sourceFingerprint"]},
+            {"recipeSha256",sha(json(setup.recipe))},{"phaseResults",phaseReceipts}};
+        QFile file(QDir(destination).filePath(caseName+".json"));
+        require(file.open(QIODevice::WriteOnly|QIODevice::Truncate),"Cannot open PZT persistence receipt");
+        const auto bytes=QJsonDocument(receipt).toJson(QJsonDocument::Indented);
+        require(file.write(bytes)==bytes.size(),"Incomplete PZT persistence receipt write");
+    };
+    writeReceipt("IN_PROGRESS");
     // A sample boundary and every held-command phase. Existing native suites
     // retain the larger every-split and nonzero-workpoint qualification matrix.
     // Reuse the exact original source, including material UUIDs. Independent
     // template construction creates a distinct source even with equal geometry.
-    for(uint phase=0;phase<stride;++phase){Experiment first(setup.recipe,&complete.model);QCOMPARE(first.exported["sourceFingerprint"],complete.exported["sourceFingerprint"]);for(uint i=0;i<stride+phase;++i)first.step();auto model=first.acceptedModel();const auto before=first.bytes();const auto recipeBefore=RPiezoExperimentService::recipeFromModel(model);QVERIFY(!recipeBefore.isEmpty());const auto path=dir.filePath(QString("phase-%1.%2").arg(phase).arg(extension));const auto nativePath=model.nativeWritePaths(path,false).first();model.write(path,false);RModel disk;disk.read(nativePath);QCOMPARE(RPiezoExperimentService::recipeFromModel(disk),recipeBefore);disk.getProblemSetup().setRestart(true);
-        if(family=="axialRod"){auto bridge=PiezoAxialBackendBridge::create(disk,QString::fromUtf8(RANGE_PIEZO_BACKEND_PYTHON),QString::fromUtf8(RANGE_PIEZO_BACKEND_MODULE_ROOT));AxialRun restored(disk,bridge.callbacks);QCOMPARE(RStructuralPiezoAxialRestartCodec::encode(restored.acceptedRuntime()),before);while(restored.hasRemainingSteps()){auto p=restored.prepare(disk);restored.validatePrepared(*p);restored.commit(*p);}QCOMPARE(RStructuralPiezoAxialRestartCodec::encode(restored.acceptedRuntime()),expected);}
-        else{auto bridge=PiezoNativeBackendBridge::create(disk,QString::fromUtf8(RANGE_PIEZO_BACKEND_PYTHON),QString::fromUtf8(RANGE_PIEZO_BACKEND_MODULE_ROOT));LayerRun restored(disk,bridge.callbacks);QCOMPARE(RStructuralPiezoLayeredRestartCodec::encode(restored.acceptedRuntime()),before);while(restored.hasRemainingSteps()){auto p=restored.prepare(disk);restored.validatePrepared(*p);restored.commit(*p);}QCOMPARE(RStructuralPiezoLayeredRestartCodec::encode(restored.acceptedRuntime()),expected);}
+    for(uint phase=0;phase<stride;++phase){Experiment first(setup.recipe,&complete.model);QCOMPARE(first.exported["sourceFingerprint"],complete.exported["sourceFingerprint"]);for(uint i=0;i<stride+phase;++i)first.step();auto model=first.acceptedModel();const auto before=first.bytes();const auto recipeBefore=RPiezoExperimentService::recipeFromModel(model);QVERIFY(!recipeBefore.isEmpty());const auto path=dir.filePath(QString("phase-%1.%2").arg(phase).arg(extension));const auto nativePath=model.nativeWritePaths(path,false).first();model.write(path,false);RModel disk;disk.read(nativePath);const auto recipeAfterRead=RPiezoExperimentService::recipeFromModel(disk);QCOMPARE(recipeAfterRead,recipeBefore);disk.getProblemSetup().setRestart(true);
+        QByteArray reopenedRestart,resumedFinal;
+        if(family=="axialRod"){auto bridge=PiezoAxialBackendBridge::create(disk,QString::fromUtf8(RANGE_PIEZO_BACKEND_PYTHON),QString::fromUtf8(RANGE_PIEZO_BACKEND_MODULE_ROOT));AxialRun restored(disk,bridge.callbacks);reopenedRestart=RStructuralPiezoAxialRestartCodec::encode(restored.acceptedRuntime());QCOMPARE(reopenedRestart,before);while(restored.hasRemainingSteps()){auto p=restored.prepare(disk);restored.validatePrepared(*p);restored.commit(*p);}resumedFinal=RStructuralPiezoAxialRestartCodec::encode(restored.acceptedRuntime());QCOMPARE(resumedFinal,expected);}
+        else{auto bridge=PiezoNativeBackendBridge::create(disk,QString::fromUtf8(RANGE_PIEZO_BACKEND_PYTHON),QString::fromUtf8(RANGE_PIEZO_BACKEND_MODULE_ROOT));LayerRun restored(disk,bridge.callbacks);reopenedRestart=RStructuralPiezoLayeredRestartCodec::encode(restored.acceptedRuntime());QCOMPARE(reopenedRestart,before);while(restored.hasRemainingSteps()){auto p=restored.prepare(disk);restored.validatePrepared(*p);restored.commit(*p);}resumedFinal=RStructuralPiezoLayeredRestartCodec::encode(restored.acceptedRuntime());QCOMPARE(resumedFinal,expected);}
+        QString retainedPath;
+        if(!destination.isEmpty()){
+            const QString caseDirectory=QDir(destination).filePath(caseName);
+            require(QDir().mkpath(caseDirectory),"Cannot create retained PZT model directory");
+            retainedPath=QDir(caseDirectory).filePath(QFileInfo(nativePath).fileName());
+            QFile retained(retainedPath);
+            require(!retained.exists()||retained.remove(),"Cannot replace retained PZT model");
+            require(QFile::copy(nativePath,retainedPath),"Cannot retain saved PZT model");
+        }
+        phaseReceipts.append(QJsonObject{{"phase",int(phase)},{"completedFEStepsAtSave",int(stride+phase)},
+            {"savedRecipeSha256",sha(json(recipeBefore))},{"restoredRecipeSha256",sha(json(recipeAfterRead))},
+            {"savedRestartSha256",sha(before)},{"reopenedRestartSha256",sha(reopenedRestart)},
+            {"uninterruptedFinalRestartSha256",sha(expected)},{"resumedFinalRestartSha256",sha(resumedFinal)},
+            {"restoredRecipeEqualsSaved",recipeAfterRead==recipeBefore},
+            {"reopenedRestartEqualsSaved",reopenedRestart==before},{"resumedFinalEqualsUninterrupted",resumedFinal==expected},
+            {"retainedNativeModel",retainedPath}});
+        writeReceipt("IN_PROGRESS");
     }
+    writeReceipt("QUALIFIED");
 } REPORT_EXCEPTIONS
 QTEST_GUILESS_MAIN(TestPiezoPztPrestress)
 #include "tst_piezo_pzt_prestress.moc"

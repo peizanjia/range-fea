@@ -29,7 +29,7 @@
 namespace {
 using V=std::vector<double>;
 void require(bool ok,const char *message){if(!ok)throw std::invalid_argument(message);}
-double finite(double v){require(std::isfinite(v),"Native backend nonfinite numeric value");return v;}
+double checkedFinite(double v){require(std::isfinite(v),"Native backend nonfinite numeric value");return v;}
 QByteArray canonical(const QJsonObject &o){return QJsonDocument(o).toJson(QJsonDocument::Compact);}
 QJsonObject object(const QByteArray &bytes,const char *label){
     QJsonParseError e;const auto d=QJsonDocument::fromJson(bytes,&e);
@@ -38,14 +38,14 @@ QJsonObject object(const QByteArray &bytes,const char *label){
 QJsonObject configuration(const QByteArray &bytes,const QJsonObject &fallback={}){
     require(bytes.size()<=1024*1024,"Backend configuration exceeds bounded size");return bytes.isEmpty()?fallback:object(bytes,"Backend configuration must be a JSON object");
 }
-QJsonArray array(const V &v){QJsonArray a;for(double x:v)a.append(finite(x));return a;}
+QJsonArray array(const V &v){QJsonArray a;for(double x:v)a.append(checkedFinite(x));return a;}
 QJsonArray matrix(const V &v,size_t rows,size_t cols){
     require(v.size()==rows*cols,"Native backend matrix shape mismatch");QJsonArray a;
-    for(size_t i=0;i<rows;++i){QJsonArray row;for(size_t j=0;j<cols;++j)row.append(finite(v[i*cols+j]));a.append(row);}return a;
+    for(size_t i=0;i<rows;++i){QJsonArray row;for(size_t j=0;j<cols;++j)row.append(checkedFinite(v[i*cols+j]));a.append(row);}return a;
 }
 V vector(const QJsonValue &value,size_t n){
     require(value.isArray(),"Backend vector missing");const auto a=value.toArray();require(size_t(a.size())==n,"Backend vector dimension mismatch");V v;
-    for(const auto &x:a){require(x.isDouble(),"Backend vector must contain numbers");v.push_back(finite(x.toDouble()));}return v;
+    for(const auto &x:a){require(x.isDouble(),"Backend vector must contain numbers");v.push_back(checkedFinite(x.toDouble()));}return v;
 }
 V dense(const QJsonValue &value,size_t n){
     require(value.isArray() && size_t(value.toArray().size())==n,"Backend C dimensions mismatch");V out;
@@ -99,8 +99,8 @@ Operators outputOperators(const RStructuralPiezoLayeredModelAdapter &adapter,con
         double coefficient=-1;
         if(p.readout==RStructuralPiezoReadoutMode::OpenCircuitVoltage){require(op.capacitance[k*np+k]>0,"Open readout capacitance invalid");coefficient=1/op.capacitance[k*np+k];}
         if(p.readout==RStructuralPiezoReadoutMode::IdealChargeAmplifier)coefficient=-double(p.amplifierPolarity)/p.Cf;
-        for(size_t j=0;j<r;++j){double value=0;for(size_t i=0;i<n;++i)value+=op.coupling[i*np+k]*d.T[i*r+j];out.Lq.push_back(finite(coefficient*value));out.Lv.push_back(0);out.La.push_back(0);}
-        for(size_t j=0;j<m;++j){double value=0;if(p.readout==RStructuralPiezoReadoutMode::ActuatorCharge){const auto act=std::find(op.portIds.begin(),op.portIds.end(),actuators[j]);value=op.capacitance[k*np+size_t(act-op.portIds.begin())];}out.D.push_back(finite(value));}
+        for(size_t j=0;j<r;++j){double value=0;for(size_t i=0;i<n;++i)value+=op.coupling[i*np+k]*d.T[i*r+j];out.Lq.push_back(checkedFinite(coefficient*value));out.Lv.push_back(0);out.La.push_back(0);}
+        for(size_t j=0;j<m;++j){double value=0;if(p.readout==RStructuralPiezoReadoutMode::ActuatorCharge){const auto act=std::find(op.portIds.begin(),op.portIds.end(),actuators[j]);value=op.capacitance[k*np+size_t(act-op.portIds.begin())];}out.D.push_back(checkedFinite(value));}
     }
     std::set<QString> used;for(const auto &o:out.readouts)used.insert(o.id);
     for(const auto &value:mechanical){require(value.isObject(),"Mechanical output must be a JSON object");const auto spec=value.toObject();require((spec.size()==4 || (spec.size()==5 && spec.contains("unit"))) && spec.contains("id") && spec.contains("physicalNodeId") && spec.contains("dof") && spec.contains("quantity"),"Mechanical output fields mismatch");
@@ -116,7 +116,7 @@ Operators outputOperators(const RStructuralPiezoLayeredModelAdapter &adapter,con
         QString unit=c<3?"m":"rad";if(quantity=="velocity")unit+="/s";if(quantity=="acceleration")unit+="/s^2";
         if(spec.contains("unit"))require(spec.value("unit").isString() && spec.value("unit").toString()==unit,"Mechanical output unit differs from native quantity/DOF");
         out.readouts.push_back({id,unit,quantity,row,true});out.outputs.append(QJsonArray{id,unit});
-        for(size_t j=0;j<r;++j){double v=0;for(size_t i=0;i<n;++i)v+=mesh.physicalTransform[row*n+i]*d.T[i*r+j];out.Lq.push_back(quantity=="displacement"?finite(v):0);out.Lv.push_back(quantity=="velocity"?finite(v):0);out.La.push_back(quantity=="acceleration"?finite(v):0);}for(size_t j=0;j<m;++j)out.D.push_back(0);
+        for(size_t j=0;j<r;++j){double v=0;for(size_t i=0;i<n;++i)v+=mesh.physicalTransform[row*n+i]*d.T[i*r+j];out.Lq.push_back(quantity=="displacement"?checkedFinite(v):0);out.Lv.push_back(quantity=="velocity"?checkedFinite(v):0);out.La.push_back(quantity=="acceleration"?checkedFinite(v):0);}for(size_t j=0;j<m;++j)out.D.push_back(0);
     }
     require(!out.readouts.empty(),"Backend requires at least one independent output");out.physicalQ0=mesh.reconstructPhysical(d.q0);
     out.forceMap.assign(r*physical,0);
@@ -162,7 +162,7 @@ QJsonObject initialization(const RStructuralPiezoLayeredModelAdapter &adapter,co
     // the actual total separately below, after checking the service certificate.
     return {{"op","initialize"},{"sourceFingerprint",source},{"M",matrix(d.mass,r,r)},{"K",stiffness},{"C",matrix(d.damping,r,r)},
         {"B",matrix(d.input,r,m)},{"Lq",matrix(o.Lq,ny,r)},{"Lv",matrix(o.Lv,ny,r)},{"La",matrix(o.La,ny,r)},{"D",matrix(o.D,ny,m)},
-        {"physicalForceDirections",matrix(S,physical,nf)},{"Bforce",matrix(Bforce,r,nf)},{"Dforce",matrix(Dforce,ny,nf)},{"disturbanceInputs",disturbances},{"initialTime",finite(initialTime)},{"biasForce",array(d.backgroundOffset)},
+        {"physicalForceDirections",matrix(S,physical,nf)},{"Bforce",matrix(Bforce,r,nf)},{"Dforce",matrix(Dforce,ny,nf)},{"disturbanceInputs",disturbances},{"initialTime",checkedFinite(initialTime)},{"biasForce",array(d.backgroundOffset)},
         {"dofs",o.dofs},{"inputs",o.inputs},{"outputs",o.outputs},{"actuatorVoltages0",array(d.actuatorVoltages0)},
         {"dt",0}, // Caller replaces with the source clock.
         {"controlEveryFESteps",double(N)},{"nodeIds",o.nodes},{"forceCatalog",catalog},
@@ -173,26 +173,26 @@ QJsonArray readouts(const Operators &o,const RStructuralPiezoLayeredDynamicsStat
         if(entry.mechanical){const auto *v=entry.quantity=="displacement"?&state.physicalDisplacements:entry.quantity=="velocity"?&state.physicalVelocities:&state.physicalAccelerations;
             require(entry.physicalIndex<v->size(),"Accepted physical output dimensions mismatch");value=(*v)[entry.physicalIndex];if(entry.quantity=="displacement")value-=o.physicalQ0[entry.physicalIndex];}
         else {const auto v=std::find_if(state.readouts.begin(),state.readouts.end(),[&](const auto &p){return p.portId==entry.id;});require(v!=state.readouts.end() && !v->actionRecord && v->unit==entry.unit,"Accepted electrical readout identity mismatch");value=v->deltaValue;}
-        a.append(QJsonObject{{"portId",entry.id},{"deltaValue",finite(value)},{"unit",entry.unit},{"actionRecord",false}});}
+        a.append(QJsonObject{{"portId",entry.id},{"deltaValue",checkedFinite(value)},{"unit",entry.unit},{"actionRecord",false}});}
     return a;
 }
 // Neumaier accumulation plus the FMA product error retains cancellation terms
 // in nearly uncoupled original-M rows. It does not change their residual bound.
 struct AccurateSum {
     double sum=0,correction=0;
-    void add(double value){const double next=finite(sum+value);correction=finite(correction+(std::abs(sum)>=std::abs(value)?(sum-next)+value:(value-next)+sum));sum=next;}
-    void product(double a,double b){const double value=finite(a*b);add(value);add(finite(std::fma(a,b,-value)));}
-    double value() const{return finite(sum+correction);}
+    void add(double value){const double next=checkedFinite(sum+value);correction=checkedFinite(correction+(std::abs(sum)>=std::abs(value)?(sum-next)+value:(value-next)+sum));sum=next;}
+    void product(double a,double b){const double value=checkedFinite(a*b);add(value);add(checkedFinite(std::fma(a,b,-value)));}
+    double value() const{return checkedFinite(sum+correction);}
 };
 V forceFeedthrough(const RStructuralPiezoLayeredCompiledData &d,const Operators &o,size_t physical){
     const size_t r=d.freeDofs,ny=o.readouts.size();V result(ny*physical,0);bool needed=false;for(double x:o.La)needed=needed||x!=0;if(!needed)return result;
     V scale(r),lower(r*r);for(size_t i=0;i<r;++i){require(d.mass[i*r+i]>0,"Acceleration output mass diagonal invalid");scale[i]=std::sqrt(d.mass[i*r+i]);}
     for(size_t i=0;i<r;++i)for(size_t j=0;j<=i;++j){double value=d.mass[i*r+j]/scale[i]/scale[j];for(size_t k=0;k<j;++k)value-=lower[i*r+k]*lower[j*r+k];
-        if(i==j){require(value>0,"Acceleration output mass factorization failed");lower[i*r+j]=std::sqrt(value);}else lower[i*r+j]=finite(value/lower[j*r+j]);}
+        if(i==j){require(value>0,"Acceleration output mass factorization failed");lower[i*r+j]=std::sqrt(value);}else lower[i*r+j]=checkedFinite(value/lower[j*r+j]);}
     const auto solve=[&](const V &rhs){V solved(r);
-        for(size_t i=0;i<r;++i){AccurateSum value;value.add(finite(rhs[i]/scale[i]));for(size_t k=0;k<i;++k)value.product(-lower[i*r+k],solved[k]);solved[i]=finite(value.value()/lower[i*r+i]);}
-        for(size_t i=r;i-->0;){AccurateSum value;value.add(solved[i]);for(size_t k=i+1;k<r;++k)value.product(-lower[k*r+i],solved[k]);solved[i]=finite(value.value()/lower[i*r+i]);}
-        for(size_t i=0;i<r;++i)solved[i]=finite(solved[i]/scale[i]);return solved;
+        for(size_t i=0;i<r;++i){AccurateSum value;value.add(checkedFinite(rhs[i]/scale[i]));for(size_t k=0;k<i;++k)value.product(-lower[i*r+k],solved[k]);solved[i]=checkedFinite(value.value()/lower[i*r+i]);}
+        for(size_t i=r;i-->0;){AccurateSum value;value.add(solved[i]);for(size_t k=i+1;k<r;++k)value.product(-lower[k*r+i],solved[k]);solved[i]=checkedFinite(value.value()/lower[i*r+i]);}
+        for(size_t i=0;i<r;++i)solved[i]=checkedFinite(solved[i]/scale[i]);return solved;
     };
     for(size_t row=0;row<ny;++row){V rhs(r);bool active=false;for(size_t i=0;i<r;++i){rhs[i]=o.La[row*r+i];active=active||rhs[i]!=0;}if(!active)continue;
         V solved=solve(rhs);
@@ -200,7 +200,7 @@ V forceFeedthrough(const RStructuralPiezoLayeredCompiledData &d,const Operators 
         for(unsigned iteration=0;;++iteration){V residual(r);bool qualified=true;size_t worstRow=0;double worstRatio=-1,worstResidual=0,worstBound=0;
             // Always certify the original M, rather than its scaled factor or
             // a normwise bound that could conceal a tiny coupled row.
-            for(size_t i=0;i<r;++i){AccurateSum actual,bound;bound.add(std::abs(rhs[i]));for(size_t j=0;j<r;++j){actual.product(d.mass[i*r+j],solved[j]);bound.add(std::abs(finite(d.mass[i*r+j]*solved[j])));}
+            for(size_t i=0;i<r;++i){AccurateSum actual,bound;bound.add(std::abs(rhs[i]));for(size_t j=0;j<r;++j){actual.product(d.mass[i*r+j],solved[j]);bound.add(std::abs(checkedFinite(d.mass[i*r+j]*solved[j])));}
                 AccurateSum difference;difference.add(rhs[i]);difference.add(-actual.sum);difference.add(-actual.correction);residual[i]=difference.value();const double scaleBound=bound.value();
                 const double ratio=scaleBound==0?(residual[i]==0?0:std::numeric_limits<double>::infinity()):std::abs(residual[i])/scaleBound;
                 if(!(ratio<=1e-10))qualified=false;
@@ -209,9 +209,9 @@ V forceFeedthrough(const RStructuralPiezoLayeredCompiledData &d,const Operators 
             if(qualified)break;
             if(iteration==maximumCorrections)throw std::invalid_argument(qPrintable(QString("Acceleration force-feedthrough mass solve residual failed: output=%1, massRow=%2, residual=%3, componentwiseBound=%4, ratio=%5, threshold=1e-10, corrections=%6")
                 .arg(o.readouts[row].id).arg(qulonglong(worstRow)).arg(worstResidual,0,'g',17).arg(worstBound,0,'g',17).arg(worstRatio,0,'g',17).arg(iteration)));
-            const V correction=solve(residual);for(size_t i=0;i<r;++i)solved[i]=finite(solved[i]+correction[i]);
+            const V correction=solve(residual);for(size_t i=0;i<r;++i)solved[i]=checkedFinite(solved[i]+correction[i]);
         }
-        for(size_t col=0;col<physical;++col){double value=0;for(size_t k=0;k<r;++k)value+=solved[k]*o.forceMap[k*physical+col];result[row*physical+col]=finite(value);}}
+        for(size_t col=0;col<physical;++col){double value=0;for(size_t k=0;k<r;++k)value+=solved[k]*o.forceMap[k*physical+col];result[row*physical+col]=checkedFinite(value);}}
     return result;
 }
 V lift(const V &T,const V &C,size_t n,size_t r){V temp(n*r),full(n*n);for(size_t i=0;i<n;++i)for(size_t j=0;j<r;++j)for(size_t k=0;k<r;++k)temp[i*r+j]+=T[i*r+k]*C[k*r+j];for(size_t i=0;i<n;++i)for(size_t j=0;j<n;++j)for(size_t k=0;k<r;++k)full[i*n+j]+=temp[i*r+k]*T[j*r+k];return full;}
@@ -237,7 +237,7 @@ PiezoNativeBackendBridge::Result PiezoNativeBackendBridge::create(const RModel &
     RParallelExecutionConfig policy;policy.setMode(RParallelExecutionMode::SerialDeterministic);
     const RParallelExecutionContext execution(policy);
     const auto &s=source.getProblemSetup().getStructuralPiezoLayeredSetup();s.validate(source);const auto fingerprint=s.computeSourceFingerprint(source);const double dt=source.getProblemSetup().getStructuralDynamicsSetup().getTimeStep();
-    const double initialTime=finite(source.getTimeSolver().getInputStartTime()-dt);
+    const double initialTime=checkedFinite(source.getTimeSolver().getInputStartTime()-dt);
     auto design=configuration(s.designConfiguration),controller=configuration(s.controllerConfiguration,{{"kind","none"}}),excitation=configuration(s.excitationConfiguration,{{"channels",QJsonArray{}}});
     require(!excitation.contains("external") && !excitation.contains("executable"),"Use the declared time-only externalFunctions interface");
     uint N=1;if(controller.contains("controlEveryFESteps")){const auto value=controller.take("controlEveryFESteps");require(value.isDouble() && value.toDouble()>=1 && value.toDouble()<=1000000 && value.toDouble()==std::floor(value.toDouble()),"Invalid native controller FE stride");N=uint(value.toDouble());}
@@ -289,11 +289,11 @@ PiezoNativeBackendBridge::Result PiezoNativeBackendBridge::create(const RModel &
     cb.initialOpaqueControllerState=canonical(result.value("initialOpaqueState").toObject());
     const auto envelopes=result.value("envelopes").toObject();const bool any=envelopes.value("lower").isArray() || envelopes.value("upper").isArray() || envelopes.value("deltaPerSample").isArray();
     if(any){require(envelopes.value("lower").isArray() && envelopes.value("upper").isArray() && envelopes.value("deltaPerSample").isArray(),"Bounded native control requires amplitude and per-sample rate limits together");const auto lower=vector(envelopes.value("lower"),m),upper=vector(envelopes.value("upper"),m),delta=vector(envelopes.value("deltaPerSample"),m);
-        for(size_t i=0;i<m;++i){const double rate=finite(delta[i]/finite(double(N)*dt));require(rate>0 && lower[i]<upper[i] && d.actuatorVoltages0[i]>=lower[i] && d.actuatorVoltages0[i]<=upper[i],"Native absolute voltage envelope/initial voltage invalid");cb.envelopes.push_back({lower[i],upper[i],rate});}}
+        for(size_t i=0;i<m;++i){const double rate=checkedFinite(delta[i]/checkedFinite(double(N)*dt));require(rate>0 && lower[i]<upper[i] && d.actuatorVoltages0[i]>=lower[i] && d.actuatorVoltages0[i]<=upper[i],"Native absolute voltage envelope/initial voltage invalid");cb.envelopes.push_back({lower[i],upper[i],rate});}}
     const bool sensorOnly=controller.value("stateSource").toString(controller.value("kind").toString()=="external"?"sensor_only":"full_fe")=="sensor_only";std::set<QString> selected;
     if(controller.contains("selectedOutputs")){require(controller.value("selectedOutputs").isArray(),"Selected outputs must be an array");for(const auto &id:controller.value("selectedOutputs").toArray()){require(id.isString() && selected.insert(id.toString()).second,"Selected output identity invalid");}}
     if(!sensorOnly || !controller.contains("selectedOutputs"))for(const auto &o:operators.readouts)selected.insert(o.id);
-    cb.perturbationForce=[provider,physical](double time){return vector(provider->request({{"op","force"},{"time",finite(time)}}).value("forces"),physical);};
+    cb.perturbationForce=[provider,physical](double time){return vector(provider->request({{"op","force"},{"time",checkedFinite(time)}}).value("forces"),physical);};
     if(excitation.value("externalSources").isArray() && !excitation.value("externalSources").toArray().isEmpty()){
         // This selection is only a query context. Accepted state lives exclusively
         // in the NativeRun transaction; neither force query nor bind commits it.
@@ -303,22 +303,22 @@ PiezoNativeBackendBridge::Result PiezoNativeBackendBridge::create(const RModel &
             require(step.isDouble() && std::isfinite(step.toDouble()) && step.toDouble()>=0 && step.toDouble()<=1000000 && step.toDouble()==std::floor(step.toDouble()),"Frozen force ledger FE step invalid");*ledger=next;
         };
         cb.prepareFE=[provider](double time,uint step,const QByteArray &bytes){
-            const auto answer=provider->request({{"op","force"},{"time",finite(time)},{"feStep",double(step)},{"opaqueState",object(bytes,"Force candidate must be JSON")}});
+            const auto answer=provider->request({{"op","force"},{"time",checkedFinite(time)},{"feStep",double(step)},{"opaqueState",object(bytes,"Force candidate must be JSON")}});
             require(answer.value("candidateOpaqueState").isObject(),"External force omitted candidate state");return canonical(answer.value("candidateOpaqueState").toObject());
         };
         cb.perturbationForce=[provider,ledger,physical,initialTime,dt](double time){
-            finite(time);const uint step=uint(ledger->value("feStep").toDouble());
-            const auto clock=[=](uint index){return index?finite(initialTime+double(index)*dt):initialTime;};
+            checkedFinite(time);const uint step=uint(ledger->value("feStep").toDouble());
+            const auto clock=[=](uint index){return index?checkedFinite(initialTime+double(index)*dt):initialTime;};
             uint boundary=0;
             if(time==initialTime)boundary=0;
             else if(time==clock(step))boundary=step;
             else if(time==clock(step+1))boundary=step+1;
-            else {const double index=finite((time-initialTime)/dt);require(index>=0 && index<=1000000,"Force ledger time outside canonical grid");boundary=uint(std::llround(index));}
+            else {const double index=checkedFinite((time-initialTime)/dt);require(index>=0 && index<=1000000,"Force ledger time outside canonical grid");boundary=uint(std::llround(index));}
             require(time==clock(boundary),"External force requires a canonical FE boundary");
             const uint interval=boundary?boundary-1:0;
-            return vector(provider->request({{"op","force"},{"time",finite(time)},{"feStep",double(interval)},{"opaqueState",*ledger},{"replayOnly",true}}).value("forces"),physical);
+            return vector(provider->request({{"op","force"},{"time",checkedFinite(time)},{"feStep",double(interval)},{"opaqueState",*ledger},{"replayOnly",true}}).value("forces"),physical);
         };
-        cb.intervalPerturbationForce=[provider,ledger,physical](double time){return vector(provider->request({{"op","force"},{"time",finite(time)},{"feStep",ledger->value("feStep")},{"opaqueState",*ledger},{"replayOnly",true}}).value("forces"),physical);};
+        cb.intervalPerturbationForce=[provider,ledger,physical](double time){return vector(provider->request({{"op","force"},{"time",checkedFinite(time)},{"feStep",ledger->value("feStep")},{"opaqueState",*ledger},{"replayOnly",true}}).value("forces"),physical);};
     }
     cb.propose=[provider,operators,sensorOnly,selected,r,m](const auto &state,uint completed,uint tick,const QByteArray &old){
         const auto opaque=object(old,"Opaque controller state is not JSON");require(opaque.value("feStep").toDouble()==completed && opaque.value("controlTick").toDouble()==tick,"Native proposal counters differ from opaque state");QJsonObject message{{"op","propose"},{"opaqueState",opaque},{"readouts",readouts(operators,state,selected)}};

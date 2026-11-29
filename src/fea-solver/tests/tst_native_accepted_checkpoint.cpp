@@ -141,6 +141,7 @@ private slots:
     void rollbackFailureEvidence();
     void rollbackTamperedEvidenceFailsClosed();
     void recoveryPlanIsIdempotent_data();void recoveryPlanIsIdempotent();
+    void periodicRecoveryAcrossPublicationGap();
     void corruptLatestFailsClosed();
     void directoryTamperRefused();
     void traceEveryStepAndPeriodicModel();
@@ -152,6 +153,7 @@ private slots:
     void traceImportedBaseSequenceAndAcceptedRestart();
     void traceImmutableModelPins_data();void traceImmutableModelPins();
     void traceRebuilderLateFileMutation_data();void traceRebuilderLateFileMutation();
+    void traceCertifierLateFileMutation_data();void traceCertifierLateFileMutation();
     void traceLongPathBaselinePeriodicAndReopen();
     void checkpointWriterLockAdmission_data();void checkpointWriterLockAdmission();
     void checkpointAtomicRenameRetry();
@@ -432,6 +434,59 @@ void TestNativeAcceptedCheckpoint::traceRebuilderLateFileMutation()
     QCOMPARE(bytes(dir.filePath("latest.json")),pointer);QCOMPARE(s->committedReceipt()->acceptedRuntime,accepted.acceptedRuntime);
     if(target=="trace")QVERIFY(bytes(dir.filePath("accepted-trace.rpt")).endsWith("late"));QVERIFY(!QFileInfo::exists(dir.filePath("pending-publication.json")));
 }
+void TestNativeAcceptedCheckpoint::traceCertifierLateFileMutation_data()
+{
+    QTest::addColumn<QString>("target");
+    for(const auto *name:{"unchanged","trace-tail","envelope","latest-pointer"})
+        QTest::newRow(name)<<QString::fromLatin1(name);
+}
+void TestNativeAcceptedCheckpoint::traceCertifierLateFileMutation()
+{
+    QFETCH(QString,target);QTemporaryDir dir;QVERIFY(dir.isValid());
+    bool armed=false,called=false;auto options=traceOptions();
+    const auto pure=options.certifyPayload;
+    options.certifyPayload=[&](const QByteArray &payload){
+        const auto certified=pure(payload);
+        if(armed){
+            armed=false;called=true;
+            if(target=="trace-tail"){
+                QFile trace(dir.filePath("accepted-trace.rpt"));
+                if(!trace.open(QIODevice::Append) || trace.write("late")!=4 || !trace.flush())
+                    throw std::runtime_error("Late certifier trace mutation failed");
+            }else if(target=="envelope"){
+                const auto pointer=QJsonDocument::fromJson(bytes(dir.filePath("latest.json"))).object();
+                const auto path=dir.filePath(pointer["envelopeFile"].toString());
+                replaceBytes(path,bytes(path)+" ");
+            }else if(target=="latest-pointer"){
+                replaceBytes(dir.filePath("latest.json"),bytes(dir.filePath("lastvalid.json")));
+            }
+        }
+        return certified;
+    };
+    auto s=traceStore(dir.path(),options);traceCommit(*s,1);
+    const auto oldLatest=bytes(dir.filePath("latest.json"));
+    const auto oldLast=bytes(dir.filePath("lastvalid.json"));
+    const auto oldTrace=bytes(dir.filePath("accepted-trace.rpt"));
+    const auto oldRuntime=s->committedReceipt()->acceptedRuntime;
+    auto publication=s->stage(traceModel(2),{2,.02,.01,false});
+    // Arm only the final publication check, after staging and all earlier
+    // certificate calls. The old implementation certified after disk read-back.
+    armed=true;
+    if(target=="unchanged"){
+        publication->publish();publication->commit();publication.reset();
+        QVERIFY(called);QCOMPARE(s->readLatest().envelope["acceptedSeq"].toInt(),2);
+        return;
+    }
+    QVERIFY_EXCEPTION_THROWN(publication->publish(),std::exception);QVERIFY(called);
+    QVERIFY(publication->rollback());publication.reset();
+    QCOMPARE(bytes(dir.filePath("latest.json")),oldLatest);
+    QCOMPARE(bytes(dir.filePath("lastvalid.json")),oldLast);
+    QCOMPARE(bytes(dir.filePath("accepted-trace.rpt")),oldTrace);
+    QCOMPARE(s->committedReceipt()->acceptedRuntime,oldRuntime);
+    QVERIFY(s->isRetryable());QVERIFY(!QFileInfo::exists(dir.filePath("pending-publication.json")));
+    QCOMPARE(s->readLatest().envelope["acceptedSeq"].toInt(),1);
+    traceCommit(*s,2);QCOMPARE(s->readLatest().envelope["acceptedSeq"].toInt(),2);
+}
 void TestNativeAcceptedCheckpoint::tinyTimeStepContextMismatch()
 {
     constexpr double candidateDt=1.0e-14,contextDt=1.0e-13;
@@ -684,6 +739,45 @@ void TestNativeAcceptedCheckpoint::recoveryPlanIsIdempotent()
     } catch (const std::exception &exception) {
         QFAIL(exception.what());
     }
+}
+void TestNativeAcceptedCheckpoint::periodicRecoveryAcrossPublicationGap()
+{
+    QTemporaryDir dir;QVERIFY(dir.isValid());constexpr double dt=.01;
+    auto s=store(dir.path(),dt);
+    for(uint seq=1;seq<20;++seq)commit(*s,seq,dt);
+    QCOMPARE(s->readLatest().envelope["acceptedSeq"].toInt(),10);
+    const auto oldLatest=bytes(dir.filePath("latest.json"));
+    QVERIFY(!QFileInfo::exists(dir.filePath("lastvalid.json")));
+    auto publication=s->stage(model(20,dt),identity(20,dt));
+    s->setPhaseHook(Phase::AfterLatest,[&](Phase){
+        s->setPhaseHook(Phase::BeforeRollbackLatest,[](Phase){
+            throw std::runtime_error("Interrupt periodic checkpoint rollback");
+        });
+        throw std::runtime_error("Interrupt periodic checkpoint publication");
+    });
+    QVERIFY_EXCEPTION_THROWN(publication->publish(),std::exception);
+    QVERIFY(!publication->rollback());publication.reset();
+    QVERIFY(!s->isRetryable());s.reset();
+    const auto pending=bytes(dir.filePath("pending-publication.json"));
+    const auto candidateLatest=bytes(dir.filePath("latest.json"));
+    // A different source context must not consume or rewrite this transaction.
+    auto wrongContext=QJsonDocument::fromJson(context(dt)).object();wrongContext["sourceSha256"]=hash('e');
+    const auto wrongReopen=[&]{return std::make_unique<Store>(dir.path(),
+        QJsonDocument(wrongContext).toJson(QJsonDocument::Compact),hash('b'),
+        NativeAcceptedCheckpointContext::noControlSha256(),hash('c'),true,model(10,dt));};
+    QVERIFY_EXCEPTION_THROWN(wrongReopen(),std::exception);
+    QCOMPARE(bytes(dir.filePath("pending-publication.json")),pending);
+    QCOMPARE(bytes(dir.filePath("latest.json")),candidateLatest);
+    // v1 publishes every ten accepted FE steps; unlike v2, its persisted
+    // predecessor is sequence 10, not 19. Recovery must retain that old MODEL.
+    auto reopened=std::make_unique<Store>(dir.path(),context(dt),hash('b'),
+        NativeAcceptedCheckpointContext::noControlSha256(),hash('c'),true,model(10,dt));
+    QCOMPARE(bytes(dir.filePath("latest.json")),oldLatest);
+    QVERIFY(!QFileInfo::exists(dir.filePath("lastvalid.json")));
+    QVERIFY(!QFileInfo::exists(dir.filePath("pending-publication.json")));
+    QCOMPARE(reopened->readLatest().envelope["acceptedSeq"].toInt(),10);
+    for(uint seq=11;seq<=20;++seq)commit(*reopened,seq,dt);
+    QCOMPARE(reopened->readLatest().envelope["acceptedSeq"].toInt(),20);
 }
 void TestNativeAcceptedCheckpoint::corruptLatestFailsClosed()
 {

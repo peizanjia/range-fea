@@ -1,9 +1,11 @@
-#include <QStandardItemModel>
-#include <QLineEdit>
-#include <QPushButton>
+#include <algorithm>
+
+#include <QMap>
+#include <QSet>
 
 #include "component_edit_dialog.h"
 #include "application.h"
+#include "bc_manager_tree.h"
 #include "bc_tree.h"
 #include "direction_widget.h"
 #include "variable_value_edit.h"
@@ -17,6 +19,49 @@ typedef enum _BCTreeColumn
     BC_TREE_PROPERTY_TYPE,
     BC_TREE_N_COLUMNS
 } BCTreeColumn;
+
+namespace
+{
+QList<SessionEntityID> conditionTargets(const Session &session, RBoundaryConditionType bcType)
+{
+    QList<SessionEntityID> targets;
+    if (bcType == R_BOUNDARY_CONDITION_NONE)
+    {
+        return targets;
+    }
+    for (const SessionEntityID &id : session.getSelectedEntityIDs())
+    {
+        const Model &model = session.getModel(id.getMid());
+        if (BoundaryConditionSelection::isEligible(bcType,id.getType(),model.getProblemTaskTree().getProblemTypeMask()))
+        {
+            const uint groupID = model.getElementGroupID(id.getType(),id.getEid());
+            if (groupID == RConstants::eod) continue;
+            const auto *group = model.getElementGroupPtr(groupID);
+            if (group->hasBoundaryCondition(bcType))
+            {
+                targets.append(id);
+            }
+        }
+    }
+    return targets;
+}
+
+bool sameValues(const RConditionComponent &first, const RConditionComponent &second)
+{
+    if (first.size() != second.size())
+    {
+        return false;
+    }
+    for (uint i=0;i<first.size();i++)
+    {
+        if (first.getKey(i) != second.getKey(i) || first.getValue(i) != second.getValue(i))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+}
 
 BCTree::BCTree(QWidget *parent) :
     QTreeWidget(parent),
@@ -47,6 +92,12 @@ void BCTree::populate()
     bool signalsWereBlocked = this->blockSignals(true);
 
     this->clear();
+    const auto *session = Application::instance()->getSession();
+    const auto type = this->bc.getType();
+    const auto targets = conditionTargets(*session, type);
+    QMap<uint, QString> targetDocuments;
+    for (const auto &target : targets)
+        targetDocuments.insert(target.getMid(), session->modelCommandStamp(target.getMid()).first);
 
     for (uint i=0;i<this->bc.size();i++)
     {
@@ -56,21 +107,24 @@ void BCTree::populate()
         item->setData(BC_TREE_PROPERTY_TYPE,Qt::DisplayRole,QVariant(component.getType()));
         item->setText(BC_TREE_PROPERTY_NAME,component.getName());
         item->setText(BC_TREE_PROPERTY_UNITS,component.getUnits());
-        if (this->bc.getOptional())
+        if (this->bc.getOptional() || !component.getEnabled())
         {
-            // Components of an optional condition can be switched off one by
-            // one - a disabled component prescribes nothing.
             item->setCheckState(BC_TREE_PROPERTY_NAME,component.getEnabled() ? Qt::Checked : Qt::Unchecked);
-            item->setToolTip(BC_TREE_PROPERTY_NAME,tr("Uncheck to leave this component unconstrained."));
+            item->setToolTip(BC_TREE_PROPERTY_NAME,component.getEnabled()
+                ? tr("Uncheck to exclude this component from the solve.")
+                : tr("This component is excluded from the solve. Check to enable it."));
         }
         VariableValueEdit *lineEdit = new VariableValueEdit(component.getType());
-        lineEdit->setValue(component.getValue(0));
+        if (!component.empty())
+        {
+            lineEdit->setValue(component.getValue(0));
+        }
         this->setItemWidget(item,BC_TREE_PROPERTY_VALUE,lineEdit);
         if (component.size() > 1)
         {
             lineEdit->setDisabled(true);
         }
-        if (this->bc.getOptional() && !component.getEnabled())
+        if (!component.getEnabled())
         {
             lineEdit->setDisabled(true);
         }
@@ -78,9 +132,26 @@ void BCTree::populate()
         QTreeWidgetItem *child = new QTreeWidgetItem(item);
         child->setFirstColumnSpanned(true);
         PushButton *buttonValues = new PushButton(uint(component.getType()),tr("Edit time dependent values"));
+        buttonValues->setEnabled(component.getEnabled());
         this->setItemWidget(child,BC_TREE_PROPERTY_NAME,buttonValues);
 
-        QObject::connect(lineEdit,&VariableValueEdit::valueChanged,this,&BCTree::onBcValueChanged);
+        if (auto *numeric = lineEdit->findChild<ValueLineEdit *>())
+        {
+            const auto variable = component.getType();
+            connect(numeric, &QLineEdit::editingFinished, this,
+                    [this, session, numeric, type, variable, targets, targetDocuments] {
+                if (!numeric->isModified() || !numeric->hasAcceptableInput() || this->bc.getType() != type ||
+                    targets != conditionTargets(*session, type))
+                    return;
+                for (auto target = targetDocuments.cbegin(); target != targetDocuments.cend(); ++target)
+                    if (session->modelCommandStamp(target.key()).first != target.value())
+                        return;
+                numeric->setModified(false);
+                this->onBcValueChanged(variable, numeric->getValue());
+            });
+        }
+        else
+            connect(lineEdit, &VariableValueEdit::valueChanged, this, &BCTree::onBcValueChanged);
         QObject::connect(buttonValues,&PushButton::clicked,this,&BCTree::onButtonValueClicked);
     }
 
@@ -90,7 +161,10 @@ void BCTree::populate()
         // entered one is always used. On a line or a surface the direction is
         // derived from the element direction or the element normals unless the
         // user asks for the entered one to be used instead.
-        bool pointSelected = Session::selectedModelsHasEntitySelected(R_ENTITY_GROUP_POINT);
+        const auto targets = conditionTargets(*Application::instance()->getSession(),this->bc.getType());
+        const bool pointSelected = std::any_of(targets.cbegin(),targets.cend(),[](const SessionEntityID &id) {
+            return id.getType() == R_ENTITY_GROUP_POINT;
+        });
 
         if (!pointSelected)
         {
@@ -151,74 +225,81 @@ void BCTree::onItemChanged(QTreeWidgetItem *item, int column)
         return;
     }
 
-    bool checked = (item->checkState(BC_TREE_PROPERTY_NAME) == Qt::Checked);
-    RVariableType variableType = RVariableType(item->data(BC_TREE_PROPERTY_TYPE,Qt::DisplayRole).toInt());
+    const bool checked = item->checkState(BC_TREE_PROPERTY_NAME) == Qt::Checked;
+    const auto variableType = RVariableType(item->data(BC_TREE_PROPERTY_TYPE,Qt::DisplayRole).toInt());
 
-    if (variableType == R_VARIABLE_NONE)
+    if (this->updateSelectedEntities([variableType,checked](RBoundaryCondition &condition) {
+        if (variableType == R_VARIABLE_NONE)
+        {
+            if (!condition.getHasLocalDirection() || condition.getExplicitLocalDirection() == checked)
+            {
+                return false;
+            }
+            condition.setExplicitLocalDirection(checked);
+            return true;
+        }
+
+        // A saved disabled component can be restored even when the condition
+        // normally requires it. Only optional components can be switched off.
+        const uint position = condition.findComponentPosition(variableType);
+        if (position == RConstants::eod || (!condition.getOptional() && !checked))
+        {
+            return false;
+        }
+
+        auto &component = condition.getComponent(position);
+        if (component.getEnabled() == checked)
+        {
+            return false;
+        }
+        component.setEnabled(checked);
+        return true;
+    }))
     {
-        // The local direction override.
-        if (!this->bc.getHasLocalDirection() || this->bc.getExplicitLocalDirection() == checked)
-        {
-            return;
-        }
-        this->bc.setExplicitLocalDirection(checked);
+        this->schedulePopulate();
     }
-    else
-    {
-        // A component of an optional condition.
-        if (!this->bc.getOptional())
-        {
-            return;
-        }
-
-        uint componentPosition = this->bc.findComponentPosition(variableType);
-        if (componentPosition == RConstants::eod)
-        {
-            return;
-        }
-        if (this->bc.getComponent(componentPosition).getEnabled() == checked)
-        {
-            return;
-        }
-        this->bc.getComponent(componentPosition).setEnabled(checked);
-    }
-
-    this->updateSelectedEntities();
-    this->schedulePopulate();
 }
 
-void BCTree::updateSelectedEntities() const
+bool BCTree::updateSelectedEntities(const std::function<bool(RBoundaryCondition &)> &edit)
 {
-    QList<SessionEntityID> entityIDs = Application::instance()->getSession()->getSelectedEntityIDs();
-
-    for (int i=0;i<entityIDs.size();i++)
+    Session &session = *Application::instance()->getSession();
+    const auto type = this->bc.getType();
+    const auto targets = conditionTargets(session,type);
+    QList<SessionEntityID> changedEntities;
+    QList<uint> changedModelIDs;
+    for (const SessionEntityID &id : targets)
     {
-        switch (entityIDs[i].getType())
+        Model &model = session.getModel(id.getMid());
+        auto *group = model.getElementGroupPtr(model.getElementGroupID(id.getType(),id.getEid()));
+        auto &condition = group->getBoundaryCondition(type);
+        RBoundaryCondition candidate(condition);
+        if (!edit(candidate))
         {
-            case R_ENTITY_GROUP_POINT:
-                Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getPoint(entityIDs[i].getEid()).addBoundaryCondition(this->bc);
-                break;
-            case R_ENTITY_GROUP_LINE:
-                Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getLine(entityIDs[i].getEid()).addBoundaryCondition(this->bc);
-                break;
-            case R_ENTITY_GROUP_SURFACE:
-                Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getSurface(entityIDs[i].getEid()).addBoundaryCondition(this->bc);
-                break;
-            case R_ENTITY_GROUP_VOLUME:
-                Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getVolume(entityIDs[i].getEid()).addBoundaryCondition(this->bc);
-                break;
-            default:
-                break;
+            continue;
         }
-        Application::instance()->getSession()->setBoundaryConditionChanged(entityIDs[i].getMid(),
-                                                           entityIDs[i].getType(),
-                                                           entityIDs[i].getEid());
+
+        if (!changedModelIDs.contains(id.getMid()))
+        {
+            session.storeCurentModelVersion(id.getMid(),tr("Edit boundary condition"));
+            changedModelIDs.append(id.getMid());
+        }
+        condition = candidate;
+        changedEntities.append(id);
+        if (id == targets.front())
+        {
+            this->bc = condition;
+        }
     }
 
-    foreach (uint modelID, Application::instance()->getSession()->getSelectedModelIDs())
+    for (const SessionEntityID &id : changedEntities)
     {
-        Application::instance()->getSession()->setProblemChanged(modelID);
+        session.setBoundaryConditionChanged(id.getMid(),id.getType(),id.getEid());
     }
+    for (uint modelID : changedModelIDs)
+    {
+        session.setProblemChanged(modelID);
+    }
+    return !changedEntities.isEmpty();
 }
 
 void BCTree::drawLocalRotationBegin()
@@ -235,86 +316,53 @@ QList<RLocalDirection> BCTree::findSelectedEntityLocalDirections() const
 {
     QList<RLocalDirection> localDirections;
 
-    foreach (uint modelID, Application::instance()->getSession()->getSelectedModelIDs())
+    const Session &session = *Application::instance()->getSession();
+    for (const SessionEntityID &id : conditionTargets(session,this->bc.getType()))
     {
-        QSet<uint> nodeIDs;
-
-        const Model &rModel = Application::instance()->getSession()->getModel(modelID);
-        foreach (const SessionEntityID &entityID, rModel.getSelectedEntityIDs(modelID))
+        const Model &model = session.getModel(id.getMid());
+        const auto *group = model.getElementGroupPtr(model.getElementGroupID(id.getType(),id.getEid()));
+        const auto &condition = group->getBoundaryCondition(this->bc.getType());
+        if (!condition.getHasLocalDirection() || id.getType() == R_ENTITY_GROUP_VOLUME)
         {
-            switch (entityID.getType())
+            continue;
+        }
+
+        QSet<uint> nodeIDs;
+        for (uint i=0;i<group->size();i++)
+        {
+            const RElement &element = model.getElement(group->get(i));
+            if (id.getType() == R_ENTITY_GROUP_POINT)
             {
-                case R_ENTITY_GROUP_POINT:
+                for (uint j=0;j<element.size();j++)
                 {
-                    const RPoint &rPoint = rModel.getPoint(entityID.getEid());
-                    for (uint i=0;i<rPoint.size();i++)
-                    {
-                        const RElement &rElement = rModel.getElement(rPoint.get(i));
-                        for (uint j=0;j<rElement.size();j++)
-                        {
-                            nodeIDs.insert(rElement.getNodeId(j));
-                        }
-                    }
-                    break;
+                    nodeIDs.insert(element.getNodeId(j));
                 }
-                case R_ENTITY_GROUP_LINE:
-                {
-                    const RLine &rLine = rModel.getLine(entityID.getEid());
-                    for (uint i=0;i<rLine.size();i++)
-                    {
-                        const RElement &rElement = rModel.getElement(rLine.get(i));
+                continue;
+            }
 
-                        RR3Vector center;
-                        RR3Vector d1, d2, d3;
-
-                        rElement.findCenter(rModel.getNodes(),center[0],center[1],center[2]);
-
-                        if (this->bc.getExplicitLocalDirection())
-                        {
-                            localDirections.append(RLocalDirection(center,this->bc.getLocalDirection()));
-                            continue;
-                        }
-
-                        RSegment(rModel.getNode(rElement.getNodeId(0)),rModel.getNode(rElement.getNodeId(1))).findPerpendicularVectors(d1,d2,d3);
-
-                        localDirections.append(RLocalDirection(center,d2));
-                        localDirections.append(RLocalDirection(center,d3));
-                    }
-                    break;
-                }
-                case R_ENTITY_GROUP_SURFACE:
-                {
-                    const RSurface &rSurface = rModel.getSurface(entityID.getEid());
-                    for (uint i=0;i<rSurface.size();i++)
-                    {
-                        const RElement &rElement = rModel.getElement(rSurface.get(i));
-
-                        RR3Vector center;
-                        RR3Vector normal;
-                        rElement.findCenter(rModel.getNodes(),center[0],center[1],center[2]);
-
-                        if (this->bc.getExplicitLocalDirection())
-                        {
-                            localDirections.append(RLocalDirection(center,this->bc.getLocalDirection()));
-                            continue;
-                        }
-
-                        rElement.findNormal(rModel.getNodes(),normal[0],normal[1],normal[2]);
-
-                        localDirections.append(RLocalDirection(center,normal));
-                    }
-                    break;
-                }
-                default:
-                {
-                    break;
-                }
+            RR3Vector center;
+            element.findCenter(model.getNodes(),center[0],center[1],center[2]);
+            if (condition.getExplicitLocalDirection())
+            {
+                localDirections.append(RLocalDirection(center,condition.getLocalDirection()));
+            }
+            else if (id.getType() == R_ENTITY_GROUP_LINE)
+            {
+                RR3Vector d1, d2, d3;
+                RSegment(model.getNode(element.getNodeId(0)),model.getNode(element.getNodeId(1))).findPerpendicularVectors(d1,d2,d3);
+                localDirections.append(RLocalDirection(center,d2));
+                localDirections.append(RLocalDirection(center,d3));
+            }
+            else if (id.getType() == R_ENTITY_GROUP_SURFACE)
+            {
+                RR3Vector normal;
+                element.findNormal(model.getNodes(),normal[0],normal[1],normal[2]);
+                localDirections.append(RLocalDirection(center,normal));
             }
         }
-        foreach (uint nodeID, nodeIDs)
+        for (uint nodeID : nodeIDs)
         {
-            const RNode &rNode = rModel.getNode(nodeID);
-            localDirections.append(RLocalDirection(rNode.toVector(),bc.getLocalDirection()));
+            localDirections.append(RLocalDirection(model.getNode(nodeID).toVector(),condition.getLocalDirection()));
         }
     }
 
@@ -323,88 +371,120 @@ QList<RLocalDirection> BCTree::findSelectedEntityLocalDirections() const
 
 void BCTree::onBcSelected(RBoundaryConditionType bcType, bool applied)
 {
-    if (applied)
-    {
-        foreach (const SessionEntityID entityID,Application::instance()->getSession()->getSelectedEntityIDs())
-        {
-            switch (entityID.getType())
-            {
-                case R_ENTITY_GROUP_POINT:
-                    this->bc = Application::instance()->getSession()->getModel(entityID.getMid()).getPoint(entityID.getEid()).getBoundaryCondition(bcType);
-                    break;
-                case R_ENTITY_GROUP_LINE:
-                    this->bc = Application::instance()->getSession()->getModel(entityID.getMid()).getLine(entityID.getEid()).getBoundaryCondition(bcType);
-                    break;
-                case R_ENTITY_GROUP_SURFACE:
-                    this->bc = Application::instance()->getSession()->getModel(entityID.getMid()).getSurface(entityID.getEid()).getBoundaryCondition(bcType);
-                    break;
-                case R_ENTITY_GROUP_VOLUME:
-                    this->bc = Application::instance()->getSession()->getModel(entityID.getMid()).getVolume(entityID.getEid()).getBoundaryCondition(bcType);
-                    break;
-                default:
-                    this->bc.setType(bcType);
-                    break;
-            }
-        }
-
-        this->populate();
-    }
-    else
+    const Session &session = *Application::instance()->getSession();
+    const auto targets = applied ? conditionTargets(session,bcType) : QList<SessionEntityID>();
+    this->setToolTip(QString());
+    if (targets.isEmpty())
     {
         this->bc.setType(R_BOUNDARY_CONDITION_NONE);
         this->drawLocalRotationEnd();
         this->clear();
+        return;
     }
+
+    const auto &first = targets.front();
+    const Model &model = session.getModel(first.getMid());
+    const auto *group = model.getElementGroupPtr(model.getElementGroupID(first.getType(),first.getEid()));
+    this->bc = group->getBoundaryCondition(bcType);
+    if (targets.size() > 1)
+    {
+        this->setToolTip(tr("Values are shown for the first eligible entity. Each edit changes only that property on eligible entities."));
+    }
+    this->populate();
 }
 
 void BCTree::onBcValueChanged(RVariableType variableType, double value)
 {
-    for (uint i=0;i<this->bc.size();i++)
-    {
-        if (this->bc.getComponent(i).getType() == variableType)
+    this->updateSelectedEntities([variableType,value](RBoundaryCondition &condition) {
+        const uint position = condition.findComponentPosition(variableType);
+        if (position == RConstants::eod)
         {
-            this->bc.getComponent(i).add(0,value);
+            return false;
         }
-    }
-
-    this->updateSelectedEntities();
+        auto &component = condition.getComponent(position);
+        if (!component.getEnabled() || component.size() > 1
+            || (!component.empty() && component.getValue(0) == value))
+        {
+            return false;
+        }
+        component.add(component.empty() ? 0.0 : component.getKey(0),value);
+        return true;
+    });
 }
 
 void BCTree::onButtonValueClicked(int id)
 {
-    unsigned int cPosition = this->bc.findComponentPosition(RVariableType(id));
-    if (cPosition == RConstants::eod)
+    const auto variableType = RVariableType(id);
+    const uint position = this->bc.findComponentPosition(variableType);
+    if (position == RConstants::eod || !this->bc.getComponent(position).getEnabled())
     {
         return;
     }
-    ComponentEditDialog componentEditDialog(this->bc.getComponent(cPosition),Application::instance()->getMainWindow());
-    if (componentEditDialog.exec() == QDialog::Accepted)
+
+    const Session &session = *Application::instance()->getSession();
+    const auto type = this->bc.getType();
+    const auto targets = conditionTargets(session,type);
+    QMap<uint, QPair<QString, quint64>> stamps;
+    for (const auto &target : targets)
+        stamps.insert(target.getMid(), session.modelCommandStamp(target.getMid()));
+    RConditionComponent edited(this->bc.getComponent(position));
+    ComponentEditDialog dialog(edited,Application::instance()->getMainWindow());
+    RConditionComponent initialValues(edited);
+    if (const auto *table = dialog.findChild<ComponentEditTable *>())
     {
-        this->updateSelectedEntities();
-        for (int i=0;i<this->topLevelItemCount();i++)
+        // Compare against what the dialog displayed, since its formatting can
+        // round a value even when the user accepts the table without editing it.
+        initialValues.clear();
+        for (int i=0;i<table->rowCount();i++)
         {
-            RVariableType variableType = RVariableType(this->topLevelItem(i)->data(BC_TREE_PROPERTY_TYPE,Qt::DisplayRole).toInt());
-            if (variableType != RVariableType(id))
-            {
-                continue;
-            }
-            VariableValueEdit *lineEdit = dynamic_cast<VariableValueEdit*>(this->itemWidget(this->topLevelItem(i),BC_TREE_PROPERTY_VALUE));
-            if (!lineEdit)
-            {
-                // Rows which carry no component - such as the local direction -
-                // hold no value editor.
-                continue;
-            }
-            lineEdit->setValue(this->bc.getComponent(cPosition).getValue(0));
-            lineEdit->setEnabled(this->bc.getComponent(cPosition).size() == 1);
+            initialValues.add(table->getKey(i),table->getValue(i));
         }
+    }
+    if (dialog.exec() != QDialog::Accepted || this->bc.getType() != type
+        || targets != conditionTargets(session,type) || sameValues(initialValues,edited))
+    {
+        return;
+    }
+    for (auto stamp = stamps.cbegin(); stamp != stamps.cend(); ++stamp)
+        if (session.modelCommandStamp(stamp.key()) != stamp.value())
+            return;
+
+    if (this->updateSelectedEntities([variableType,&edited](RBoundaryCondition &condition) {
+        const uint targetPosition = condition.findComponentPosition(variableType);
+        if (targetPosition == RConstants::eod)
+        {
+            return false;
+        }
+        auto &component = condition.getComponent(targetPosition);
+        if (!component.getEnabled() || sameValues(component,edited))
+        {
+            return false;
+        }
+        component.clear();
+        for (uint i=0;i<edited.size();i++)
+        {
+            component.add(edited.getKey(i),edited.getValue(i));
+        }
+        return true;
+    }))
+    {
+        this->schedulePopulate();
     }
 }
 
 void BCTree::onDirectionChanged(const RR3Vector &direction)
 {
-    this->bc.setLocalDirection(direction);
-    this->drawLocalRotationBegin();
-
-    this->updateSelectedEntities();
+    if (this->updateSelectedEntities([&direction](RBoundaryCondition &condition) {
+        const auto &current = condition.getLocalDirection();
+        if (!condition.getHasLocalDirection()
+            || (current[0] == direction[0] && current[1] == direction[1] && current[2] == direction[2]))
+        {
+            return false;
+        }
+        condition.setLocalDirection(direction);
+        return true;
+    }))
+    {
+        this->drawLocalRotationBegin();
+    }
 }

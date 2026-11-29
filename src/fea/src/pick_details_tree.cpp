@@ -60,14 +60,40 @@ void PickDetailsTree::populate()
             continue;
         }
 
-        QTreeWidgetItem *topItem = new QTreeWidgetItem(this);
-        QString itemText;
-
-        const Model &rModel = Application::instance()->getSession()->getModel(rPickItems[i].getEntityID().getMid());
-
         const SessionEntityID &rEntityID = rPickItems[i].getEntityID();
+        const auto *session = Application::instance()->getSession();
+        if (rEntityID.getMid() >= session->getNModels()) continue;
+        const Model &rModel = session->getModel(rEntityID.getMid());
         uint elementID = rPickItems[i].getElementID();
         uint nodeID = rPickItems[i].getNodeID();
+        // Geometry changes can retire picks before the queued panel refresh.
+        // Interpolated IDs are local to their cut/iso, never native node IDs.
+        if (REntityGroup::typeIsElementGroup(rEntityID.getType()))
+        {
+            if ((rPickItems[i].getItemType() == PICK_ITEM_NODE && nodeID >= rModel.getNNodes())
+                || (rPickItems[i].getItemType() == PICK_ITEM_ELEMENT && elementID >= rModel.getNElements())) continue;
+        }
+        else if (REntityGroup::typeIsInterpolatedElementGroup(rEntityID.getType()))
+        {
+            const RInterpolatedElement *element = nullptr;
+            const uint position = rPickItems[i].getElementPosition();
+            if (rEntityID.getType() == R_ENTITY_GROUP_CUT && rEntityID.getEid() < rModel.getNCuts()
+                && position < rModel.getCut(rEntityID.getEid()).size())
+                element = &rModel.getCut(rEntityID.getEid()).at(position);
+            else if (rEntityID.getType() == R_ENTITY_GROUP_ISO && rEntityID.getEid() < rModel.getNIsos()
+                && position < rModel.getIso(rEntityID.getEid()).size())
+                element = &rModel.getIso(rEntityID.getEid()).at(position);
+            if (!element || (rPickItems[i].getItemType() == PICK_ITEM_NODE
+                && rPickItems[i].getNodePosition() >= element->size())) continue;
+        }
+        else if (rPickItems[i].getItemType() == PICK_ITEM_HOLE_ELEMENT)
+        {
+            if (rPickItems[i].getElementPosition() >= rModel.getNHoleElements()) continue;
+        }
+        else continue;
+
+        QTreeWidgetItem *topItem = new QTreeWidgetItem(this);
+        QString itemText;
 
         if (rPickItems[i].getItemType() == PICK_ITEM_ELEMENT)
         {
@@ -195,25 +221,30 @@ void PickDetailsTree::populate()
                 RRVector values(iter.value().getValues());
 
                 QTreeWidgetItem *variableItem = new QTreeWidgetItem(childItem);
-                variableItem->setText(PICK_DETAILS_TREE_COLUMN_1,RVariable::getName(variableType));
+                const uint variableIndex = rModel.findVariable(variableType);
+                const RVariable *variable = variableIndex < rModel.getNVariables() ? &rModel.getVariable(variableIndex) : nullptr;
+                const QString name = variable && !variable->getName().isEmpty() ? variable->getName() : RVariable::getName(variableType);
+                const QString units = variable ? variable->getUnits() : RVariable::getUnits(variableType);
+                variableItem->setText(PICK_DETAILS_TREE_COLUMN_1, name);
+                variableItem->setToolTip(PICK_DETAILS_TREE_COLUMN_1, name);
 
                 if (values.size() == 1)
                 {
                     variableItem->setText(PICK_DETAILS_TREE_COLUMN_2,QLocale().toString(values[0]));
-                    variableItem->setText(PICK_DETAILS_TREE_COLUMN_5,"[" +RVariable::getUnits(variableType) + "]");
+                    variableItem->setText(PICK_DETAILS_TREE_COLUMN_5,"[" + units + "]");
                 }
                 else if (values.size() == 2)
                 {
                     variableItem->setText(PICK_DETAILS_TREE_COLUMN_2,QLocale().toString(values[0]));
                     variableItem->setText(PICK_DETAILS_TREE_COLUMN_3,QLocale().toString(values[1]));
-                    variableItem->setText(PICK_DETAILS_TREE_COLUMN_5,"[" + RVariable::getUnits(variableType) + "]");
+                    variableItem->setText(PICK_DETAILS_TREE_COLUMN_5,"[" + units + "]");
                 }
                 else if (values.size() == 3)
                 {
                     variableItem->setText(PICK_DETAILS_TREE_COLUMN_2,QLocale().toString(values[0]));
                     variableItem->setText(PICK_DETAILS_TREE_COLUMN_3,QLocale().toString(values[1]));
                     variableItem->setText(PICK_DETAILS_TREE_COLUMN_4,QLocale().toString(values[2]));
-                    variableItem->setText(PICK_DETAILS_TREE_COLUMN_5,"[" + RVariable::getUnits(variableType) + "]");
+                    variableItem->setText(PICK_DETAILS_TREE_COLUMN_5,"[" + units + "]");
                 }
             }
         }

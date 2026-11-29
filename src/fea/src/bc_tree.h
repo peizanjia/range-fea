@@ -1,6 +1,8 @@
 #ifndef BC_TREE_H
 #define BC_TREE_H
 
+#include <functional>
+
 #include <QTreeWidget>
 
 #include <rbl_local_direction.h>
@@ -34,8 +36,8 @@ class BCTree : public QTreeWidget
         //! signals - Qt keeps using the emitting item after the slot returns.
         void schedulePopulate();
 
-        //! Update selected entities with internal boundary condition.
-        void updateSelectedEntities() const;
+        //! Apply a property edit to each eligible entity's existing condition.
+        bool updateSelectedEntities(const std::function<bool(RBoundaryCondition &)> &edit);
 
         //! Begin to draw rotation.
         void drawLocalRotationBegin();

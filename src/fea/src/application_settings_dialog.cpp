@@ -7,6 +7,7 @@
 #include <QTabWidget>
 #include <QTreeWidget>
 #include <QDialogButtonBox>
+#include <QScreen>
 
 #include "application_settings_dialog.h"
 #include "application_settings_widget.h"
@@ -16,7 +17,8 @@ ApplicationSettingsDialog::ApplicationSettingsDialog(ApplicationSettings *applic
     QDialog(parent)
 {
     this->setWindowTitle(tr("Application settings"));
-    this->resize(500,500);
+    const QSize available = this->screen()->availableGeometry().size();
+    this->resize(QSize(500, 500).boundedTo(available - QSize(24, 48)));
 
     QIcon defaultIcon(":/icons/action/pixmaps/range-undo.svg");
     QIcon cancelIcon(":/icons/action/pixmaps/range-cancel.svg");

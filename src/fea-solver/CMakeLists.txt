@@ -38,7 +38,7 @@ qt_add_executable(fea-solver
 
 add_dependencies(fea-solver range-base-lib range-model-lib range-solver-lib)
 target_compile_definitions(fea-solver PRIVATE
-    RANGE_PIEZO_BACKEND_PYTHON="${RANGE_PRIVATE_PYTHON_DIRECTORY_CMAKE}/python.exe"
+    RANGE_PIEZO_BACKEND_PYTHON="${RANGE_PIEZO_BACKEND_PYTHON_CMAKE}"
     RANGE_PIEZO_BACKEND_MODULE_ROOT="${CMAKE_SOURCE_DIR}/range-workflow/python")
 
 qt_add_executable(range-control-velocity examples/control_velocity_cpp.cpp)

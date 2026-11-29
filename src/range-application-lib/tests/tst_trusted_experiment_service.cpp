@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 
 #include <memory>
+#include <limits>
 
 #include <rtrusted_experiment_service.h>
 #include <rtrusted_convergence_service.h>
@@ -444,6 +445,29 @@ private slots:
                                                 {QStringLiteral("strainEnergy"), notComputed}}}};
         QVERIFY(!RTrustedExperimentService::proposeAuthorizedMeshRefinement(
             spec, authorization, incompleteReport, &refined));
+    }
+
+    void meshRefinementClampsBeforeNarrowingAuthorizedBounds()
+    {
+        const QJsonObject report{{"status", "fail"}, {"metrics", QJsonObject{
+            {"displacement", QJsonObject{{"required", true}, {"status", "fail"},
+                {"evidence", QJsonObject{{"maximumRelativeError", 0.5}, {"effectiveRelativeLimit", 0.01}}}}}}}};
+        for (double maximum : {6.0, 8.0, std::numeric_limits<double>::max()}) {
+            auto request = experimentRequest(source);
+            request["allowedNumericalRanges"] = QJsonArray{QJsonObject{
+                {"path", "/geometry/segments"}, {"minimum", 4}, {"maximum", maximum}}};
+            const auto issued = service->authorize(request, source);
+            QVERIFY2(issued.ok, qPrintable(issued.message));
+            QJsonObject refined;
+            QVERIFY(RTrustedExperimentService::proposeAuthorizedMeshRefinement(
+                rodSpec(), issued.data["authorization"].toObject(), report, &refined));
+            QCOMPARE(refined["geometry"].toObject()["segments"].toInt(), maximum == 6.0 ? 6 : 8);
+        }
+        QJsonObject noRoom{{"experimentPolicy", QJsonObject{{"allowedNumericalRanges", QJsonArray{
+            QJsonObject{{"path", "/geometry/segments"}, {"minimum", 4}, {"maximum", 4}}}}}}};
+        QJsonObject unchanged{{"sentinel", true}};
+        QVERIFY(!RTrustedExperimentService::proposeAuthorizedMeshRefinement(rodSpec(), noRoom, report, &unchanged));
+        QCOMPARE(unchanged, QJsonObject({{"sentinel", true}}));
     }
 
     void modelTurnBudgetIsConsumedBeforeTurn()

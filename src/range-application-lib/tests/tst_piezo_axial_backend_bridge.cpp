@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -125,7 +126,7 @@ QByteArray json(const QJsonObject &o){return QJsonDocument(o).toJson(QJsonDocume
 QJsonObject parse(const QByteArray &b){return QJsonDocument::fromJson(b).object();}
 QJsonArray rowMatrix(const QJsonArray &row){QJsonArray out;out.append(row);return out;}
 double entry(const QJsonValue &v,size_t i,size_t j){return v.toArray()[int(i)].toArray()[int(j)].toDouble();}
-void close(double a,double b,double tol=1e-9){if(!std::isfinite(a) || std::abs(a-b)>tol*std::max({1.,std::abs(a),std::abs(b)}))throw std::runtime_error("Axial bridge numeric mismatch");}
+void close(double a,double b,double tol=1e-9){if(!std::isfinite(a) || !std::isfinite(b) || std::abs(a-b)>tol*std::max({1.,std::abs(a),std::abs(b)}))throw std::runtime_error("Axial bridge numeric mismatch");}
 bool rejects(const std::function<void()> &f){try{f();}catch(...){return true;}return false;}
 void closeVectors(const std::vector<double> &a,const std::vector<double> &b,double tol=1e-9){if(a.size()!=b.size())throw std::runtime_error("Axial bridge vector dimension mismatch");for(size_t i=0;i<a.size();++i)close(a[i],b[i],tol);}
 Bridge::Result bridge(const RModel &m){return Bridge::create(m,QString::fromUtf8(RANGE_PIEZO_BACKEND_PYTHON),QString::fromUtf8(RANGE_PIEZO_BACKEND_MODULE_ROOT));}
@@ -261,6 +262,17 @@ RModel continuumScene(){
 class TestPiezoAxialBackendBridge:public QObject {
     Q_OBJECT
 private slots:
+    void numericComparisonRejectsNonfiniteOperands()
+    {
+        QVERIFY(!rejects([]{close(1.,1.);close(1.,1.+1e-10);}));
+        QVERIFY(rejects([]{close(1.,2.);}));
+        for(double nonfinite:{std::numeric_limits<double>::quiet_NaN(),
+                              std::numeric_limits<double>::infinity(),
+                              -std::numeric_limits<double>::infinity()}){
+            QVERIFY(rejects([&]{close(1.,nonfinite);}));
+            QVERIFY(rejects([&]{close(nonfinite,1.);}));
+        }
+    }
     void actualOperatorsReadoutsAndAcceleration();
     void multipleVoltageOrder();
     void pureSensingNoActuator();

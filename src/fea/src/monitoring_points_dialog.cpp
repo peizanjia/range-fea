@@ -24,6 +24,7 @@ MonitoringPointsDialog::MonitoringPointsDialog(uint modelID, QWidget *parent) :
     this->setLayout(mainLayout);
 
     this->tableWidget = new QTableWidget(0,4);
+    this->tableWidget->setObjectName(QStringLiteral("monitoringPointsTable"));
     this->tableWidget->setHorizontalHeaderLabels(QStringList() << tr("Variable") << "X" << "Y" << "Z");
     for (uint i=0;i<monitoringPointsManager.size();i++)
     {
@@ -42,7 +43,8 @@ MonitoringPointsDialog::MonitoringPointsDialog(uint modelID, QWidget *parent) :
     actionButtonsLayout->addWidget(this->removeButton);
 
     this->usePickedButton = new QPushButton(tr("Set coordinates from picked element/node"));
-    this->usePickedButton->setEnabled(!Application::instance()->getSession()->getPickList().isEmpty() && this->tableWidget->selectedItems().size() > 0);
+    this->usePickedButton->setObjectName(QStringLiteral("usePickedCoordinatesButton"));
+    this->onItemSelectionChanged();
     mainLayout->addWidget(this->usePickedButton);
 
     QDialogButtonBox *buttonBox = new QDialogButtonBox;
@@ -58,6 +60,7 @@ MonitoringPointsDialog::MonitoringPointsDialog(uint modelID, QWidget *parent) :
     QObject::connect(buttonBox,&QDialogButtonBox::accepted,this,&QDialog::accept);
 
     QObject::connect(this->tableWidget,&QTableWidget::itemSelectionChanged,this,&MonitoringPointsDialog::onItemSelectionChanged);
+    QObject::connect(&Application::instance()->getSession()->getPickList(),&PickList::pickListChanged,this,&MonitoringPointsDialog::onItemSelectionChanged);
     QObject::connect(addButton,&QPushButton::clicked,this,&MonitoringPointsDialog::onAddClicked);
     QObject::connect(this->removeButton,&QPushButton::clicked,this,&MonitoringPointsDialog::onRemoveClicked);
     QObject::connect(this->usePickedButton,&QPushButton::clicked,this,&MonitoringPointsDialog::onUsePickedClicked);
@@ -130,9 +133,15 @@ QList<int> MonitoringPointsDialog::findSelectedRows() const
     return rowList;
 }
 
-RR3Vector MonitoringPointsDialog::findPickedPosition() const
+bool MonitoringPointsDialog::findPickedPosition(RR3Vector &position) const
 {
-    const PickList &pickList = Application::instance()->getSession()->getPickList();
+    const Session *session = Application::instance()->getSession();
+    if (this->modelID >= session->getNModels())
+    {
+        return false;
+    }
+    const Model &rModel = session->getModel(this->modelID);
+    const PickList &pickList = session->getPickList();
 
     const QVector<PickItem> &pickItems = pickList.getItems();
 
@@ -140,31 +149,34 @@ RR3Vector MonitoringPointsDialog::findPickedPosition() const
     {
         const SessionEntityID &pickEntityID = pickItems[i].getEntityID();
 
-        if (pickEntityID.getMid() != this->modelID)
+        // Interpolated entities use local IDs, which must not index the native mesh.
+        if (pickEntityID.getMid() != this->modelID || !R_ENTITY_GROUP_TYPE_IS_ELEMENT(pickEntityID.getType()))
         {
             continue;
         }
 
-        if (pickItems[i].getItemType() == PICK_ITEM_NODE)
+        if (pickItems[i].getItemType() == PICK_ITEM_NODE && pickItems[i].getNodeID() < rModel.getNNodes())
         {
-            return Application::instance()->getSession()->getModel(pickEntityID.getMid()).getNode(pickItems[i].getNodeID()).toVector();
+            position = rModel.getNode(pickItems[i].getNodeID()).toVector();
+            return true;
         }
-        else if (pickItems[i].getItemType() == PICK_ITEM_ELEMENT)
+        else if (pickItems[i].getItemType() == PICK_ITEM_ELEMENT && pickItems[i].getElementID() < rModel.getNElements())
         {
             double cx, cy, cz;
-            const Model &rModel = Application::instance()->getSession()->getModel(pickEntityID.getMid());
             rModel.getElement(pickItems[i].getElementID()).findCenter(rModel.getNodes(),cx,cy,cz);
-            return RR3Vector(cx, cy, cz);
+            position = RR3Vector(cx, cy, cz);
+            return true;
         }
     }
 
-    return RR3Vector();
+    return false;
 }
 
 void MonitoringPointsDialog::onItemSelectionChanged()
 {
     this->removeButton->setEnabled(this->tableWidget->selectedItems().size() > 0);
-    this->usePickedButton->setEnabled(this->tableWidget->selectedItems().size() > 0);
+    RR3Vector position;
+    this->usePickedButton->setEnabled(this->tableWidget->selectedItems().size() > 0 && this->findPickedPosition(position));
 }
 
 void MonitoringPointsDialog::onAddClicked()
@@ -183,7 +195,12 @@ void MonitoringPointsDialog::onRemoveClicked()
 
 void MonitoringPointsDialog::onUsePickedClicked()
 {
-    RR3Vector position = this->findPickedPosition();
+    RR3Vector position;
+    if (!this->findPickedPosition(position))
+    {
+        this->onItemSelectionChanged();
+        return;
+    }
 
     QList<int> selectedRows = this->findSelectedRows();
     for (int i=0;i<selectedRows.size();i++)

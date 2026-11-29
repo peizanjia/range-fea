@@ -9,6 +9,7 @@
 #include <rbl_stop_watch.h>
 
 #include "gl_widget.h"
+#include <cmath>
 #include "gl_arrow.h"
 #include "gl_axis.h"
 #include "gl_dimension.h"
@@ -108,6 +109,11 @@ GLWidget::GLWidget(uint modelID, QWidget *parent)
                   SLOT(onVariableDataChanged(SessionEntityID,RVariableType)));
     QObject::connect(Application::instance()->getSession(),&Session::modelChanged,this,&GLWidget::onModelChanged);
     QObject::connect(Application::instance()->getSession(),&Session::resultsChanged,this,&GLWidget::onResultsChanged);
+    QObject::connect(Application::instance()->getSession(), &Session::documentRevisionChanged, this,
+        [this](const QString &documentId, quint64) {
+            if (Application::instance()->getSession()->modelCommandStamp(this->modelID).first == documentId)
+                this->update();
+        });
     QObject::connect(Application::instance()->getSession(),&Session::beginDrawStreamLinePosition,this,&GLWidget::onBeginDrawStreamLinePosition);
     QObject::connect(Application::instance()->getSession(),&Session::endDrawStreamLinePosition,this,&GLWidget::onEndDrawStreamLinePosition);
     QObject::connect(Application::instance()->getSession(),&Session::beginDrawScaleOrigin,this,&GLWidget::onBeginDrawScaleOrigin);
@@ -846,6 +852,17 @@ void GLWidget::drawMessageBox(QPainter &painter, bool drawBox)
         messages.push_back(rModel.getName() + " (" + rModel.getDescription() + ")");
     }
     messages.push_back(QString());
+
+    if (rModel.hasStaleResults())
+        messages.push_back(tr("W: Displayed results precede model input changes."));
+    else if (rModel.hasUnverifiedResults())
+        messages.push_back(tr("Loaded results: input association unverified."));
+    const auto &modal = rModel.getProblemSetup().getModalSetup();
+    if ((rModel.getProblemTaskTree().getProblemTypeMask() & R_PROBLEM_STRESS_MODAL)
+        && rModel.findVariable(R_VARIABLE_DISPLACEMENT) < rModel.getNVariables()
+        && std::isfinite(modal.getFrequency()) && modal.getFrequency() > 0)
+        messages.push_back(tr("Mode %1 · %2 Hz").arg(modal.getMode() + 1)
+            .arg(QLocale().toString(modal.getFrequency(), 'g', 6)));
 
     if (rModel.getNSlivers() > 0)
     {

@@ -925,6 +925,12 @@ else {
 $parent = [IO.Path]::GetDirectoryName($OutputPath)
 if (-not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
 $json = $receipt | ConvertTo-Json -Depth 20
-[IO.File]::WriteAllText($OutputPath, $json + "`n", (New-Object Text.UTF8Encoding($false)))
+function Write-V43FinalReceiptNoOverwrite([string]$Path, [string]$Json) {
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Json)
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    try { $stream.Write($bytes, 0, $bytes.Length) }
+    finally { $stream.Dispose() }
+}
+Write-V43FinalReceiptNoOverwrite $OutputPath ($json + "`n")
 Write-Output ("{0} passed={1} pending={2} output={3}" -f $receipt.status, $receipt.passedTestCount, @($receipt.pendingTestIds).Count, $OutputPath)
 if ($receipt.status -ceq 'FAIL') { exit 1 }

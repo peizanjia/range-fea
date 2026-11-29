@@ -42,6 +42,7 @@
 #include <rml_model.h>
 #include <ragent_evaluation_capture_store.h>
 #include <ragent_conversation_store.h>
+#include <rpiezo_experiment_service.h>
 
 #include "agent_widget.h"
 #include "application.h"
@@ -358,6 +359,57 @@ class TestAgentConversationWidget : public QObject
 {
     Q_OBJECT
 private slots:
+    void wholePiezoApprovalShowsCompleteStructuredRecipeAndRejectsIncompletePreview()
+    {
+        auto *session = Application::instance()->getSession();
+        auto *host = session->getModelCommandHost();
+        static QTemporaryDir workspace;
+        QString error;
+        QVERIFY(workspace.isValid());
+        QVERIFY2(session->openProject(workspace.path(), &error), qPrintable(error));
+        Model model;
+        model.setName("Agent piezo approval review");
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        session->addModel(model);
+        const uint modelId = session->getNModels() - 1;
+        const auto stamp = session->modelCommandStamp(modelId);
+        const auto cleanup = qScopeGuard([&] { session->clear(); });
+
+        WorkflowProcess workflow;
+        AgentWidget widget(host, &workflow);
+        auto *runner = widget.taskRunner();
+        QVERIFY(QObject::disconnect(runner, &AgentTaskRunner::turnRequested, &widget, nullptr));
+        QSignalSpy turns(runner, &AgentTaskRunner::turnRequested);
+        QSignalSpy proposals(runner, &AgentTaskRunner::proposalReady);
+        auto recipe = RPiezoExperimentService::exampleRecipe(session->getModel(modelId), "axialRod");
+        recipe["replaceLegacyConditions"] = true;
+        runner->startTask("Review the complete native piezo configuration.");
+        QCOMPARE(turns.size(), 1);
+        runner->receiveTurn(turns.first().at(0).toString(),
+            toolCall("piezo-review", "document_propose",
+                {{"documentId", stamp.first}, {"documentRevision", double(stamp.second)},
+                 {"command", "piezo.configure-experiment"}, {"arguments", recipe}}));
+        QTRY_COMPARE_WITH_TIMEOUT(proposals.size(), 1, 30000);
+
+        auto *view = widget.findChild<QTextBrowser *>("agentPreview");
+        auto *apply = widget.findChild<QPushButton *>("agentApproveProposal");
+        QVERIFY(view && apply);
+        const auto text = view->toPlainText();
+        QVERIFY2(text.contains("Complete normalized SI recipe"), qPrintable(text.left(400)));
+        for (const auto &key : {"elasticityOrCompliance", "permittivity", "supports",
+                                "initialVelocities", "replaceLegacyConditions"})
+            QVERIFY(text.contains(QString::fromLatin1(key)));
+        QVERIFY(!text.contains("Structured data; see task description"));
+        QVERIFY(view->maximumHeight() >= 360);
+        QVERIFY(apply->isEnabled());
+
+        auto incomplete = runner->pendingProposal();
+        incomplete.remove("normalizedArguments");
+        runner->proposalReady("document", proposals.first().at(1).toString(), incomplete);
+        QVERIFY(view->toPlainText().contains("Apply is disabled"));
+        QVERIFY(!apply->isEnabled());
+        runner->cancel();
+    }
     void trustedExperimentAuthorizationReviewIncludesDiagnosticsAndBlocksErrors()
     {
         const QJsonObject base{{QStringLiteral("previewId"), QStringLiteral("preview-1")},
@@ -491,7 +543,10 @@ private slots:
         bool disabledClickStayedOpen = false;
         bool acknowledgementEnabledOk = false;
         bool dialogResolved = false;
-        QTimer::singleShot(0, [&] {
+        // Both callbacks borrow this test's stack. Destroy their context on
+        // every exit, including QtTest's early assertion returns.
+        QObject dialogCallbacks;
+        QTimer::singleShot(0, &dialogCallbacks, [&] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
             if (!dialog || dialog->objectName() != QStringLiteral("agentBoundedExperimentReview"))
             {
@@ -518,7 +573,7 @@ private slots:
             accept->click();
             dialogResolved = true;
         });
-        QTimer::singleShot(1500, [&] {
+        QTimer::singleShot(1500, &dialogCallbacks, [&] {
             if (!dialogResolved) {
                 auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
                 if (dialog && dialog->objectName() == QStringLiteral("agentBoundedExperimentReview"))
@@ -1287,6 +1342,10 @@ private slots:
         finalResponse.chunks = {QJsonDocument(finalPayload).toJson(QJsonDocument::Compact)};
         network.enqueue(std::move(finalResponse));
         WorkflowProcess workflow;
+        QList<QJsonObject> events;
+        int intentCount = 0;
+        bool intentsPrecededDispatch = true;
+        bool terminalReconfigurationWasRejected = false;
         AgentWidget widget(host, &workflow, nullptr, &network);
         RAgentSettings settings(RAgentSettings::Type::DeepSeek);
         settings.setApiUrl(QStringLiteral("https://fixture.invalid/v1/chat/completions"));
@@ -1297,10 +1356,6 @@ private slots:
         QVERIFY(streaming);
         streaming->setChecked(false);
 
-        QList<QJsonObject> events;
-        int intentCount = 0;
-        bool intentsPrecededDispatch = true;
-        bool terminalReconfigurationWasRejected = false;
         QVERIFY(widget.setProviderCaptureRecorder([&](const QJsonObject &event) {
             if (event.value(QStringLiteral("kind")) == QJsonValue(QStringLiteral("task_terminal")))
                 terminalReconfigurationWasRejected = !widget.setProviderCaptureRecorder(
@@ -1435,6 +1490,7 @@ private slots:
         network.enqueue(completeJsonScript(QStringLiteral("fixture completed"),
                                            QStringLiteral("configured-evaluation-model")));
         WorkflowProcess workflow;
+        QList<QJsonObject> events;
         AgentWidget widget(host, &workflow, nullptr, &network,
             AgentTaskRunner::AccessPolicy::ReadWrite, false,
             AgentTaskRunner::EvaluationArm::DirectNl);
@@ -1447,7 +1503,6 @@ private slots:
         QVERIFY(streaming);
         streaming->setChecked(false);
 
-        QList<QJsonObject> events;
         QVERIFY(widget.setProviderCaptureRecorder([&](const QJsonObject &event) {
             events.append(event);
             return store.append(event, &storeError);
@@ -1632,6 +1687,7 @@ private slots:
         network.enqueue(completeJsonScript(QStringLiteral("slot fixture complete"),
                                            QStringLiteral("configured-slot-model")));
         WorkflowProcess workflow;
+        QList<QJsonObject> events;
         AgentWidget widget(host, &workflow, nullptr, &network,
             AgentTaskRunner::AccessPolicy::ReadWrite, false,
             AgentTaskRunner::EvaluationArm::DirectNl, binding);
@@ -1643,7 +1699,6 @@ private slots:
         auto *streaming = widget.findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"));
         QVERIFY(streaming);
         streaming->setChecked(false);
-        QList<QJsonObject> events;
         QVERIFY(widget.setProviderCaptureRecorder([&](const QJsonObject &event) {
             events.append(event);
             return store.append(event, &storeError);
@@ -1681,6 +1736,7 @@ private slots:
         FixtureNetworkAccessManager rejectedNetwork;
         rejectedNetwork.enqueue(completeJsonScript(QStringLiteral("must not be sent")));
         WorkflowProcess rejectedWorkflow;
+        QList<QJsonObject> rejectedEvents;
         AgentWidget rejectedWidget(host, &rejectedWorkflow, nullptr, &rejectedNetwork,
             AgentTaskRunner::AccessPolicy::ReadWrite, false,
             AgentTaskRunner::EvaluationArm::DirectNl, mismatchBinding);
@@ -1688,7 +1744,6 @@ private slots:
         auto *rejectedStreaming = rejectedWidget.findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"));
         QVERIFY(rejectedStreaming);
         rejectedStreaming->setChecked(false);
-        QList<QJsonObject> rejectedEvents;
         QVERIFY(rejectedWidget.setProviderCaptureRecorder([&](const QJsonObject &event) {
             rejectedEvents.append(event);
             return true;
@@ -1784,6 +1839,8 @@ private slots:
         QVERIFY(restoredWidget);
         QCOMPARE(restoredWidget->conversationId(), previousConversationId);
 
+        QList<QJsonObject> captureEvents;
+        bool cancelledAtDispatchIntent = false;
         MainWindow window(session, nullptr, applicationSettings, application->getActionList(), nullptr,
                           AgentTaskRunner::EvaluationArm::DirectNl, {}, binding);
         AgentWidget *widget = window.findChild<AgentWidget *>(QStringLiteral("agentTaskWidget"));
@@ -1797,9 +1854,7 @@ private slots:
         auto *streaming = widget->findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"));
         QVERIFY(streaming);
         streaming->setChecked(false);
-        QList<QJsonObject> captureEvents;
-        bool cancelledAtDispatchIntent = false;
-        QVERIFY(widget->setProviderCaptureRecorder([&](const QJsonObject &event) {
+        QVERIFY(widget->setProviderCaptureRecorder([&, widget](const QJsonObject &event) {
             captureEvents.append(event);
             if (event.value(QStringLiteral("kind")).toString() == QStringLiteral("dispatch_intent")
                 && !cancelledAtDispatchIntent)
@@ -1835,6 +1890,197 @@ private slots:
             return message.value(QStringLiteral("role")).toString() == QStringLiteral("user")
                 && message.value(QStringLiteral("content")).toString() == prompt;
         }));
+        session->clear();
+    }
+
+    void providerCaptureRecorderOutlivesPendingWidgetDestruction()
+    {
+        auto *application = Application::instance();
+        QVERIFY(application);
+        PreferenceSnapshot restore(application->getApplicationSettings());
+        auto *session = application->getSession();
+        session->clear();
+        session->addModel(conversationFixture());
+        session->setModelSelected(0, true);
+        FixtureNetworkAccessManager network;
+        auto delayed = completeJsonScript(QStringLiteral("must not be delivered after destruction"));
+        delayed.chunkDelayMs = 10000;
+        network.enqueue(std::move(delayed));
+        WorkflowProcess workflow;
+        QList<QJsonObject> events;
+        QString taskId;
+        {
+            AgentWidget widget(session->getModelCommandHost(), &workflow, nullptr, &network,
+                               AgentTaskRunner::AccessPolicy::ReadWrite, false);
+            RAgentSettings settings(RAgentSettings::Type::DeepSeek);
+            settings.setApiUrl(QStringLiteral("https://fixture.invalid/v1/chat/completions"));
+            settings.setApiKey(QStringLiteral("offline-teardown-fixture"));
+            widget.setProviderSettings(settings);
+            auto *streaming = widget.findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"));
+            QVERIFY(streaming);
+            streaming->setChecked(false);
+            QVERIFY(widget.setProviderCaptureRecorder([&](const QJsonObject &event) {
+                events.append(event);
+                return true;
+            }));
+            widget.startTask(QStringLiteral("Leave one fake request pending at scope exit."));
+            taskId = widget.taskRunner()->taskId();
+            QTRY_COMPARE_WITH_TIMEOUT(network.requests.size(), 1, 1000);
+            QCOMPARE(events.size(), 1);
+            QCOMPARE(events.first().value(QStringLiteral("kind")).toString(), QStringLiteral("dispatch_intent"));
+        }
+        QCOMPARE(events.size(), 2);
+        QCOMPARE(events.last().value(QStringLiteral("kind")).toString(), QStringLiteral("provider_interruption"));
+        QCOMPARE(events.last().value(QStringLiteral("code")).toString(), QStringLiteral("REQUEST_RETIRED"));
+        QCOMPARE(events.last().value(QStringLiteral("taskId")).toString(), taskId);
+        session->clear();
+    }
+
+    void hostObservationCaptureReentryKeepsTaskIdentity_data()
+    {
+        QTest::addColumn<QString>("reentry");
+        QTest::addColumn<bool>("recorderSucceeds");
+        QTest::addColumn<bool>("claimsVerifiedCandidate");
+        QTest::newRow("current-observation") << QString("none") << true << false;
+        QTest::newRow("current-recorder-failure-still-cancels") << QString("none") << false << false;
+        QTest::newRow("current-missing-host-evidence-still-cancels") << QString("none") << true << true;
+        QTest::newRow("stop-in-observation-recorder") << QString("cancel") << true << true;
+        QTest::newRow("stop-and-recorder-failure") << QString("cancel") << false << true;
+        QTest::newRow("steer-in-observation-recorder") << QString("steer") << true << true;
+        QTest::newRow("steer-and-old-recorder-failure") << QString("steer") << false << true;
+    }
+
+    void hostObservationCaptureReentryKeepsTaskIdentity()
+    {
+        QFETCH(QString, reentry);
+        QFETCH(bool, recorderSucceeds);
+        QFETCH(bool, claimsVerifiedCandidate);
+        auto *application = Application::instance();
+        QVERIFY(application);
+        auto *session = application->getSession();
+        QVERIFY(session);
+        PreferenceSnapshot restore(application->getApplicationSettings());
+        session->clear();
+        session->addModel(conversationFixture());
+        session->setModelSelected(0, true);
+        const QString experimentId = QStringLiteral("signal-boundary-only-experiment");
+        const QString callId = QStringLiteral("signal-boundary-observation-call");
+        const auto assistant = toolCall(callId, QStringLiteral("experiment_query"),
+            {{QStringLiteral("experimentId"), experimentId}})
+            .value(QStringLiteral("assistantMessage")).toObject();
+        NetworkScript first;
+        first.chunks << QJsonDocument(QJsonObject{{QStringLiteral("choices"), QJsonArray{QJsonObject{
+            {QStringLiteral("finish_reason"), QStringLiteral("tool_calls")},
+            {QStringLiteral("message"), assistant}}}}}).toJson(QJsonDocument::Compact);
+        FixtureNetworkAccessManager network;
+        network.enqueue(std::move(first));
+        network.enqueue(completeJsonScript(QStringLiteral("new or unchanged task completed")));
+        WorkflowProcess workflow;
+        // These callback witnesses must outlive widget teardown on assertion failure.
+        QList<QJsonObject> events, resetEvents;
+        QString originalTaskId, replacementTaskId;
+        bool injected = false, replacementActiveAfterObservation = false;
+        AgentWidget widget(session->getModelCommandHost(), &workflow, nullptr, &network,
+                           AgentTaskRunner::AccessPolicy::ReadWrite, false);
+        RAgentSettings settings(RAgentSettings::Type::DeepSeek);
+        settings.setApiUrl(QStringLiteral("https://fixture.invalid/v1/chat/completions"));
+        settings.setApiKey(QStringLiteral("offline-capture-reentry-fixture"));
+        widget.setProviderSettings(settings);
+        auto *streaming = widget.findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"));
+        QVERIFY(streaming);
+        streaming->setChecked(false);
+        QVERIFY(widget.setProviderCaptureRecorder([&](const QJsonObject &event) {
+            events.append(event);
+            const QString kind = event.value(QStringLiteral("kind")).toString();
+            if (kind == QStringLiteral("provider_response") && !injected
+                && event.value(QStringLiteral("taskId")).toString() == originalTaskId)
+            {
+                injected = true;
+                // The real fake-network response has registered the tool mapping.
+                // Inject only the signal boundary: no experiment or FE result is
+                // fabricated, so candidate_ready has no valid Host evidence.
+                Q_EMIT widget.taskRunner()->experimentEvidenceObserved(originalTaskId, callId,
+                    experimentId, {{QStringLiteral("experimentId"), experimentId},
+                        {QStringLiteral("state"), claimsVerifiedCandidate
+                            ? QStringLiteral("candidate_ready") : QStringLiteral("needs_confirmation")},
+                        {QStringLiteral("verificationPassed"), claimsVerifiedCandidate}});
+                if (reentry == QStringLiteral("steer"))
+                    replacementActiveAfterObservation = widget.taskRunner()->isActive()
+                        && widget.taskRunner()->taskId() == replacementTaskId;
+            }
+            if (kind == QStringLiteral("host_observation"))
+            {
+                if (reentry == QStringLiteral("cancel")) widget.taskRunner()->cancel();
+                if (reentry == QStringLiteral("steer"))
+                {
+                    widget.taskRunner()->submitMessage(QStringLiteral("Complete a different task without tools."));
+                    replacementTaskId = widget.taskRunner()->taskId();
+                }
+                return recorderSucceeds;
+            }
+            return true;
+        }));
+        QSignalSpy finished(widget.taskRunner(), &AgentTaskRunner::finished);
+        widget.startTask(QStringLiteral("Observe the capture signal boundary."));
+        originalTaskId = widget.taskRunner()->taskId();
+        QVERIFY(!originalTaskId.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(injected, 3000);
+        if (reentry == QStringLiteral("steer"))
+        {
+            QVERIFY(!replacementTaskId.isEmpty());
+            QVERIFY(replacementTaskId != originalTaskId);
+            QVERIFY(replacementActiveAfterObservation);
+            QTRY_COMPARE_WITH_TIMEOUT(network.requests.size(), 2, 3000);
+            QTRY_VERIFY_WITH_TIMEOUT(!widget.taskRunner()->isActive(), 3000);
+            QVERIFY(!finished.isEmpty());
+            // The retired handler must not directly cancel its successor.
+            // A failed recorder still latches capture failure globally: the
+            // later response must fail closed, not become a complete receipt.
+            QCOMPARE(finished.last().at(0).toString(), recorderSucceeds
+                ? QStringLiteral("completed") : QStringLiteral("failed"));
+            QCOMPARE(widget.taskRunner()->taskId(), replacementTaskId);
+            if (!recorderSucceeds)
+            {
+                auto *status = widget.findChild<QLabel *>(QStringLiteral("agentConversationStatus"));
+                QVERIFY(status);
+                QVERIFY(status->text().contains(QStringLiteral("capture incomplete"), Qt::CaseInsensitive));
+                const int beforeReset = finished.size();
+                QVERIFY(widget.setProviderCaptureRecorder([&](const QJsonObject &event) {
+                    resetEvents.append(event);
+                    return true;
+                }));
+                network.enqueue(completeJsonScript(QStringLiteral("explicit recorder reset completed")));
+                widget.startTask(QStringLiteral("Run only after explicitly replacing the failed recorder."));
+                const QString resetTaskId = widget.taskRunner()->taskId();
+                QVERIFY(resetTaskId != replacementTaskId);
+                QTRY_COMPARE_WITH_TIMEOUT(finished.size(), beforeReset + 1, 3000);
+                QCOMPARE(finished.last().at(0).toString(), QStringLiteral("completed"));
+                QCOMPARE(resetEvents.size(), 3);
+                QCOMPARE(resetEvents.first().value(QStringLiteral("kind")).toString(), QStringLiteral("dispatch_intent"));
+                QCOMPARE(resetEvents.last().value(QStringLiteral("kind")).toString(), QStringLiteral("task_terminal"));
+                for (const auto &event : resetEvents)
+                    QCOMPARE(event.value(QStringLiteral("taskId")).toString(), resetTaskId);
+            }
+        }
+        else
+        {
+            QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty(), 3000);
+            QCOMPARE(finished.last().at(0).toString(), reentry == QStringLiteral("none")
+                && recorderSucceeds && !claimsVerifiedCandidate
+                    ? QStringLiteral("completed") : QStringLiteral("cancelled"));
+        }
+        int observations = 0;
+        for (const auto &event : events)
+        {
+            QVERIFY(event.value(QStringLiteral("kind")) != QJsonValue(QStringLiteral("host_evidence")));
+            if (event.value(QStringLiteral("kind")) != QJsonValue(QStringLiteral("host_observation"))) continue;
+            ++observations;
+            QCOMPARE(event.value(QStringLiteral("taskId")).toString(), originalTaskId);
+            QCOMPARE(event.value(QStringLiteral("toolCallId")).toString(), QStringLiteral("tool-1"));
+            QCOMPARE(event.value(QStringLiteral("toolName")).toString(), QStringLiteral("experiment_query"));
+            QCOMPARE(event.value(QStringLiteral("experimentId")).toString(), experimentId);
+        }
+        QCOMPARE(observations, 1);
         session->clear();
     }
 
@@ -1880,12 +2126,12 @@ private slots:
         responseNetwork.enqueue(std::move(script));
         responseNetwork.enqueue(completeJsonScript(QStringLiteral("must not reach the tool")));
         WorkflowProcess responseWorkflow;
+        QStringList attemptedKinds;
         AgentWidget responseWidget(host, &responseWorkflow, nullptr, &responseNetwork);
         responseWidget.setProviderSettings(settings);
         auto *responseStreaming = responseWidget.findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"));
         QVERIFY(responseStreaming);
         responseStreaming->setChecked(false);
-        QStringList attemptedKinds;
         QVERIFY(responseWidget.setProviderCaptureRecorder([&](const QJsonObject &event) {
             attemptedKinds.append(event.value(QStringLiteral("kind")).toString());
             return event.value(QStringLiteral("kind")) != QJsonValue(QStringLiteral("provider_response"));
@@ -1899,14 +2145,14 @@ private slots:
 
         FixtureNetworkAccessManager cancellationNetwork;
         WorkflowProcess cancellationWorkflow;
+        bool cancellationIssued = false;
+        bool cancellationReconfigurationWasRejected = true;
+        QStringList cancellationKinds;
         AgentWidget cancellationWidget(host, &cancellationWorkflow, nullptr, &cancellationNetwork);
         cancellationWidget.setProviderSettings(settings);
         auto *cancellationStreaming = cancellationWidget.findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"));
         QVERIFY(cancellationStreaming);
         cancellationStreaming->setChecked(false);
-        bool cancellationIssued = false;
-        bool cancellationReconfigurationWasRejected = true;
-        QStringList cancellationKinds;
         QVERIFY(cancellationWidget.setProviderCaptureRecorder([&](const QJsonObject &event) {
             const QString kind = event.value(QStringLiteral("kind")).toString();
             cancellationKinds.append(kind);
@@ -1936,13 +2182,13 @@ private slots:
         unavailable.chunks << QByteArrayLiteral("private-error-body-sentinel");
         interruptedNetwork.enqueue(std::move(unavailable));
         WorkflowProcess interruptedWorkflow;
+        bool interruptionReconfigurationWasRejected = false;
+        QStringList interruptedKinds;
         AgentWidget interruptedWidget(host, &interruptedWorkflow, nullptr, &interruptedNetwork);
         interruptedWidget.setProviderSettings(settings);
         auto *interruptedStreaming = interruptedWidget.findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"));
         QVERIFY(interruptedStreaming);
         interruptedStreaming->setChecked(false);
-        bool interruptionReconfigurationWasRejected = false;
-        QStringList interruptedKinds;
         QVERIFY(interruptedWidget.setProviderCaptureRecorder([&](const QJsonObject &event) {
             const QString kind = event.value(QStringLiteral("kind")).toString();
             interruptedKinds.append(kind);
@@ -1962,12 +2208,12 @@ private slots:
         FixtureNetworkAccessManager terminalFailureNetwork;
         terminalFailureNetwork.enqueue(completeJsonScript(QStringLiteral("terminal capture failure fixture")));
         WorkflowProcess terminalFailureWorkflow;
+        QStringList terminalFailureKinds;
         AgentWidget terminalFailureWidget(host, &terminalFailureWorkflow, nullptr, &terminalFailureNetwork);
         terminalFailureWidget.setProviderSettings(settings);
         auto *terminalFailureStreaming = terminalFailureWidget.findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"));
         QVERIFY(terminalFailureStreaming);
         terminalFailureStreaming->setChecked(false);
-        QStringList terminalFailureKinds;
         QVERIFY(terminalFailureWidget.setProviderCaptureRecorder([&](const QJsonObject &event) {
             const QString kind = event.value(QStringLiteral("kind")).toString();
             terminalFailureKinds.append(kind);

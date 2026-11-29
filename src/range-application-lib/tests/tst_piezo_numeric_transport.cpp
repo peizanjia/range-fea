@@ -277,6 +277,12 @@ private slots:
     void identityUsesActualSourceBytes()
     {
         QTemporaryDir directory;QVERIFY(directory.isValid());package(directory);
+        const QDir padding(directory.filePath("range_workflow"));
+        for(const int length:{0,1,55,56,63,64,65,65535,65536,65537}){
+            QByteArray bytes(length,Qt::Uninitialized);
+            for(int i=0;i<length;++i)bytes[i]=char((i*37)%251);
+            writeFile(padding.filePath(QString("sha-padding-%1.bin").arg(length)),bytes);
+        }
         PiezoNumericTransport transport(QString::fromUtf8(RANGE_PIEZO_BACKEND_PYTHON),directory.path());
         std::map<QString,QByteArray> hashes;
         const QDir sources(directory.filePath("range_workflow"));
@@ -292,6 +298,35 @@ private slots:
                  QString::fromLatin1(QCryptographicHash::hash(witness,QCryptographicHash::Sha256).toHex()));
         QCOMPARE(transport.runtimeIdentity(),QString::fromLatin1(QCryptographicHash::hash(
             witness+QJsonDocument(transport.runtimeMetadata()).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex()));
+    }
+    void sameSizeMutationWithRestoredTimestamp_data()
+    {
+        QTest::addColumn<bool>("pending");
+        QTest::newRow("before-request")<<false;
+        QTest::newRow("between-begin-and-finish")<<true;
+    }
+    void sameSizeMutationWithRestoredTimestamp()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("POSIX complete-byte guard; Windows blocks the writer with lifetime pins");
+#else
+        QFETCH(bool,pending);
+        QTemporaryDir directory;QVERIFY(directory.isValid());package(directory);
+        const auto path=directory.filePath("range_workflow/frozen-bytes.bin");
+        writeFile(path,QByteArray(65,'a'));
+        const QFileInfo original(path);const auto timestamp=original.lastModified();
+        PiezoNumericTransport transport(QString::fromUtf8(RANGE_PIEZO_BACKEND_PYTHON),directory.path());
+        if(pending)transport.beginRequest({{"kind","valid"}});
+        QFile writer(path);QVERIFY(writer.open(QIODevice::ReadWrite));QVERIFY(writer.seek(32));
+        QCOMPARE(writer.write("b",1),qint64(1));QVERIFY(writer.flush());
+        QVERIFY(writer.setFileTime(timestamp,QFileDevice::FileModificationTime));writer.close();
+        QCOMPARE(QFileInfo(path).size(),original.size());QCOMPARE(QFileInfo(path).lastModified(),timestamp);
+        QString diagnostic;
+        try{if(pending)transport.finishRequest();else transport.request({{"kind","valid"}});}
+        catch(const std::exception &error){diagnostic=QString::fromUtf8(error.what());}
+        QVERIFY2(diagnostic.contains("source changed since freeze"),qPrintable(diagnostic));
+        QCOMPARE(failure(transport,"valid"),QString("Backend transport is no longer retryable"));
+#endif
     }
     void extendedDrivePaths()
     {

@@ -364,7 +364,10 @@ function Write-JsonNoOverwrite([string]$Path, $Value) {
     $parent = [IO.Path]::GetDirectoryName($Path)
     if (-not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
     $json = $Value | ConvertTo-Json -Depth 20
-    [IO.File]::WriteAllText($Path, $json + "`n", (New-Object Text.UTF8Encoding($false)))
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($json + "`n")
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    try { $stream.Write($bytes, 0, $bytes.Length) }
+    finally { $stream.Dispose() }
 }
 
 $RepoRoot = [IO.Path]::GetFullPath($RepoRoot)

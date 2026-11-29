@@ -135,18 +135,30 @@ ControlMonitorWidget::ControlMonitorWidget(WorkflowProcess *transport, QWidget *
 {
     setObjectName("controlMonitor");
     auto *layout = new QVBoxLayout(this); layout->setContentsMargins(6, 4, 6, 4);
-    auto *toolbar = new QHBoxLayout;
+    auto *selectors = new QHBoxLayout;
     sensor = new QComboBox; sensor->setObjectName("controlSensor"); sensor->setAccessibleName(tr("Sensor channel"));
     actuator = new QComboBox; actuator->setObjectName("controlActuator"); actuator->setAccessibleName(tr("Actuator channel"));
+    for (auto *channel : {sensor, actuator})
+    {
+        channel->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        channel->setMinimumContentsLength(8);
+    }
     timeRange = new QComboBox; timeRange->setObjectName("controlTimeRange"); timeRange->setAccessibleName(tr("Visible simulation time"));
     timeRange->addItem(tr("All time"), 0.0); timeRange->addItem(tr("Last 0.5 s"), .5);
     timeRange->addItem(tr("Last 1 s"), 1.0); timeRange->addItem(tr("Last 5 s"), 5.0);
     hold = new QPushButton(tr("Hold display")); hold->setObjectName("controlHold"); hold->setCheckable(true);
     hold->setToolTip(tr("Freeze this view while the solver and data collection continue."));
-    auto *exportButton = new QPushButton(tr("Export CSV")); exportButton->setObjectName("controlExport");
+    exportButton = new QPushButton(tr("Export CSV")); exportButton->setObjectName("controlExport");
     exportButton->setToolTip(tr("Export all buffered points for the selected channels; while held, export the frozen snapshot."));
-    toolbar->addWidget(sensor, 1); toolbar->addWidget(actuator, 1); toolbar->addWidget(timeRange);
-    toolbar->addWidget(hold); toolbar->addWidget(exportButton); layout->addLayout(toolbar);
+    selectors->addWidget(sensor, 1);
+    selectors->addWidget(actuator, 1);
+    selectors->addWidget(timeRange);
+    layout->addLayout(selectors);
+    auto *actions = new QHBoxLayout;
+    actions->addWidget(hold);
+    actions->addWidget(exportButton);
+    actions->addStretch();
+    layout->addLayout(actions);
     canvas = new ControlTraceCanvas(this); layout->addWidget(canvas, 1);
     status = new QLabel(tr("Select a control calculation. Native accepted-step data only."));
     status->setObjectName("controlTelemetryStatus"); status->setWordWrap(true); layout->addWidget(status);
@@ -168,6 +180,7 @@ ControlMonitorWidget::ControlMonitorWidget(WorkflowProcess *transport, QWidget *
     connect(service, &WorkflowProcess::readyChanged, this, [this](bool ready) {
         if (!ready) { pendingRequest.clear(); status->setText(tr("Workspace disconnected · retained trace is historical.")); }
     });
+    refreshPlot();
 }
 
 void ControlMonitorWidget::setJob(const QString &id, const QString &state)
@@ -248,6 +261,10 @@ void ControlMonitorWidget::receive(const QJsonObject &result)
 void ControlMonitorWidget::refreshPlot()
 {
     canvas->samples = hold->isChecked() ? heldSamples : samples;
+    hold->setEnabled(!samples.isEmpty() || hold->isChecked());
+    exportButton->setEnabled(!canvas->samples.isEmpty());
+    for (auto *channel : {sensor, actuator})
+        channel->setToolTip(QStringLiteral("<qt>%1</qt>").arg(channel->currentText().toHtmlEscaped()));
     canvas->sensorId = sensor->currentData().toString(); canvas->sensorUnit = sensor->currentData(Qt::UserRole + 1).toString();
     canvas->actuatorId = actuator->currentData().toString(); canvas->windowSeconds = timeRange->currentData().toDouble(); canvas->update();
     if (!service->isReady() && !samples.isEmpty())

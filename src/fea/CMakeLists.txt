@@ -144,6 +144,7 @@ qt_add_executable(fea
     src/problem_task_dialog.cpp
     src/problem_task_tree.cpp
     src/problem_tree.cpp
+    src/project_documents_dialog.cpp
     src/push_button.cpp
     src/radiation_setup_widget.cpp
     src/remove_entity_dialog.cpp
@@ -320,6 +321,7 @@ qt_add_executable(fea
     src/problem_task_dialog.h
     src/problem_task_tree.h
     src/problem_tree.h
+    src/project_documents_dialog.h
     src/push_button.h
     src/radiation_setup_widget.h
     src/remove_entity_dialog.h
@@ -721,6 +723,8 @@ if(RANGE_BUILD_TESTS)
         tests/tst_current_model_workflow.cpp tests/tst_recovery_interaction.cpp
         tests/tst_model_commit_recovery.cpp)
     if(RANGE_ENABLE_AGENT)
+        set_source_files_properties(tests/tst_agent_task_runner.cpp PROPERTIES COMPILE_DEFINITIONS
+            "RANGE_AGENT_NATIVE_SOLVER=\"$<TARGET_FILE:fea-solver>\"")
         list(APPEND _fea_lifecycle_test_sources
             tests/tst_agent_task_runner.cpp tests/tst_agent_readonly_runner.cpp
             tests/tst_agent_event_view.cpp tests/tst_agent_conversation_widget.cpp

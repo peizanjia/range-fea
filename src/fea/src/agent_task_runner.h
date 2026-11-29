@@ -9,6 +9,7 @@
 #include <QHash>
 #include <QStringList>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <functional>
 #include "model_command_host.h"
 #include "workflow_process.h"
@@ -159,6 +160,9 @@ private:
     QString readOnlySessionEpoch, readOnlyWorkspace, readOnlyPendingOperation;
     QString readOnlyPostflightOperation;
     QString proposalOrigin, pendingProposalId, awaitedJob;
+    QString awaitedNativeJob, awaitedNativeCallId;
+    QElapsedTimer nativeWaitClock;
+    int nativeWaitTimeoutMs = 120000;
     QString awaitedExperiment, awaitedExperimentCallId;
     QString activityTaskId;
     QString awaitingQuestionId;
@@ -209,6 +213,8 @@ private:
     void failTool(const QString &code, const QString &message);
     bool publishToolActivity(const QString &phase, const QJsonObject &facts = {},
                              const QString &operationId = {});
+    bool publishExperimentObservation(const QString &callId, const QString &experimentId,
+                                      const QJsonObject &summary);
     void finishTask(const QString &status, const QString &message);
     static QJsonObject budgetExhaustionExperimentEvidence(const QString &experimentId,
                                                           const QJsonObject &sourceBinding,
@@ -221,6 +227,9 @@ private:
     void propose(const QString &origin, const QJsonObject &value,
                  const QJsonObject &automaticSourceBinding = {});
     void scheduleWorkflowPoll(const QString &jobId);
+    static QJsonObject nativeWaitObservation(const QJsonObject &response, const QJsonObject &expectedSource,
+                                            const QString &jobId, bool expired);
+    void queryOwnedNativeJob(const QString &jobId, const QString &callId, quint64 generation);
     void queryOwnedExperiment(const QString &experimentId, bool waiting);
     void scheduleExperimentPoll(const QString &experimentId, const QString &callId);
     bool cancelTaskExperiments(const QString &trigger, const QString &taskId,

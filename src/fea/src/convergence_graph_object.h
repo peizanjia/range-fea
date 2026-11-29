@@ -1,48 +1,37 @@
 #ifndef CONVERGENCE_GRAPH_OBJECT_H
 #define CONVERGENCE_GRAPH_OBJECT_H
 
-#include "graph_object.h"
+#include <QByteArray>
+#include <QStringList>
+#include <QVector>
 
-class ConvergenceGraphObject : public GraphObject
+//! Read-only snapshot of a solver convergence log.
+class ConvergenceGraphObject
 {
+public:
+    struct Sample
+    {
+        uint iteration;
+        double value;
+        quint64 ordinal;
+    };
 
-    Q_OBJECT
+    explicit ConvergenceGraphObject(const QString &fileName);
 
-    protected:
+    //! Return true when the file contents or read status change.
+    bool refresh();
+    const QByteArray &contents() const { return sourceContents; }
+    const QString &error() const { return readError; }
+    const QString &iterationLabel() const { return sourceIterationLabel; }
+    const QStringList &columns() const { return dataColumns; }
+    QVector<Sample> readSamples(int column, qsizetype &malformedRows) const;
 
-        //! Source file.
-        QString sourceFileName;
-        //! Data column.
-        uint dataColumn;
-
-    public:
-
-        //! Constructor.
-        explicit ConvergenceGraphObject(QObject *parent = nullptr);
-
-        //! Return const reference to source file name.
-        const QString & getSourceFileName() const;
-
-        //! Set source file.
-        void setSourceFileName(const QString &sourceFileName, bool loadData = true);
-
-        //! Set data column.
-        void setDataColumn(uint dataColumn, bool loadData = true);
-
-        //! Return true if source was set.
-        bool isSourceSet() const;
-
-        //! Clear source.
-        void clearSourceFile();
-
-        //! Find data columns.
-        static QStringList findDataColumns(const QString &sourceFileName);
-
-    protected:
-
-        //! Read data from source.
-        void readSource();
-
+private:
+    QString sourceFileName;
+    QByteArray sourceContents;
+    QString readError;
+    QString sourceIterationLabel;
+    QStringList dataColumns;
 };
 
 #endif // CONVERGENCE_GRAPH_OBJECT_H

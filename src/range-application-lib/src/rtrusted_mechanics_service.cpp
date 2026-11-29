@@ -941,9 +941,15 @@ void diagnoseModelAgainstSpec(const RModel &model, const QJsonObject &normalized
         const QJsonObject binding = RTrustedMechanicsService::resolveSelector(
             model, initial.value("selector").toObject(), modelRevision, modelRevision);
         const QJsonArray history{QJsonObject{{"time", 0.0}, {"components", initial.value("components")}}};
+        QJsonArray metadata;
+        for (RVariableType variable : initialVariables(type))
+            metadata.append(QJsonObject{{"variable", int(variable)}, {"enabled", true},
+                {"unit", RVariable::getUnits(variable)}, {"keyType", int(R_VARIABLE_TIME)},
+                {"keyUnits", RVariable::getUnits(R_VARIABLE_TIME)}, {"timeKeys", QJsonArray{0.0}}});
         for (const QJsonValue &node : binding.value("nodePositions").toArray())
             appendSignature(expectedInitial, uint(node.toInt()),
-                QJsonObject{{"type", type}, {"history", history}});
+                QJsonObject{{"type", type}, {"history", history},
+                    {"componentCount", 3}, {"componentMetadata", metadata}});
     }
     NodeSignatureMap observedInitial;
     auto inspectInitial = [&](const RElementGroup &group) {
@@ -979,7 +985,27 @@ void diagnoseModelAgainstSpec(const RModel &model, const QJsonObject &normalized
                     history.append(QJsonObject{{"time", timeSource.getKey(sample)}, {"components", values}});
                 }
             }
-            const QJsonObject signature{{"type", type}, {"history", history}};
+            // Values alone do not identify an initial condition: disabled
+            // components are skipped by the solver, and every component owns
+            // its own units and time table (not just the first component's).
+            QJsonArray metadata;
+            for (RVariableType variable : variables) {
+                const uint position = condition.findComponentPosition(variable);
+                if (position == RConstants::eod) {
+                    metadata.append(QJsonObject{{"variable", int(variable)}, {"missing", true}});
+                    continue;
+                }
+                const auto &component = condition.getComponent(position);
+                QJsonArray keys;
+                for (uint sample = 0; sample < component.size(); ++sample)
+                    keys.append(component.getKey(sample));
+                metadata.append(QJsonObject{{"variable", int(component.getType())},
+                    {"enabled", component.getEnabled()}, {"unit", component.getUnits()},
+                    {"keyType", int(component.getKeyType())}, {"keyUnits", component.getKeyUnits()},
+                    {"timeKeys", keys}});
+            }
+            const QJsonObject signature{{"type", type}, {"history", history},
+                {"componentCount", int(condition.size())}, {"componentMetadata", metadata}};
             for (uint node : nodes) appendSignature(observedInitial, node, signature);
         }
     };

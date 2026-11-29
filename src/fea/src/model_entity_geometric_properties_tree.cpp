@@ -170,7 +170,7 @@ void ModelEntityGeometricPropertiesTree::onItemChanged(QTreeWidgetItem *item, in
 
     for (int i=0;i<selectedModeIDs.size();i++)
     {
-        Application::instance()->getSession()->setModelChanged(selectedModeIDs[i]);
+        Application::instance()->getSession()->setModelInputsChanged(selectedModeIDs[i]);
     }
 }
 

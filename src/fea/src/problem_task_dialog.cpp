@@ -9,13 +9,39 @@
 #include "model_command_host.h"
 #include "problem_task_dialog.h"
 
+namespace
+{
+bool equalTaskTrees(const RProblemTaskItem &left, const RProblemTaskItem &right)
+{
+    if (left.getProblemType() != right.getProblemType()
+        || left.getNIterations() != right.getNIterations()
+        || left.getNChildren() != right.getNChildren())
+    {
+        return false;
+    }
+    for (uint i = 0; i < left.getNChildren(); ++i)
+    {
+        if (!equalTaskTrees(left.getChild(i), right.getChild(i)))
+            return false;
+    }
+    return true;
+}
+}
+
 ProblemTaskDialog::ProblemTaskDialog(uint modelID, QWidget *parent)
     : QDialog(parent)
 {
     const auto *session = Application::instance()->getSession();
     modelStamp = session->modelCommandStamp(modelID);
     const Model &rModel = session->getModel(modelID);
-    const bool unconfigured = rModel.getProblemTaskTree().getProblemTypeMask() == R_PROBLEM_NONE;
+    const auto &modelTaskTree = rModel.getProblemTaskTree();
+    const bool unconfigured = modelTaskTree.getProblemTypeMask() == R_PROBLEM_NONE;
+    // The editor keeps its root fixed, so a model with a single root task needs an editable child.
+    RProblemTaskItem editableTaskTree;
+    if (modelTaskTree.getProblemType() != R_PROBLEM_NONE)
+        editableTaskTree.addChild(modelTaskTree);
+    else
+        editableTaskTree = modelTaskTree;
 
     this->setWindowTitle(tr("Problem task flow"));
     this->resize(600,300);
@@ -37,7 +63,8 @@ ProblemTaskDialog::ProblemTaskDialog(uint modelID, QWidget *parent)
         mainLayout->addWidget(hint);
     }
 
-    this->taskTree = new ProblemTaskTree(rModel.getProblemTaskTree(),this);
+    this->taskTree = new ProblemTaskTree(editableTaskTree,this);
+    originalTaskTree = this->taskTree->getProblemTaskTree();
     mainLayout->addWidget(this->taskTree);
 
     QDialogButtonBox *buttonBox = new QDialogButtonBox;
@@ -62,6 +89,10 @@ int ProblemTaskDialog::exec()
 
     if (retVal == QDialog::Accepted)
     {
+        const RProblemTaskItem editedTaskTree = taskTree->getProblemTaskTree();
+        if (equalTaskTrees(originalTaskTree, editedTaskTree))
+            return retVal;
+
         auto *session = Application::instance()->getSession();
         const auto rejectApply = [this](const QString &title, const QString &message) {
             setResult(QDialog::Rejected);
@@ -76,7 +107,10 @@ int ProblemTaskDialog::exec()
             const auto unlock = qScopeGuard([session] { session->unlock(); });
             modelID = session->findModelByCommandIdentity(modelStamp.first);
             if (modelID != RConstants::eod && session->modelCommandStamp(modelID) == modelStamp)
-                session->getModel(modelID).setProblemTaskTree(taskTree->getProblemTaskTree());
+            {
+                session->storeCurentModelVersion(modelID, tr("Edit analysis tasks"));
+                session->getModel(modelID).setProblemTaskTree(editedTaskTree);
+            }
             else
                 modelID = RConstants::eod;
         }
@@ -87,12 +121,12 @@ int ProblemTaskDialog::exec()
         }
         RLogger::info("Problem task flow changed for model '%s'.\n", qPrintable(session->getModel(modelID).getName()));
         session->setProblemSelectionChanged(modelID);
+        Application::instance()->getActionList()->processAvailability();
     }
     return retVal;
 }
 
 void ProblemTaskDialog::onProblemTaskTreeChanged()
 {
-    RProblemTaskItem problemTaskTree = this->taskTree->getProblemTaskTree();
-    this->okButton->setEnabled(problemTaskTree.getNChildren() > 0);
+    this->okButton->setEnabled(!equalTaskTrees(originalTaskTree, taskTree->getProblemTaskTree()));
 }

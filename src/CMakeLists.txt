@@ -101,6 +101,24 @@ option(RANGE_ENABLE_AGENT "Build the optional AI Agent integration" ON)
 if(RANGE_REQUIRE_NUMERIC_TESTS AND NOT RANGE_BUILD_TESTS)
     message(FATAL_ERROR "RANGE_REQUIRE_NUMERIC_TESTS requires RANGE_BUILD_TESTS=ON")
 endif()
+
+# Windows deliveries use the explicitly assembled private runtime. Unix
+# development builds use the selected interpreter, including its virtualenv.
+if(WIN32 OR RANGE_PRIVATE_PYTHON_DIRECTORY)
+    set(RANGE_PIEZO_BACKEND_PYTHON_CMAKE "${RANGE_PRIVATE_PYTHON_DIRECTORY_CMAKE}/python.exe")
+else()
+    find_package(Python3 3.10 QUIET COMPONENTS Interpreter)
+    file(TO_CMAKE_PATH "${Python3_EXECUTABLE}" RANGE_PIEZO_BACKEND_PYTHON_CMAKE)
+    if(IS_SYMLINK "${RANGE_PIEZO_BACKEND_PYTHON_CMAKE}")
+        message(WARNING
+            "Piezo backend Python is a symbolic link: ${RANGE_PIEZO_BACKEND_PYTHON_CMAKE}. "
+            "The numerical transport requires a regular executable and rejects symbolic-link path components. "
+            "Create a runtime with 'python3 -m venv --copies <runtime>' and configure "
+            "-DPython3_EXECUTABLE=<runtime>/bin/python3; install or expose NumPy/SciPy in that runtime. "
+            "Keep the virtualenv executable path rather than resolving it to the system interpreter.")
+    endif()
+endif()
+message(STATUS "Piezo numerical backend Python: ${RANGE_PIEZO_BACKEND_PYTHON_CMAKE}")
 if(RANGE_BUILD_TESTS)
     # Import Qt6::Test in the top-level directory as well as in individual
     # test directories so the Windows runtime deployment target can copy it.

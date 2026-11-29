@@ -46,6 +46,19 @@ RModel tetra(double scale=1,const std::array<double,3> &offset={0,0,0})
         while (m.getElementGroupPtr(g)->getNEnvironmentConditions()) m.getElementGroupPtr(g)->removeEnvironmentCondition(0u);
     return m;
 }
+double initializeBboxSizingSeeds(RModel &model)
+{
+    // Follow Model::initializeMeshInput's runtime path. A literal-only cbrt
+    // can be compiler-folded to a different value than the runtime libm call;
+    // strict seed validation must not gain a tolerance to accommodate fixtures.
+    double xmin,xmax,ymin,ymax,zmin,zmax;
+    model.findNodeLimits(xmin,xmax,ymin,ymax,zmin,zmax);
+    const double volumeConstraint=(xmax-xmin)*(ymax-ymin)*(zmax-zmin)/1000.0;
+    const double maxSeed=std::cbrt(12.0*volumeConstraint/std::sqrt(2.0));
+    model.getProblemSetup().getMeshSetup().setMinEdgeLength(maxSeed*0.1);
+    model.getProblemSetup().getMeshSetup().setMaxEdgeLength(maxSeed);
+    return maxSeed;
+}
 RModel volumeFixture(const std::vector<std::array<double,3>> &nodes,const std::vector<std::array<uint,4>> &tets)
 {
     RModel m; m.setNNodes(uint(nodes.size())); m.setNSurfaces(1); m.setNVolumes(1);
@@ -167,17 +180,17 @@ private slots:
         RModel source=tetra(2,{7,-3,11});
         // This translated tetra has a 2 x 2 x 2 bbox. The GUI sizing seed is
         // derived from bbox volume/1000, not shortest or longest mesh edges.
-        const double maxSeed=std::cbrt(12.0*(8.0/1000.0)/std::sqrt(2.0)),minSeed=maxSeed*0.1;
-        source.getProblemSetup().getMeshSetup().setMinEdgeLength(minSeed);
-        source.getProblemSetup().getMeshSetup().setMaxEdgeLength(maxSeed);
+        const double maxSeed=initializeBboxSizingSeeds(source),minSeed=maxSeed*0.1;
         RModel loaded;
         for (const QString &fileName:{QString("seeded-unbound.ram"),QString("seeded-unbound.rbm")})
         {
             const QString path=source.write(directory.filePath(fileName),false); loaded.read(path);
-            QCOMPARE(loaded.getProblemSetup().getMeshSetup().getMinEdgeLength(),minSeed);
-            QCOMPARE(loaded.getProblemSetup().getMeshSetup().getMaxEdgeLength(),maxSeed);
+            QVERIFY(loaded.getProblemSetup().getMeshSetup().getMinEdgeLength()==minSeed);
+            QVERIFY(loaded.getProblemSetup().getMeshSetup().getMaxEdgeLength()==maxSeed);
             const auto roundTrip=RMeshRebindService::preview(loaded,options());
             QVERIFY2(roundTrip.valid,qPrintable(fileName+": "+roundTrip.message));
+            QVERIFY(loaded.getProblemSetup().getMeshSetup().getMinEdgeLength()==minSeed);
+            QVERIFY(loaded.getProblemSetup().getMeshSetup().getMaxEdgeLength()==maxSeed);
         }
         const QString before=RModelCommandService::stateFingerprint(loaded);
         const auto accepted=RMeshRebindService::preview(loaded,options());
@@ -187,22 +200,32 @@ private slots:
         QCOMPARE(proof.value("sizingSeedOrigin").toString(),QString("Model::initializeMeshInput"));
         QVERIFY(proof.value("fullDefaultRemainderVerified").toBool());
         QVERIFY(proof.value("bboxSizingSeedsVerified").toBool());
-        QCOMPARE(proof.value("minimumSizingSeedM").toDouble(),minSeed);
-        QCOMPARE(proof.value("maximumSizingSeedM").toDouble(),maxSeed);
+        QVERIFY(proof.value("minimumSizingSeedM").toDouble()==minSeed);
+        QVERIFY(proof.value("maximumSizingSeedM").toDouble()==maxSeed);
         QCOMPARE(accepted.candidate.getProblemSetup().getMeshSetup().getMinEdgeLength(),0.0);
         QCOMPARE(accepted.candidate.getProblemSetup().getMeshSetup().getMaxEdgeLength(),0.0);
         QCOMPARE(RModelCommandService::stateFingerprint(loaded),before);
+        QVERIFY(loaded.getProblemSetup().getMeshSetup().getMinEdgeLength()==minSeed);
+        QVERIFY(loaded.getProblemSetup().getMeshSetup().getMaxEdgeLength()==maxSeed);
         const auto rejected=[&](const RModel &retained) {
             const QString state=RModelCommandService::stateFingerprint(retained);
+            const double retainedMin=retained.getProblemSetup().getMeshSetup().getMinEdgeLength();
+            const double retainedMax=retained.getProblemSetup().getMeshSetup().getMaxEdgeLength();
             const auto result=RMeshRebindService::preview(retained,options());
             QVERIFY(!result.valid); QVERIFY(result.candidate.isEmpty());
             QCOMPARE(result.code,QString("unsupported_mesh"));
             QCOMPARE(RModelCommandService::stateFingerprint(retained),state);
+            QVERIFY(retained.getProblemSetup().getMeshSetup().getMinEdgeLength()==retainedMin);
+            QVERIFY(retained.getProblemSetup().getMeshSetup().getMaxEdgeLength()==retainedMax);
         };
         RModel forged(loaded);
         forged.getProblemSetup().getMeshSetup().setMinEdgeLength(std::nextafter(minSeed,1.0)); rejected(forged);
         forged=loaded;
         forged.getProblemSetup().getMeshSetup().setMaxEdgeLength(std::nextafter(maxSeed,1.0)); rejected(forged);
+        forged=loaded;
+        forged.getProblemSetup().getMeshSetup().setMinEdgeLength(std::nextafter(minSeed,0.0)); rejected(forged);
+        forged=loaded;
+        forged.getProblemSetup().getMeshSetup().setMaxEdgeLength(std::nextafter(maxSeed,0.0)); rejected(forged);
         forged=loaded; forged.getProblemSetup().getMeshSetup().setMinEdgeLength(0); rejected(forged);
         // Legacy RAM seeds rounded to default six-digit text precision are
         // still rejected. Historical retained values gain no tolerance.
@@ -218,9 +241,7 @@ private slots:
     void atomicPublicationPreservesSeedHistoryAndAllocatorHighWater()
     {
         RModel source=tetra();
-        const double maxSeed=std::cbrt(12.0*(1.0/1000.0)/std::sqrt(2.0));
-        source.getProblemSetup().getMeshSetup().setMinEdgeLength(maxSeed*0.1);
-        source.getProblemSetup().getMeshSetup().setMaxEdgeLength(maxSeed);
+        const double maxSeed=initializeBboxSizingSeeds(source);
         AllocatorFixture live(source);
         const auto forward=RModelCommandService::preview(live,"mesh.rebind.static",options());
         QVERIFY2(forward.valid,qPrintable(forward.message));
@@ -231,7 +252,8 @@ private slots:
         QVERIFY(!live.applyStaticMeshBindingCandidate(forward.candidate,[](const RModel &) -> bool { throw std::bad_alloc(); },&error));
         QCOMPARE(RModelCommandService::stateFingerprint(live),original);
         QCOMPARE(live.getNPoints(),0u); QCOMPARE(live.getNElements(),5u);
-        QCOMPARE(live.getProblemSetup().getMeshSetup().getMaxEdgeLength(),maxSeed);
+        QVERIFY(live.getProblemSetup().getMeshSetup().getMinEdgeLength()==maxSeed*0.1);
+        QVERIFY(live.getProblemSetup().getMeshSetup().getMaxEdgeLength()==maxSeed);
         QCOMPARE(live.elementHighWater(),initialElements); QCOMPARE(live.groupHighWater(),initialGroups);
         AllocatorFixture retained(source);
         retained.getProblemSetup().getMeshSetup().setMinEdgeLength(std::nextafter(maxSeed*0.1,1.0));
@@ -267,7 +289,8 @@ private slots:
         QCOMPARE(live.elementHighWater(),boundElements); QCOMPARE(live.groupHighWater(),boundGroups);
         QVERIFY2(publish(undo.candidate),qPrintable(error));
         QCOMPARE(live.getNPoints(),0u); QCOMPARE(live.getNElements(),5u);
-        QCOMPARE(live.getProblemSetup().getMeshSetup().getMaxEdgeLength(),maxSeed);
+        QVERIFY(live.getProblemSetup().getMeshSetup().getMinEdgeLength()==maxSeed*0.1);
+        QVERIFY(live.getProblemSetup().getMeshSetup().getMaxEdgeLength()==maxSeed);
         QVERIFY(live.elementHighWater()>=boundElements); QVERIFY(live.groupHighWater()>=boundGroups);
         // New edits after Undo allocate above the old owned targets, while
         // Redo restores captured IDs only through the authoritative delta.

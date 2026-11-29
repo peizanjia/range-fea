@@ -178,7 +178,7 @@ bool verifySignature(const QJsonObject &key, const QByteArray &message, const QB
     std::unique_ptr<BIGNUM, decltype(&BN_free)> n(rawN, BN_free), e(BN_new(), BN_free);
     if (!e || BN_num_bits(n.get()) < 2048 || BN_num_bits(n.get()) > 8192
         || !BN_is_odd(n.get()) || signature.size() != BN_num_bytes(n.get())
-        || !BN_set_word(e.get(), BN_ULONG(exponent.toDouble())) || BN_cmp(e.get(), n.get()) >= 0) return false;
+        || !BN_set_word(e.get(), static_cast<BN_ULONG>(exponent.toDouble())) || BN_cmp(e.get(), n.get()) >= 0) return false;
     std::unique_ptr<OSSL_PARAM_BLD, decltype(&OSSL_PARAM_BLD_free)> builder(OSSL_PARAM_BLD_new(), OSSL_PARAM_BLD_free);
     if (!builder || !OSSL_PARAM_BLD_push_BN(builder.get(), OSSL_PKEY_PARAM_RSA_N, n.get())
         || !OSSL_PARAM_BLD_push_BN(builder.get(), OSSL_PKEY_PARAM_RSA_E, e.get())) return false;

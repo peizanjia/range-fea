@@ -41,12 +41,23 @@ function Quote-V43WindowsArgument([string]$Value) {
 }
 
 function Get-V43CandidateManifestIdentitySha256($Manifest) {
-    if ($Manifest.schema -cne 'range.pc11-fresh-run-v43-admission-candidate/v1' -or $Manifest.candidateVersion -cne 'v43') {
+    if (-not ($Manifest.schema -is [string]) -or $Manifest.schema -cne 'range.pc11-fresh-run-v43-admission-candidate/v1' -or
+        -not ($Manifest.candidateVersion -is [string]) -or $Manifest.candidateVersion -cne 'v43') {
         throw 'Candidate identity requires the v43 admission-candidate schema.'
     }
     $binding = $Manifest.installBinding
     $source = $Manifest.sourceAndAuthorityPins
-    if ($null -eq $binding -or $null -eq $source) { throw 'Candidate identity pins are incomplete.' }
+    if ($null -eq $binding -or $null -eq $source -or
+        ($binding -isnot [System.Collections.IDictionary] -and $binding -isnot [System.Management.Automation.PSCustomObject]) -or
+        ($source -isnot [System.Collections.IDictionary] -and $source -isnot [System.Management.Automation.PSCustomObject])) {
+        throw 'Candidate identity pins must be objects.'
+    }
+    foreach ($name in @('installRoot', 'inventoryReportSha256')) {
+        if (-not ($binding.$name -is [string])) { throw "Candidate identity installBinding.$name must be a JSON string scalar." }
+    }
+    foreach ($name in @('sourceFreezeReceiptSha256', 'rootCommit', 'sourceTreeSha256', 'releaseBuildReceiptSha256')) {
+        if (-not ($source.$name -is [string])) { throw "Candidate identity sourceAndAuthorityPins.$name must be a JSON string scalar." }
+    }
     $installRoot = [string]$binding.installRoot
     $inventorySha = ([string]$binding.inventoryReportSha256).ToLowerInvariant()
     $freezeSha = ([string]$source.sourceFreezeReceiptSha256).ToLowerInvariant()
@@ -175,6 +186,50 @@ function Assert-V43NoGoEnvelope($Receipt, [string]$Label, [string]$CandidateIden
         if ($name -notin $actionNames) { throw "$Label omits product-action field $name." }
         $action = $actions.$name
         if (-not ($action -is [bool]) -or $action -ne $false) { throw "$Label permits product action $name." }
+    }
+}
+
+function Assert-V43WorkerHandshake(
+    $Handshake, [string]$ManifestSha256, [string]$CandidateIdentitySha256,
+    [string]$Token, [int]$WorkerPid, [int]$SupervisorPid
+) {
+    # PowerShell collection comparisons filter instead of returning a Boolean,
+    # and numeric 0 compares equal to $false. Validate JSON scalar types first.
+    if ($null -eq $Handshake -or
+        -not ($Handshake.schema -is [string]) -or $Handshake.schema -cne 'range.pc11-v43-worker-handshake/v1' -or
+        -not ($Handshake.candidateVersion -is [string]) -or $Handshake.candidateVersion -cne 'v43' -or
+        -not ($Handshake.token -is [string]) -or $Handshake.token -cne $Token -or
+        -not ($Handshake.workerPid -is [int] -or $Handshake.workerPid -is [long]) -or $Handshake.workerPid -ne $WorkerPid -or
+        -not ($Handshake.supervisorPid -is [int] -or $Handshake.supervisorPid -is [long]) -or $Handshake.supervisorPid -ne $SupervisorPid -or
+        -not ($Handshake.candidateManifestSha256 -is [string]) -or $Handshake.candidateManifestSha256 -cne $ManifestSha256.ToLowerInvariant() -or
+        -not ($Handshake.candidateManifestIdentitySha256 -is [string]) -or $Handshake.candidateManifestIdentitySha256 -cne $CandidateIdentitySha256.ToLowerInvariant() -or
+        -not ($Handshake.issuedBy -is [string]) -or $Handshake.issuedBy -cne 'supervisor-contract-v43' -or
+        -not ($Handshake.goPermitted -is [bool]) -or $Handshake.goPermitted -ne $false) {
+        throw 'Supervisor token, process identity, or candidate-bound v43 handshake mismatch.'
+    }
+    if ($null -eq $Handshake.productActions -or @($Handshake.productActions.PSObject.Properties.Name).Count -ne 4) {
+        throw 'Supervisor handshake must declare the complete product-action boundary.'
+    }
+    foreach ($name in @('guiLaunched', 'savePerformed', 'runPerformed', 'confirmPerformed')) {
+        if (-not ($Handshake.productActions.$name -is [bool]) -or $Handshake.productActions.$name -ne $false) {
+            throw "Supervisor handshake permits or mis-types product action $name."
+        }
+    }
+}
+
+function Assert-V43WorkerTerminal(
+    $Terminal, [string]$ManifestSha256, [string]$CandidateIdentitySha256,
+    [string]$Token, [int]$WorkerPid, [int]$SupervisorPid
+) {
+    Assert-V43NoGoEnvelope $Terminal 'v43 fixture worker terminal' $CandidateIdentitySha256
+    if (-not ($Terminal.schema -is [string]) -or $Terminal.schema -cne 'range.pc11-v43-worker-terminal/v1' -or
+        -not ($Terminal.status -is [string]) -or $Terminal.status -cne 'FIXTURE_COMPLETE' -or
+        -not ($Terminal.fixtureOnly -is [bool]) -or $Terminal.fixtureOnly -ne $true -or
+        -not ($Terminal.candidateManifestSha256 -is [string]) -or $Terminal.candidateManifestSha256 -cne $ManifestSha256.ToLowerInvariant() -or
+        -not ($Terminal.supervisorToken -is [string]) -or $Terminal.supervisorToken -cne $Token -or
+        -not ($Terminal.workerPid -is [int] -or $Terminal.workerPid -is [long]) -or $Terminal.workerPid -ne $WorkerPid -or
+        -not ($Terminal.supervisorPid -is [int] -or $Terminal.supervisorPid -is [long]) -or $Terminal.supervisorPid -ne $SupervisorPid) {
+        throw 'v43 fixture worker terminal did not match the candidate, token, or owned worker process.'
     }
 }
 

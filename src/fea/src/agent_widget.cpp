@@ -51,6 +51,7 @@
 #include "model_command_host.h"
 #include "session.h"
 #include <ragent_conversation_store.h>
+#include <rpiezo_agent_contract.h>
 #include <rai_agent.h>
 #include <rai_tool_stream.h>
 
@@ -146,6 +147,36 @@ QJsonObject boundedProviderUsage(const QJsonValue &value)
         usage.insert(field, count);
     }
     return usage;
+}
+
+QString piezoExperimentReviewText(const QJsonObject &preview,bool *complete)
+{
+    if(complete)*complete=false;
+    const auto recipe=preview.value("normalizedArguments").toObject();const auto target=preview.value("target").toObject();
+    static const QRegularExpression sha(QStringLiteral("^[0-9a-f]{64}$"));
+    const auto revision=preview.value("expectedDocumentRevision");
+    if(preview.value("command")!=QJsonValue("piezo.configure-experiment")
+        ||!preview.value("requiresHostApproval").toBool()||!preview.value("requiresManualApproval").toBool()
+        ||preview.value("previewId").toString().isEmpty()||target.value("documentId").toString().isEmpty()
+        ||target.value("sessionEpoch").toString().isEmpty()||!revision.isDouble()||!std::isfinite(revision.toDouble())
+        ||revision.toDouble()<0||std::floor(revision.toDouble())!=revision.toDouble()
+        ||!sha.match(preview.value("digest").toString()).hasMatch()
+        ||!sha.match(preview.value("inputStateFingerprint").toString()).hasMatch()
+        ||!sha.match(preview.value("candidateFingerprint").toString()).hasMatch()
+        ||preview.value("arguments").toObject()!=recipe||!RPiezoAgentContract::validate(recipe).valid)
+        return QObject::tr("Whole piezo experiment preview is incomplete. Apply is disabled; query the source and preview the complete safe recipe again.");
+    QStringList sections{QObject::tr("Whole native piezo experiment — manual Host review"),
+        QObject::tr("Source document: %1 · revision %2").arg(target.value("documentId").toString(),revision.toVariant().toString()),
+        QObject::tr("All material, electrode, supports, loads, initial conditions, damping and control declarations below are applied together. Existing results, restart and derived designs become invalid. Example data require your physical confirmation."),
+        QObject::tr("Accepted source / previous recipe summary:\n%1").arg(QString::fromUtf8(QJsonDocument(preview.value("before").toObject()).toJson(QJsonDocument::Indented))),
+        QObject::tr("Complete normalized SI recipe:\n%1").arg(QString::fromUtf8(QJsonDocument(recipe).toJson(QJsonDocument::Indented))),
+        QObject::tr("Native FE / design certificate summary:\n%1").arg(QString::fromUtf8(QJsonDocument(preview.value("after").toObject()).toJson(QJsonDocument::Indented))),
+        QObject::tr("Invalidated objects:\n%1").arg(QString::fromUtf8(QJsonDocument(preview.value("invalidation").toObject()).toJson(QJsonDocument::Indented))),
+        QObject::tr("This is configuration/design approval, not an independent simulation-result verification. Approval digest: %1").arg(preview.value("digest").toString())};
+    const auto text=sections.join("\n\n");
+    if(text.toUtf8().size()>RPiezoAgentContract::MaximumResponseBytes)
+        return QObject::tr("Whole piezo preview exceeds the review display limit. Apply is disabled; reduce the declaration and preview again.");
+    if(complete)*complete=true;return text;
 }
 
 QString trustedExperimentReviewText(const QJsonObject &preview, const QString &taskId, bool *complete)
@@ -1025,7 +1056,7 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     goal->setObjectName(QStringLiteral("agentGoal"));
     goal->setAccessibleName(tr("Message to the assistant"));
     goal->setPlaceholderText(tr("Message the assistant…"));
-    goal->setMinimumHeight(64);
+    goal->setMinimumHeight(2 * goal->fontMetrics().lineSpacing() + 2 * goal->frameWidth() + 12);
     goal->setMaximumHeight(92);
     goal->setTabChangesFocus(true);
     rootLayout->addWidget(goal);
@@ -1246,7 +1277,8 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
             return;
         }
 
-        QJsonObject observation = lastProviderCaptureContext;
+        const QJsonObject observationContext = lastProviderCaptureContext;
+        QJsonObject observation = observationContext;
         observation.insert(QStringLiteral("kind"), QStringLiteral("host_observation"));
         observation.insert(QStringLiteral("toolCallId"), localToolCallId);
         observation.insert(QStringLiteral("toolName"), toolName);
@@ -1258,7 +1290,10 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
             if (!verificationPassed.isBool()) { failCapture(); return; }
             observation.insert(QStringLiteral("verificationPassed"), verificationPassed);
         }
-        if (!recordProviderCapture(observation)) { runner.cancel(); return; }
+        const bool observationRecorded = recordProviderCapture(observation);
+        if (!runner.isActive() || runner.taskId() != taskId
+            || lastProviderCaptureContext != observationContext) return;
+        if (!observationRecorded) { runner.cancel(); return; }
 
         // A completed, verified candidate is joined to the Host's read-only
         // native evidence snapshot. Never infer a result from Agent prose.
@@ -1368,7 +1403,7 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
                 ? QStringLiteral("complete") : QStringLiteral("oversized_or_unavailable")}};
         if (metricsPayloadCaptured)
             projectedReport.insert(QStringLiteral("metricsJson"), QString::fromUtf8(metricsJson));
-        QJsonObject evidence = lastProviderCaptureContext;
+        QJsonObject evidence = observationContext;
         // Host evidence uses the closed evaluator schema; Provider identity is
         // already captured on the adjacent Provider response event.
         evidence.remove(QStringLiteral("provider"));
@@ -1385,7 +1420,8 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
         evidence.insert(QStringLiteral("childJob"), projectedChildJob);
         evidence.insert(QStringLiteral("solveIdentity"), projectedSolveIdentity);
         evidence.insert(QStringLiteral("verificationReport"), projectedReport);
-        if (!recordProviderCapture(evidence)) runner.cancel();
+        if (!recordProviderCapture(evidence) && runner.isActive() && runner.taskId() == taskId
+            && lastProviderCaptureContext == observationContext) runner.cancel();
     });
     connect(&runner, &AgentTaskRunner::experimentCancellationObserved, this,
             [this](const QString &taskId, const QString &experimentId,
@@ -1524,6 +1560,11 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
             || origin == QStringLiteral("experiment");
         const auto command = hostCommandProposal ? value.value("command").toString()
                                                   : normalized.value("command").toString();
+        if(origin==QStringLiteral("document")&&command==QStringLiteral("piezo.configure-experiment")) {
+            preview->setMinimumHeight(180);preview->setMaximumHeight(360);
+            preview->setPlainText(piezoExperimentReviewText(value,&trustedExperimentReviewComplete));
+            updateAvailability();return;
+        }
         if ((origin == QStringLiteral("document") || origin == QStringLiteral("experiment"))
             && command == QStringLiteral("experiment.run"))
         {

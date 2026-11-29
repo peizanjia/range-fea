@@ -4,6 +4,10 @@
 #include <QGroupBox>
 #include <QPushButton>
 #include <QMessageBox>
+#include <QSignalBlocker>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 
 #include "results_variable_tree.h"
 #include "application.h"
@@ -351,12 +355,64 @@ void ResultsVariableTree::populate()
 
     item = new QTreeWidgetItem(this);
 
-    ValueScale *valueScale = new ValueScale(tr("Scale"));
+    ValueScale *valueScale = new ValueScale(tr("Deformation scale"));
     valueScale->setValue(scaleValue);
     valueScale->setEnabled(isVector);
     this->setItemWidget(item,RESULTS_VARIABLE_TREE_COLUMN_1,valueScale);
 
     QObject::connect(valueScale,&ValueScale::valueChanged,this,&ResultsVariableTree::onVariableScaleChanged);
+
+    if (this->variableType == R_VARIABLE_DISPLACEMENT)
+    {
+        auto *fit = new QPushButton(tr("Fit deformation to model"));
+        fit->setObjectName("fitResultDeformation");
+        fit->setToolTip(tr("Show deformation on the selected entities and adjust its display scale so peak displacement is at most 10% of the largest model dimension."));
+        this->setItemWidget(new QTreeWidgetItem(this), RESULTS_VARIABLE_TREE_COLUMN_1, fit);
+        connect(fit, &QPushButton::clicked, this, [this, valueScale] {
+            const Session *session = Application::instance()->getSession();
+            double scale = std::numeric_limits<double>::infinity();
+            for (uint id : session->getSelectedModelIDs())
+            {
+                const Model &model = session->getModel(id);
+                const uint index = model.findVariable(R_VARIABLE_DISPLACEMENT);
+                if (model.getNNodes() == 0 || index >= model.getNVariables()) continue;
+                const auto &displacement = model.getVariable(index);
+                if (displacement.getNVectors() != 3 || displacement.getNValues() == 0) continue;
+                double xMin, xMax, yMin, yMax, zMin, zMax;
+                model.findNodeLimits(xMin, xMax, yMin, yMax, zMin, zMax);
+                const double extent = std::max({xMax - xMin, yMax - yMin, zMax - zMin});
+                const double peak = displacement.getMaxValue();
+                if (std::isfinite(extent) && std::isfinite(peak) && extent > 0 && peak > 0)
+                    scale = std::min(scale, 0.1 * (extent / peak));
+            }
+            if (!std::isfinite(scale) || scale <= 0) return;
+            {
+                const QSignalBlocker blocker(valueScale);
+                valueScale->setValue(scale);
+            }
+            this->onVariableScaleChanged(scale);
+            // Preserve each entity's scalar colouring while enabling the requested
+            // deformation, including selections with mixed scalar display states.
+            bool enabledDeformation = false;
+            for (const auto &entity : session->getSelectedEntityIDs())
+            {
+                Model &model = Application::instance()->getSession()->getModel(entity.getMid());
+                const uint groupID = model.getEntityGroupID(entity.getType(), entity.getEid());
+                auto *group = model.getEntityGroupPtr(groupID);
+                const uint index = model.findVariable(R_VARIABLE_DISPLACEMENT);
+                if (!group || index >= model.getNVariables() || model.getVariable(index).getNVectors() != 3) continue;
+                group->getData().clearVariableDisplayType(R_ENTITY_GROUP_VARIABLE_DISPLAY_DISPLACEMENT);
+                group->getData().getVariableData()[R_VARIABLE_DISPLACEMENT] |= R_ENTITY_GROUP_VARIABLE_DISPLAY_DISPLACEMENT;
+                enabledDeformation = true;
+                emit this->variableDataChanged(entity, R_VARIABLE_DISPLACEMENT);
+            }
+            if (enabledDeformation)
+            {
+                const QSignalBlocker blocker(this->applyAsDisplacementCheckBox);
+                this->applyAsDisplacementCheckBox->setCheckState(Qt::Checked);
+            }
+        });
+    }
 
     // -----------------------------------------------------------------
     // VARIABLE ACTIONS
@@ -780,10 +836,34 @@ void ResultsVariableTree::onVariableScaleChanged(double scale)
 
 void ResultsVariableTree::onVariableDataChanged(uint mid, RVariableType variableType)
 {
-    Application::instance()->getSession()->setVariableDataChanged(mid,variableType);
+    // This editor changes RVariableData (rendering metadata), not result values.
+    // Keep accepted solver/Agent context valid while invalidating affected lists.
+    auto *session = Application::instance()->getSession();
+    const Model &model = session->getModel(mid);
+    bool notified = false;
+    for (uint groupID = 0; groupID < model.getNEntityGroups(); ++groupID)
+    {
+        const auto *group = model.getEntityGroupPtr(groupID);
+        const auto type = model.getEntityGroupType(groupID);
+        const auto position = model.getEntityGroupPosition(groupID);
+        bool dependency = false;
+        switch (type)
+        {
+            case R_ENTITY_GROUP_VECTOR_FIELD: dependency = model.getVectorField(position).getVariableType() == variableType; break;
+            case R_ENTITY_GROUP_SCALAR_FIELD: dependency = model.getScalarField(position).getVariableType() == variableType; break;
+            case R_ENTITY_GROUP_STREAM_LINE: dependency = model.getStreamLine(position).getVariableType() == variableType; break;
+            case R_ENTITY_GROUP_ISO: dependency = model.getIso(position).getVariableType() == variableType; break;
+            default: break;
+        }
+        if (!group || (!dependency && group->getData().getVariableData().count(variableType) == 0)) continue;
+        session->setDisplayPropertiesChanged(mid, type, position);
+        notified = true;
+    }
+    if (!notified) session->setDisplayPropertiesChanged(mid, R_ENTITY_GROUP_NONE, 0);
 }
 
 void ResultsVariableTree::onVariableDataChanged(const SessionEntityID &entityID, RVariableType variableType)
 {
-    Application::instance()->getSession()->setVariableDataChanged(entityID,variableType);
+    Q_UNUSED(variableType);
+    Application::instance()->getSession()->setDisplayPropertiesChanged(entityID.getMid(), entityID.getType(), entityID.getEid());
 }

@@ -39,20 +39,8 @@ try {
     if ($readyBytes.Length -gt 65536) { throw 'Supervisor handshake exceeds the bounded JSON size.' }
     $readyText = (New-Object Text.UTF8Encoding($false, $true)).GetString($readyBytes)
     $handshake = $readyText | ConvertFrom-Json -ErrorAction Stop
-    if ($handshake.schema -cne 'range.pc11-v43-worker-handshake/v1' -or $handshake.candidateVersion -cne 'v43' -or
-        $handshake.token -cne $SupervisorToken -or [int]$handshake.workerPid -ne $PID -or
-        [int]$handshake.supervisorPid -ne $SupervisorPid -or
-        $handshake.candidateManifestSha256 -cne $CandidateManifestSha256.ToLowerInvariant() -or
-        $handshake.candidateManifestIdentitySha256 -cne $CandidateManifestIdentitySha256.ToLowerInvariant() -or
-        $handshake.issuedBy -cne 'supervisor-contract-v43' -or $handshake.goPermitted -ne $false) {
-        throw 'Supervisor token, process identity, or candidate-bound v43 handshake mismatch.'
-    }
-    if ($null -eq $handshake.productActions -or @($handshake.productActions.PSObject.Properties.Name).Count -ne 4) {
-        throw 'Supervisor handshake must declare the complete product-action boundary.'
-    }
-    foreach ($name in @('guiLaunched', 'savePerformed', 'runPerformed', 'confirmPerformed')) {
-        if ($handshake.productActions.$name -ne $false) { throw "Supervisor handshake permits product action $name." }
-    }
+    Assert-V43WorkerHandshake $handshake $CandidateManifestSha256 $CandidateManifestIdentitySha256 `
+        $SupervisorToken $PID $SupervisorPid
 
     $terminalReceipt = [ordered]@{
         schema = 'range.pc11-v43-worker-terminal/v1'

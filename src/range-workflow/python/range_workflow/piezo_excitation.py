@@ -251,7 +251,14 @@ def _term(config):
                 return 0.0 if policy == "zero" else ys[0 if t < xs[0] else -1]
             import bisect
             i = min(bisect.bisect_right(xs, t) - 1, len(xs) - 2)
-            ratio = (t - xs[i]) / (xs[i + 1] - xs[i])
+            width = xs[i + 1] - xs[i]
+            if math.isfinite(width):
+                ratio = (t - xs[i]) / width
+            else:
+                # Opposite-sign finite endpoints can overflow their difference.
+                # Scale both differences equally instead of accepting ratio=0
+                # (or NaN at the right endpoint) for an otherwise valid table.
+                ratio = (0.5 * t - 0.5 * xs[i]) / (0.5 * xs[i + 1] - 0.5 * xs[i])
             return (1 - ratio) * ys[i] + ratio * ys[i + 1]
         return table
     raise ExcitationError("unknown excitation term kind")

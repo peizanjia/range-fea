@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QJsonObject>
 #include <QList>
+#include <functional>
 #include <memory>
 #include <rml_modal_setup.h>
 #include <rproject_catalog.h>
@@ -24,6 +25,8 @@ public:
     //! Versioned GUI facade for read queries and approved modal/history commands.
     //! Requests and callbacks are currently confined to the GUI thread.
     QJsonObject handle(const QJsonObject &request);
+    void inspectPiezoDesignAsync(const QJsonObject &request,
+                                std::function<void(QJsonObject)> completed);
     //! Trusted read-only route. Metadata cannot grant proposal or execution rights.
     QJsonObject handleReadOnly(const QJsonObject &request, const QJsonArray &pinnedDocuments = {});
     //! C++-only join of a completed trusted experiment with its exact verified child evidence.
@@ -52,6 +55,8 @@ signals:
 
 private:
     friend class Session;
+    using PiezoInspectionCallback = std::function<void(QJsonObject)>;
+    QJsonObject handleImpl(const QJsonObject &request, PiezoInspectionCallback completed);
     struct State;
     std::unique_ptr<State> state;
     Session *session;

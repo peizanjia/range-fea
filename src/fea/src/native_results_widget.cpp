@@ -106,9 +106,11 @@ NativeResultsWidget::NativeResultsWidget(QWidget *parent) : QWidget(parent)
 {
     setObjectName("nativeResultsWidget");
     auto *layout = new QVBoxLayout(this);
-    auto *toolbar = new QHBoxLayout;
+    auto *selectors = new QHBoxLayout;
     channelBox = new QComboBox; channelBox->setObjectName("nativeResultChannel");
     channelBox->setAccessibleName(tr("Native result channel"));
+    channelBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    channelBox->setMinimumContentsLength(12);
     rangeBox = new QComboBox; rangeBox->setObjectName("nativeResultRange");
     rangeBox->addItem(tr("All native samples"), 0.0);
     rangeBox->addItem(tr("Last 0.5 s"), .5); rangeBox->addItem(tr("Last 1 s"), 1.0); rangeBox->addItem(tr("Last 5 s"), 5.0);
@@ -117,8 +119,15 @@ NativeResultsWidget::NativeResultsWidget(QWidget *parent) : QWidget(parent)
     auto *refresh = new QPushButton(tr("Refresh")); refresh->setObjectName("nativeResultRefresh");
     fieldButton = new QPushButton(tr("Show terminal result field")); fieldButton->setObjectName("nativeResultDisplayField");
     fieldButton->setToolTip(tr("Open the verified terminal result and locate this physical node in its native field."));
-    toolbar->addWidget(channelBox, 1); toolbar->addWidget(rangeBox); toolbar->addWidget(holdButton);
-    toolbar->addWidget(exportButton); toolbar->addWidget(refresh); layout->addLayout(toolbar);
+    selectors->addWidget(channelBox, 1);
+    selectors->addWidget(rangeBox);
+    layout->addLayout(selectors);
+    auto *actions = new QHBoxLayout;
+    actions->addWidget(holdButton);
+    actions->addWidget(exportButton);
+    actions->addWidget(refresh);
+    actions->addStretch();
+    layout->addLayout(actions);
     layout->addWidget(fieldButton, 0, Qt::AlignRight);
     sourceInfo = new QLabel; sourceInfo->setWordWrap(true); sourceInfo->setObjectName("nativeResultSource"); layout->addWidget(sourceInfo);
     sourceInfo->setTextFormat(Qt::PlainText);
@@ -404,8 +413,10 @@ void NativeResultsWidget::setHeld(bool held)
 void NativeResultsWidget::refreshView()
 {
     const auto snapshot = displaySnapshot(); const auto points = snapshot.value("samples").toArray();
+    channelBox->setToolTip(QStringLiteral("<qt>%1</qt>").arg(channelBox->currentText().toHtmlEscaped()));
     channelBox->setEnabled(!holdButton->isChecked()); rangeBox->setEnabled(!holdButton->isChecked());
     holdButton->setText(holdButton->isChecked() ? tr("Resume display") : tr("Hold snapshot"));
+    holdButton->setEnabled(!points.isEmpty() || holdButton->isChecked());
     exportButton->setEnabled(!points.isEmpty()); canvas->snapshot = snapshot; canvas->update();
     fieldButton->setEnabled(!workflowSource && bool(queryHandler) && !snapshot.value("channelId").toString().isEmpty()
                            && snapshot.value("provenance").toObject().value("completed") == QJsonValue(true));

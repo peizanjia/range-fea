@@ -120,6 +120,7 @@ void Model::_init(const Model *pModel)
         this->fileName = pModel->fileName;
         this->loadedSourceBinding = pModel->loadedSourceBinding;
         this->nativeReadNormalization = pModel->nativeReadNormalization;
+        this->resultAssociation = pModel->resultAssociation;
         this->meshInput = pModel->meshInput;
         this->viewFactorMatrix = pModel->viewFactorMatrix;
         this->patchColors = pModel->patchColors;
@@ -212,6 +213,10 @@ void Model::insertModel(const Model &model, bool mergeNearNodes, double toleranc
     uint nn = this->getNNodes();
     uint ne = this->getNElements();
     uint neg = this->getNElementGroups();
+    const uint oldPoints = this->getNPoints();
+    const uint oldLines = this->getNLines();
+    const uint oldSurfaces = this->getNSurfaces();
+    const uint oldVolumes = this->getNVolumes();
 
     QVector<uint> nodeBook;
     nodeBook.resize(int(model.getNNodes()));
@@ -315,35 +320,39 @@ void Model::insertModel(const Model &model, bool mergeNearNodes, double toleranc
         }
         if (appendNode)
         {
-            this->nodes.push_back(model.nodes[i]);
+            this->addNode(model.nodes[i]);
             if (mergeNearNodes)
             {
                 nodeGrid[findNodeGridKey(model.nodes[i],nodeCellSize)].push_back(nodeBook[int(i)]);
             }
-            this->RResults::addNode();
         }
     }
     for (uint i=0;i<model.getNElements();i++)
     {
-        this->elements.push_back(model.elements[i]);
-        // Adjust node IDs.
-        for (uint j=0;j<this->elements[ne+i].size();j++)
+        const auto &source = model.elements[i];
+        RElement element(source.getType());
+        for (uint j=0;j<source.size();j++)
         {
-            uint srcNodeId = this->elements[ne+i].getNodeId(j);
+            uint srcNodeId = source.getNodeId(j);
             if (size_t(srcNodeId) >= nodeBook.size())
             {
                 throw RError(RError::Type::Application,R_ERROR_REF,
                              "Element %u references invalid node %u in source model.",i,srcNodeId);
             }
-            this->elements[ne+i].setNodeId(j,nodeBook[int(srcNodeId)]);
+            element.setNodeId(j,nodeBook[int(srcNodeId)]);
         }
+        // The source groups are copied below. Populate an ungrouped slot
+        // through the normal setter to allocate an ID in the destination.
+        this->elements.emplace_back();
+        this->setElement(ne+i, element, false);
         this->RResults::addElement();
     }
+    this->setNPoints(oldPoints + model.getNPoints());
     for (uint i=0;i<model.getNPoints();i++)
     {
-        this->points.push_back(model.points[i]);
+        this->setPoint(oldPoints+i, model.points[i]);
         // Adjust element IDs.
-        RPoint &rPoint = this->getPoint(this->getNPoints()-1);
+        RPoint &rPoint = this->getPoint(oldPoints+i);
         for (uint j=0;j<rPoint.size();j++)
         {
             rPoint.set(j,rPoint.get(j)+ne);
@@ -354,11 +363,12 @@ void Model::insertModel(const Model &model, bool mergeNearNodes, double toleranc
             rPoint.setName(this->generateNextEntityName(R_ENTITY_GROUP_POINT));
         }
     }
+    this->setNLines(oldLines + model.getNLines());
     for (uint i=0;i<model.getNLines();i++)
     {
-        this->lines.push_back(model.lines[i]);
+        this->setLine(oldLines+i, model.lines[i]);
         // Adjust element IDs.
-        RLine &rLine = this->getLine(this->getNLines()-1);
+        RLine &rLine = this->getLine(oldLines+i);
         for (uint j=0;j<rLine.size();j++)
         {
             rLine.set(j,rLine.get(j)+ne);
@@ -369,11 +379,12 @@ void Model::insertModel(const Model &model, bool mergeNearNodes, double toleranc
             rLine.setName(this->generateNextEntityName(R_ENTITY_GROUP_LINE));
         }
     }
+    this->setNSurfaces(oldSurfaces + model.getNSurfaces());
     for (uint i=0;i<model.getNSurfaces();i++)
     {
-        this->surfaces.push_back(model.surfaces[i]);
+        this->setSurface(oldSurfaces+i, model.surfaces[i]);
         // Adjust element IDs.
-        RSurface &rSurface = this->getSurface(this->getNSurfaces()-1);
+        RSurface &rSurface = this->getSurface(oldSurfaces+i);
         for (uint j=0;j<rSurface.size();j++)
         {
             rSurface.set(j,rSurface.get(j)+ne);
@@ -384,11 +395,12 @@ void Model::insertModel(const Model &model, bool mergeNearNodes, double toleranc
             rSurface.setName(this->generateNextEntityName(R_ENTITY_GROUP_SURFACE));
         }
     }
+    this->setNVolumes(oldVolumes + model.getNVolumes());
     for (uint i=0;i<model.getNVolumes();i++)
     {
-        this->volumes.push_back(model.volumes[i]);
+        this->setVolume(oldVolumes+i, model.volumes[i]);
         // Adjust element IDs.
-        RVolume &rVolume = this->getVolume(this->getNVolumes()-1);
+        RVolume &rVolume = this->getVolume(oldVolumes+i);
         for (uint j=0;j<rVolume.size();j++)
         {
             rVolume.set(j,rVolume.get(j)+ne);
@@ -3258,6 +3270,7 @@ bool Model::findPickedHoleElement(const RR3Vector &position, const RR3Vector &di
 void Model::update(const RModel &rModel)
 {
     RModel::update(rModel);
+    this->resultAssociation = ResultAssociation::Unverified;
     const RTimeSolver &incomingTime = rModel.getTimeSolver();
     const RTimeSolver &mergedTime = this->getTimeSolver();
     // Result reloads deliberately retain the live document's time inputs.
@@ -3311,6 +3324,7 @@ void Model::readFromVerifiedFile(const QString &fileName, QFile &verifiedFile)
 
 void Model::finishRead(const QString &fileName)
 {
+    this->resultAssociation = ResultAssociation::Unverified;
     this->nativeReadNormalization = false;
     const double acceptedMinEdgeLength = this->getProblemSetup().getMeshSetup().getMinEdgeLength();
     const double acceptedMaxEdgeLength = this->getProblemSetup().getMeshSetup().getMaxEdgeLength();
@@ -3412,7 +3426,7 @@ void Model::unloadViewFactorMatrix()
     this->viewFactorMatrix.clear();
 }
 
-void Model::consolidate(int consolidateActionMask)
+bool Model::consolidate(int consolidateActionMask)
 {
 
     RLogger::info("Consolidating model\n");
@@ -3527,9 +3541,12 @@ void Model::consolidate(int consolidateActionMask)
     catch (const RError &rError)
     {
         RLogger::error("Failed to consolidate model. %s\n",rError.getMessage().toUtf8().constData());
+        RLogger::unindent();
+        return false;
     }
 
     RLogger::unindent();
+    return true;
 }
 
 QString Model::buildDataFileName(const QString &format, bool withTimeStep) const
@@ -3942,6 +3959,7 @@ bool Model::applyPiezoExperimentHistory(bool undo, const QString &expectedIdenti
         if (!previewPiezoExperimentHistory(undo, &preview, error)) return false;
         if (preview != expectedFingerprint) return fail(QStringLiteral("The approved piezo experiment history hash changed."));
         const auto &target = (undo ? undoStack : redoStack).top();
+        const auto targetResultAssociation = target.resultAssociation;
         QStack<Model> nextUndo = undoStack;
         QStack<Model> nextRedo = redoStack;
         Model snapshot(*this);
@@ -3957,6 +3975,7 @@ bool Model::applyPiezoExperimentHistory(bool undo, const QString &expectedIdenti
             }, error)) return false;
         undoStack.swap(nextUndo); redoStack.swap(nextRedo);
         swapPiezoExperimentCaches(emptyCaches);
+        resultAssociation = targetResultAssociation;
         return true;
     }
     catch (const RError &failure) { return fail(failure.getMessage()); }

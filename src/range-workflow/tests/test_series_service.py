@@ -292,5 +292,78 @@ class ProjectProjectionTest(unittest.TestCase):
         with self.assertRaises(WorkflowError):
             series_service._model_hash({**ref, "instanceRef": {**ref["instanceRef"], "privatePath": "secret"}})
 
+class PublicChannelSchemaTest(unittest.TestCase):
+    """String/schema checks only: no service process, native broker or FFT."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from range_workflow.service import WorkflowService
+        context = SimpleNamespace(_commands={}, trusted_extensions=False,
+            _plans=SimpleNamespace(stop=SimpleNamespace(is_set=lambda: False)),
+            _capability_revision=lambda: "schema-test", runner=SimpleNamespace(MAX_LOG_BYTES=1024))
+        self.operations = {item["id"]: item["parameters"]
+            for item in WorkflowService.capabilities(context)["operations"]}
+        self.source = {"kind": "native", "jobId": "job-1", "mode": "active", "artifactId": "artifact-1"}
+        self.source_schema = self.operations["result.raw.query"]["properties"]["source"]
+        self.channel_schema = self.source_schema["oneOf"][0]["properties"]["channelId"]
+
+    @staticmethod
+    def accepts(value, schema):
+        # Evaluate every scalar constraint in this emitted schema with stdlib;
+        # no optional jsonschema package is needed to exercise this contract.
+        if schema.get("type") == "string" and type(value) is not str:
+            return False
+        if "maxLength" in schema and len(value) > schema["maxLength"]:
+            return False
+        if "pattern" in schema and re.search(schema["pattern"], value) is None:
+            return False
+        return "anyOf" not in schema or any(PublicChannelSchemaTest.accepts(value, branch) for branch in schema["anyOf"])
+
+    def test_public_schema_matches_actual_native_selectors(self):
+        from range_workflow.service import _read_parameters
+        from range_workflow.series_sources import selector
+        channels = ("node:51000:velocity:X", "control:work", "piezo:electricalWork",
+            "piezo:port:sense%20one:readout:absolute", "piezo:action:drive%3Aone:applied",
+            "piezo:port:%E4%BC%A0%E6%84%9F%E5%99%A8:charge:delta",
+            "piezo:port:%F0%9F%94%8C:voltage:absolute", "piezo:port:sense~one:readout:delta")
+        for channel in channels:
+            with self.subTest(channel=channel):
+                self.assertTrue(self.accepts(channel, self.channel_schema))
+                chosen = {**self.source, "channelId": channel}
+                self.assertEqual(selector(chosen), chosen)
+                self.assertEqual(_read_parameters(None, "result.raw.query", {"source": chosen})[0], [chosen])
+        for operation in ("result.plot.query", "result.raw.export"):
+            schema = self.operations[operation]["properties"]["sources"]["items"]["oneOf"][0]["properties"]["channelId"]
+            self.assertEqual(schema, self.channel_schema)
+        self.assertEqual(self.operations["result.series.query"]["properties"]["channelId"], self.channel_schema)
+
+    def test_noncanonical_or_unbounded_channels_are_rejected(self):
+        from range_workflow.series_sources import selector
+        invalid = ("piezo:port:sense%2fone:readout:absolute", "piezo:port:sense%ZZ:readout:absolute",
+            "piezo:port:sense%41:readout:absolute", "piezo:port:%C0%AF:charge:delta",
+            "piezo:port:%ED%A0%80:charge:delta", "piezo:port:%F4%90%80%80:charge:delta",
+            "piezo:port:%E1%80:charge:delta", "piezo:port:%E:%80%80:charge:delta",
+            "piezo:action:drive:force", "piezo:port:sense/one:readout:absolute",
+            "piezo:port:sense\\one:readout:absolute", "piezo:electricalWork\n",
+            "piezo:port:sense\x00one:readout:absolute", "piezo:port:" + "a"*128 + ":readout:absolute")
+        for channel in invalid:
+            with self.subTest(channel=channel):
+                self.assertFalse(self.accepts(channel, self.channel_schema))
+                with self.assertRaises(WorkflowError):
+                    selector({**self.source, "channelId": channel})
+
+    def test_percent_encoding_does_not_relax_other_identifier_fields(self):
+        from range_workflow.series_sources import selector
+        native_properties = self.source_schema["oneOf"][0]["properties"]
+        reference_channel = self.source_schema["oneOf"][1]["properties"]["channelId"]
+        for invalid in ("job%20one", "../job", "/job", "C:\\job", "job\x00one"):
+            for field in ("jobId", "artifactId"):
+                with self.subTest(field=field, invalid=invalid):
+                    self.assertFalse(self.accepts(invalid, native_properties[field]))
+                    with self.assertRaises(WorkflowError):
+                        selector({**self.source, field: invalid, "channelId": "node:1:velocity:X"})
+        self.assertFalse(self.accepts("piezo:port:sense%20one:readout:absolute", reference_channel))
+
+
 if __name__ == "__main__":
     unittest.main()

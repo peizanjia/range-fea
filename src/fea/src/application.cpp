@@ -1,5 +1,6 @@
 #include <rml_file_utils.h>
 #include <algorithm>
+#include <QFileInfo>
 #include <QRegularExpression>
 
 #include <rgl_message_box.h>
@@ -395,14 +396,16 @@ void Application::initialize(bool showWindow)
             this->applicationSettings->setHelpDir(this->applicationSettings->findHelpDir());
         }
     }
-    // Check solver path
-    if (allowInteractivePrompts &&
-        this->getApplicationSettings()->getDefaultSolverPath() != this->getApplicationSettings()->getSolverPath())
+    // Offer the default only when it can repair an unusable solver path.
+    const QFileInfo defaultSolver(this->getApplicationSettings()->getDefaultSolverPath());
+    const QFileInfo configuredSolver(this->getApplicationSettings()->getSolverPath());
+    const auto usableSolver = [](const QFileInfo &file) { return file.isFile() && file.isExecutable(); };
+    if (allowInteractivePrompts && usableSolver(defaultSolver) && !usableSolver(configuredSolver))
     {
-        QString messageStr = tr("Default and configured paths to solver executable differ") + ":"
+        QString messageStr = tr("The configured solver executable is unavailable. A usable default was found.")
                            + QString("<ul>")
-                           + "<li><tt>" + this->getApplicationSettings()->getDefaultSolverPath() + "</tt></li>"
-                           + "<li><tt>" + this->getApplicationSettings()->getSolverPath() + "</tt></li>"
+                           + "<li><tt>" + configuredSolver.filePath().toHtmlEscaped() + "</tt></li>"
+                           + "<li><tt>" + defaultSolver.filePath().toHtmlEscaped() + "</tt></li>"
                            + QString("</ul>")
                            + "<strong>" + tr("Would you like to set it to default?") + "</strong>";
         if (RMessageBox::question(Application::instance()->getMainWindow(),tr("Unusual configuration"),messageStr) == RMessageBox::Yes)

@@ -1561,13 +1561,13 @@ private slots:
             RAgentConversationStore store;
             QVERIFY2(configureConversationStore(&store, host, nullptr, &error), qPrintable(error));
 
+            QSignalSpy finished(readOnly->taskRunner(), &AgentTaskRunner::finished);
             if (closeSource) session->removeModel(modelId);
             else
             {
                 session->getModel(modelId).setDescription(QStringLiteral("Source revision changed while the provider was thinking."));
                 session->setModelChanged(modelId);
             }
-            QSignalSpy finished(readOnly->taskRunner(), &AgentTaskRunner::finished);
             QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 5000);
             QCOMPARE(finished.first().at(0).toString(), QStringLiteral("failed"));
             QTRY_COMPARE_WITH_TIMEOUT(network.finishedReplies, 1, 3000);
@@ -1839,8 +1839,16 @@ private slots:
         }
     }
 
+    void boundedHistoryPagesExposeOldFactsToTheNextQuestion_data()
+    {
+        QTest::addColumn<int>("replyDelayMs");
+        QTest::newRow("next-event-loop-reply") << 0;
+        QTest::newRow("delayed-reply") << 1;
+    }
+
     void boundedHistoryPagesExposeOldFactsToTheNextQuestion()
     {
+        QFETCH(int, replyDelayMs);
         Application *application = Application::instance();
         QVERIFY(application);
         auto *applicationSettings = application->getApplicationSettings();
@@ -1893,7 +1901,7 @@ private slots:
         }
 
         HistoryFixtureNetwork network;
-        network.enqueue(completionScript(QStringLiteral("The historical fact was available to this query.")));
+        network.enqueue(completionScript(QStringLiteral("The historical fact was available to this query."), replyDelayMs));
         WorkflowProcess workflow;
         AgentWidget widget(host, &workflow, nullptr, &network,
                            AgentTaskRunner::AccessPolicy::ReadWrite, false);
@@ -1920,9 +1928,10 @@ private slots:
         QVERIFY(saveEvidence(&widget, QStringLiteral("history-oldest-page.png")));
 
         composer->setPlainText(QStringLiteral("Use the visible old accepted fact while answering."));
+        // Observe before submission or any QTRY event pump can finish the turn.
+        QSignalSpy finished(widget.taskRunner(), &AgentTaskRunner::finished);
         send->click();
         QTRY_COMPARE_WITH_TIMEOUT(network.requests.size(), 1, 3000);
-        QSignalSpy finished(widget.taskRunner(), &AgentTaskRunner::finished);
         QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 5000);
         QCOMPARE(finished.first().at(0).toString(), QStringLiteral("completed"));
         const QJsonObject request = QJsonDocument::fromJson(network.requestBodies.first()).object();
@@ -2066,8 +2075,8 @@ private slots:
         primary.startReadOnlyQuestion(QStringLiteral("Read the other document while the native source is paused."));
         AgentWidget *readOnly = primary.readOnlyWidget();
         QVERIFY(readOnly);
-        QTRY_COMPARE_WITH_TIMEOUT(network.requests.size(), 2, 5000);
         QSignalSpy readOnlyFinished(readOnly->taskRunner(), &AgentTaskRunner::finished);
+        QTRY_COMPARE_WITH_TIMEOUT(network.requests.size(), 2, 5000);
         QTRY_COMPARE_WITH_TIMEOUT(readOnlyFinished.size(), 1, 10000);
         QCOMPARE(readOnlyFinished.first().at(0).toString(), QStringLiteral("completed"));
         QCOMPARE(primary.taskRunner()->pendingProposal(), pendingWrite);

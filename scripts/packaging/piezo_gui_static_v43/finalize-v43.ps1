@@ -53,15 +53,13 @@ function Get-Sha256Bytes([byte[]]$Bytes) {
     try { return ([BitConverter]::ToString($sha.ComputeHash($Bytes))).Replace('-', '').ToLowerInvariant() }
     finally { $sha.Dispose() }
 }
-function Get-Sha256File([string]$Path) {
-    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant() }
-    finally { $sha.Dispose(); $stream.Dispose() }
-}
-function Read-Json([string]$Path) {
+function Read-PinnedJson([string]$Path, [string]$Expected, [string]$Label) {
     if (-not [IO.File]::Exists($Path)) { throw "Required evidence file is missing: $Path" }
     $bytes = [IO.File]::ReadAllBytes($Path)
+    # Parse exactly the bytes covered by the pin, not a second filesystem read.
+    if ($Expected -notmatch '^[0-9a-fA-F]{64}$' -or (Get-Sha256Bytes $bytes) -cne $Expected.ToLowerInvariant()) {
+        throw "$Label bytes do not match the pinned SHA256."
+    }
     $text = (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes)
     return ($text | ConvertFrom-Json -ErrorAction Stop)
 }
@@ -95,11 +93,6 @@ function Assert-JsonObjectArray($Object, [string]$Name, [string]$Label) {
 function Assert-Sha256Field($Object, [string]$Name, [string]$Label) {
     Assert-JsonString $Object $Name $Label
     if ($Object.$Name -cnotmatch '^[0-9a-fA-F]{64}$') { throw "$Label.$Name must be a 64-digit SHA256 string." }
-}
-function Assert-Hash([string]$Path, [string]$Expected, [string]$Label) {
-    if (-not [IO.File]::Exists($Path) -or $Expected -notmatch '^[0-9a-fA-F]{64}$' -or (Get-Sha256File $Path) -cne $Expected.ToLowerInvariant()) {
-        throw "$Label bytes do not match the pinned SHA256."
-    }
 }
 function ConvertTo-JsonString([string]$Value) { return [string]($Value | ConvertTo-Json -Compress -ErrorAction Stop) }
 function Get-ManifestIdentitySha256($Manifest) {
@@ -153,8 +146,7 @@ if ($RunId -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') { throw 'RunId must co
 $receipt = $null
 $failure = $null
 try {
-    Assert-Hash $CandidateManifestPath $CandidateManifestSha256 'Candidate manifest'
-    $manifest = Read-Json $CandidateManifestPath
+    $manifest = Read-PinnedJson $CandidateManifestPath $CandidateManifestSha256 'Candidate manifest'
     Assert-JsonString $manifest 'schema' 'Candidate manifest'
     Assert-JsonString $manifest 'candidateVersion' 'Candidate manifest'
     Assert-JsonBoolean $manifest 'goPermitted' 'Candidate manifest'
@@ -183,8 +175,7 @@ try {
     $identitySha = Get-ManifestIdentitySha256 $manifest
 
     $freezePath = [IO.Path]::GetFullPath([string]$source.sourceFreezeReceiptPath)
-    Assert-Hash $freezePath ([string]$source.sourceFreezeReceiptSha256) 'Source freeze receipt'
-    $freeze = Read-Json $freezePath
+    $freeze = Read-PinnedJson $freezePath ([string]$source.sourceFreezeReceiptSha256) 'Source freeze receipt'
     Assert-JsonString $freeze 'schema' 'Source freeze receipt'
     Assert-JsonString $freeze 'status' 'Source freeze receipt'
     Assert-Sha256Field $freeze 'sourceTreeSha256' 'Source freeze receipt'
@@ -193,8 +184,7 @@ try {
     Assert-NoGoBoundary $freeze 'Source freeze receipt'
 
     $packagePath = [IO.Path]::GetFullPath([string]$evidence.packageTreeReceiptPath)
-    Assert-Hash $packagePath ([string]$evidence.packageTreeReceiptSha256) 'Package-tree receipt'
-    $package = Read-Json $packagePath
+    $package = Read-PinnedJson $packagePath ([string]$evidence.packageTreeReceiptSha256) 'Package-tree receipt'
     Assert-JsonString $package 'schema' 'Package-tree receipt'
     Assert-JsonString $package 'status' 'Package-tree receipt'
     foreach ($field in @('candidateManifestIdentitySha256', 'sourceFreezeReceiptSha256', 'sourceTreeSha256', 'inventoryReportSha256')) {
@@ -218,8 +208,7 @@ try {
     }
     if ($entries.Count -ne 1 -or $entries[0].name -cne 'v43-static-suite') { throw 'Manifest must pin exactly one aggregate v43-static-suite receipt.' }
     $staticPath = [IO.Path]::GetFullPath([string]$entries[0].path)
-    Assert-Hash $staticPath ([string]$entries[0].sha256) 'Aggregate static-test receipt'
-    $static = Read-Json $staticPath
+    $static = Read-PinnedJson $staticPath ([string]$entries[0].sha256) 'Aggregate static-test receipt'
     Assert-JsonString $static 'schema' 'Aggregate static-test receipt'
     Assert-JsonString $static 'status' 'Aggregate static-test receipt'
     foreach ($field in @('candidateManifestIdentitySha256', 'sourceTreeSha256', 'inventoryReportSha256', 'packageTreeReceiptSha256')) {

@@ -1,144 +1,85 @@
-#include <QFile>
-#include <QTextStream>
-#include <QRegularExpression>
-
-#include <rbl_error.h>
-
 #include "convergence_graph_object.h"
 
-ConvergenceGraphObject::ConvergenceGraphObject(QObject *parent) :
-    GraphObject(parent),
-    dataColumn(1)
+#include <QFile>
+#include <QRegularExpression>
+#include <QTextStream>
+
+#include <cmath>
+
+namespace
+{
+QStringList splitRecord(const QString &line)
+{
+    static const QRegularExpression delimiter(QStringLiteral("[|;]"));
+    return line.split(delimiter);
+}
+}
+
+ConvergenceGraphObject::ConvergenceGraphObject(const QString &fileName) :
+    sourceFileName(fileName)
 {
 }
 
-const QString &ConvergenceGraphObject::getSourceFileName() const
-{
-    return this->sourceFileName;
-}
-
-void ConvergenceGraphObject::setSourceFileName(const QString &sourceFileName, bool loadData)
-{
-    this->sourceFileName = sourceFileName;
-    if (loadData)
-    {
-        this->loadData();
-    }
-}
-
-void ConvergenceGraphObject::setDataColumn(uint dataColumn, bool loadData)
-{
-    this->dataColumn = dataColumn;
-    if (loadData)
-    {
-        this->loadData();
-    }
-}
-
-bool ConvergenceGraphObject::isSourceSet() const
-{
-    return (!this->sourceFileName.isEmpty());
-}
-
-void ConvergenceGraphObject::clearSourceFile()
-{
-    QFile file(this->sourceFileName);
-
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        throw RError(RError::Type::OpenFile,R_ERROR_REF,"Failed to open the file \'%s\'.",sourceFileName.toUtf8().constData());
-    }
-
-    QTextStream in(&file);
-
-    QString line = in.readLine();
-    file.close();
-
-    if (!file.open(QFile::WriteOnly|QFile::Truncate))
-    {
-        throw RError(RError::Type::OpenFile,R_ERROR_REF,"Failed to truncate the file \'%s\'.",this->sourceFileName.toUtf8().constData());
-    }
-    file.write(line.toUtf8().constData());
-    file.write("\n");
-    file.close();
-    this->loadData();
-}
-
-QStringList ConvergenceGraphObject::findDataColumns(const QString &sourceFileName)
+bool ConvergenceGraphObject::refresh()
 {
     QFile file(sourceFileName);
-
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+    QByteArray contents;
+    QString error;
+    if (file.open(QIODevice::ReadOnly))
     {
-        throw RError(RError::Type::OpenFile,R_ERROR_REF,"Failed to open the file \'%s\'.",sourceFileName.toUtf8().constData());
+        contents = file.readAll();
+        if (file.error() != QFileDevice::NoError)
+        {
+            error = file.errorString();
+            contents.clear();
+        }
+    }
+    else
+    {
+        error = file.errorString();
     }
 
-    QTextStream in(&file);
+    if (contents == sourceContents && error == readError)
+        return false;
 
-    QString line = in.readLine();
-
-    static QRegularExpression re("(\\||\\;)");
-
-    QStringList dataColumns = line.split(re);
-    dataColumns.erase(dataColumns.begin());
-
-    file.close();
-
-    return dataColumns;
+    sourceContents = contents;
+    readError = error;
+    sourceIterationLabel.clear();
+    dataColumns.clear();
+    if (!sourceContents.isEmpty())
+    {
+        QTextStream stream(sourceContents);
+        QStringList header = splitRecord(stream.readLine());
+        sourceIterationLabel = header.takeFirst().trimmed().left(256);
+        for (const QString &label : header)
+            dataColumns.append(label.trimmed().left(256));
+    }
+    return true;
 }
 
-void ConvergenceGraphObject::readSource()
+QVector<ConvergenceGraphObject::Sample> ConvergenceGraphObject::readSamples(int column, qsizetype &malformedRows) const
 {
-    if (!this->isSourceSet())
+    malformedRows = 0;
+    QVector<Sample> samples;
+    if (column < 0 || column >= dataColumns.size())
+        return samples;
+
+    const int valueColumn = column + 1;
+    QTextStream stream(sourceContents);
+    stream.readLine(); // Header.
+    for (quint64 ordinal = 0; !stream.atEnd(); ++ordinal)
     {
-        return;
-    }
-
-    QFile file(this->sourceFileName);
-
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        throw RError(RError::Type::OpenFile,R_ERROR_REF,"Failed to open the file \'%s\'.",this->sourceFileName.toUtf8().constData());
-    }
-
-    QTextStream in(&file);
-
-    double iteration;
-    RRVector error(1);
-
-    this->graphData.setTitle(tr("Convergence"));
-    this->graphData.setTypeMask(GRAPH_LINES);
-
-    this->graphData.clear();
-
-    bool isFirst = true;
-    while (!in.atEnd())
-    {
-        QString line = in.readLine();
-        static QRegularExpression re("(\\||\\;)");
-        QStringList query = line.split(re);
-
-        if (uint(query.size()) < this->dataColumn + 1)
+        const QStringList fields = splitRecord(stream.readLine());
+        bool iterationOk = false;
+        bool valueOk = false;
+        const uint iteration = fields.value(0).toUInt(&iterationOk);
+        const double value = fields.value(valueColumn).toDouble(&valueOk);
+        if (!iterationOk || !valueOk || !std::isfinite(value))
         {
-            file.close();
-            throw RError(RError::Type::Application,R_ERROR_REF,"Invalid file format. Expected %u columns but found only %d.",this->dataColumn + 1,query.size());
+            ++malformedRows;
+            continue;
         }
-
-        // First line is header
-        if (isFirst)
-        {
-            isFirst = false;
-            this->graphData.setXLabel(query.at(0));
-            this->graphData.setYLabel(query.at(this->dataColumn));
-        }
-        else
-        {
-            iteration = query.at(0).toDouble();
-            error[0] = query.at(this->dataColumn).toDouble();
-
-            this->graphData[iteration] = error;
-        }
+        samples.append(Sample{iteration, value, ordinal});
     }
-
-    file.close();
+    return samples;
 }

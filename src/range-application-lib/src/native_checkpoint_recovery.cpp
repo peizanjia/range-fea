@@ -623,7 +623,10 @@ Inspected inspectImpl(const QString &directory, const QByteArray &contextJson)
     };
     const PointerView oldLatest = verifySnapshot(result.data.hadLatest,result.data.oldLatestBytes,false);
     const PointerView oldLastValid = verifySnapshot(result.data.hadLastValid,result.data.oldLastValidBytes,false);
-    if (result.data.hadLatest && oldLatest.sequence + 1 != result.data.candidateSeq)
+    // v1 publishes periodic full MODELs (up to ten accepted steps / one
+    // simulated second apart), whereas v2 commits every trace record.
+    // validatePointer already requires every old pointer to precede candidateSeq.
+    if (traceMode && result.data.hadLatest && oldLatest.sequence + 1 != result.data.candidateSeq)
         fail(QStringLiteral("Pending candidate sequence does not follow the old latest pointer."));
     if (result.data.hadLastValid && oldLastValid.sequence >= oldLatest.sequence)
         fail(QStringLiteral("Rollback lastvalid pointer is not older than the old latest pointer."));

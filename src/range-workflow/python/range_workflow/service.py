@@ -34,6 +34,25 @@ RUNTIME_VERIFICATION_OPERATIONS = frozenset({"extension.runtime.verify", RUNTIME
 MAX_RUNTIME_VERIFICATIONS = 2
 MAX_RETAINED_RUNTIME_VERIFICATIONS = 8
 
+# Canonical QUrl/UTF-8 percent encoding for native piezo port names. Keep the
+# public schema and series decoder on the same vocabulary; generic IDs never
+# gain '%' or raw path/control characters. Encoded names remain opaque IDs.
+_UTF8_CONTINUATION = r"(?:%[89AB][0-9A-F])"
+_ENCODED_PORT_CHARACTER = (
+    r"(?:[A-Za-z0-9._~-]|%(?:[01][0-9A-F]|2[0-9ABCF]|3[ABCDEF]|40|5[BCDE]|60|7[BCDF])"
+    rf"|%(?:C[2-9A-F]|D[0-9A-F]){_UTF8_CONTINUATION}"
+    rf"|%E0%[AB][0-9A-F]{_UTF8_CONTINUATION}"
+    rf"|%E[1-9ABCEF]{_UTF8_CONTINUATION}{{2}}|%ED%[89][0-9A-F]{_UTF8_CONTINUATION}"
+    rf"|%F0%[9AB][0-9A-F]{_UTF8_CONTINUATION}{{2}}"
+    rf"|%F[1-3]{_UTF8_CONTINUATION}{{3}}|%F4%8[0-9A-F]{_UTF8_CONTINUATION}{{2}})"
+)
+NATIVE_PIEZO_CHANNEL_PATTERN = (
+    r"^piezo:(?:electricalWork|port:"
+    + _ENCODED_PORT_CHARACTER + r"+:(?:readout|voltage|charge|amplifierVoltage):(?:absolute|delta)"
+    + r"|action:" + _ENCODED_PORT_CHARACTER
+    + r"+:(?:heldRequested|requested|amplitudeLimited|previousApplied|applied))$(?![\s\S])"
+)
+
 
 class WorkflowError(ValueError):
     def __init__(self, code: str, message: str):
@@ -1514,12 +1533,15 @@ class WorkflowService:
             return {"type": "object", "properties": properties, "required": list(properties) if required is None else required,
                     "additionalProperties": False}
         id_schema = {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"}
+        native_channel_schema = {"type": "string", "maxLength": 128, "anyOf": [
+            {"pattern": r"^(?!piezo:)[A-Za-z0-9._:-]{1,128}$(?![\s\S])"},
+            {"pattern": NATIVE_PIEZO_CHANNEL_PATTERN}]}
         revision_schema = {"type": "integer", "minimum": 0, "maximum": 2**53 - 1}
         sha_schema = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
         selector_common = {"jobId": id_schema, "mode": {"type": "string", "enum": ["active", "passive"]},
                            "artifactId": id_schema, "sourceHash": sha_schema}
         source_schema = {"oneOf": [
-            schema({**selector_common, "kind": {"const": "native"}, "channelId": id_schema},
+            schema({**selector_common, "kind": {"const": "native"}, "channelId": native_channel_schema},
                    ["kind", "jobId", "mode", "artifactId", "channelId"]),
             schema({**selector_common, "kind": {"const": "reference"}, "channelId": id_schema,
                     "referenceSha256": sha_schema}, ["kind", "jobId", "mode", "artifactId", "channelId", "referenceSha256"]),
@@ -1602,7 +1624,7 @@ class WorkflowService:
         for quantity in ("catalog", "channels", "series", "summary"):
             operation_parameters["result." + quantity + ".query"] = schema({
                 "jobId": id_schema, "mode": {"enum": ["active", "passive"]}, "artifactId": id_schema,
-                "channelId": id_schema, "nodePhysicalId": {"type": "integer", "minimum": 1},
+                "channelId": native_channel_schema, "nodePhysicalId": {"type": "integer", "minimum": 1},
                 "offset": {"type": "integer", "minimum": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200},
                 "cursor": {"type": "string", "maxLength": 16384}}, ["jobId"])

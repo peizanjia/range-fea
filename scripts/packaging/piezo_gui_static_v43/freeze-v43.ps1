@@ -356,10 +356,16 @@ if ($null -eq $receipt) {
         goPermitted = $false
     }
 }
-$parent = [IO.Path]::GetDirectoryName($OutputPath)
-if (-not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
-$json = $receipt | ConvertTo-Json -Depth 20
-[IO.File]::WriteAllText($OutputPath, $json + "`n", (New-Object Text.UTF8Encoding($false)))
+function Write-JsonNoOverwrite([string]$Path, $Value) {
+    $parent = [IO.Path]::GetDirectoryName($Path)
+    if (-not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
+    $json = $Value | ConvertTo-Json -Depth 20
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($json + "`n")
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    try { $stream.Write($bytes, 0, $bytes.Length) }
+    finally { $stream.Dispose() }
+}
+Write-JsonNoOverwrite $OutputPath $receipt
 if ($receipt.PSObject.Properties.Name -contains 'sourceTreeSha256') { $reportedSourceSha = [string]$receipt.sourceTreeSha256 }
 else { $reportedSourceSha = 'unavailable' }
 Write-Output ("{0} sourceTreeSha256={1} output={2}" -f $receipt.status, $reportedSourceSha, $OutputPath)

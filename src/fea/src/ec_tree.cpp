@@ -96,39 +96,47 @@ void ECTree::updateSelectedEntities() const
 
 void ECTree::onEcSelected(REnvironmentConditionType ecType, bool applied)
 {
+    this->ec.setType(R_ENVIRONMENT_CONDITION_NONE);
     if (applied)
     {
-        QList<SessionEntityID> entityIDs = Application::instance()->getSession()->getSelectedEntityIDs();
-
-        for (int i=0;i<entityIDs.size();i++)
+        const Session *session = Application::instance()->getSession();
+        const auto entityIDs = session->getSelectedEntityIDs();
+        for (const auto &entityID : entityIDs)
         {
-            switch (entityIDs[i].getType())
+            const Model &model = session->getModel(entityID.getMid());
+            const RElementGroup *group = nullptr;
+            switch (entityID.getType())
             {
                 case R_ENTITY_GROUP_POINT:
-                    this->ec = Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getPoint(entityIDs[i].getEid()).getEnvironmentCondition(ecType);
+                    group = &model.getPoint(entityID.getEid());
                     break;
                 case R_ENTITY_GROUP_LINE:
-                    this->ec = Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getLine(entityIDs[i].getEid()).getEnvironmentCondition(ecType);
+                    group = &model.getLine(entityID.getEid());
                     break;
                 case R_ENTITY_GROUP_SURFACE:
-                    this->ec = Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getSurface(entityIDs[i].getEid()).getEnvironmentCondition(ecType);
+                    group = &model.getSurface(entityID.getEid());
                     break;
                 case R_ENTITY_GROUP_VOLUME:
-                    this->ec = Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getVolume(entityIDs[i].getEid()).getEnvironmentCondition(ecType);
+                    group = &model.getVolume(entityID.getEid());
                     break;
                 default:
-                    this->ec.setType(ecType);
-                    break;
+                    continue;
             }
+            if (!group->hasEnvironmentCondition(ecType))
+            {
+                this->ec.setType(R_ENVIRONMENT_CONDITION_NONE);
+                this->clear();
+                auto *message = new QTreeWidgetItem(this);
+                message->setFirstColumnSpanned(true);
+                message->setText(EC_TREE_PROPERTY_NAME, tr("Condition missing on selection"));
+                message->setToolTip(EC_TREE_PROPERTY_NAME,
+                    tr("One or more selected entities do not have this environment condition."));
+                return;
+            }
+            this->ec = group->getEnvironmentCondition(ecType);
         }
-
-        this->populate();
     }
-    else
-    {
-        this->ec.setType(R_ENVIRONMENT_CONDITION_NONE);
-        this->clear();
-    }
+    this->populate();
 }
 
 void ECTree::onEcValueChanged(RVariableType variableType, double value)

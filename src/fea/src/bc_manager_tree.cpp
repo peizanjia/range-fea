@@ -1,5 +1,9 @@
 #include <QList>
+#include <QMap>
 #include <QMessageBox>
+#include <QScopedValueRollback>
+#include <QSet>
+#include <QSignalBlocker>
 
 #include "bc_manager_tree.h"
 #include "application.h"
@@ -9,6 +13,64 @@ typedef enum _BoundaryConditionTreeColumn
     BC_TREE_COLUMN_NAME = 0,
     BC_TREE_N_COLUMNS
 } BoundaryConditionTreeColumn;
+
+bool BoundaryConditionSelection::isEligible(RBoundaryConditionType bcType,
+                                            REntityGroupType entityType,
+                                            RProblemTypeMask problemTypes)
+{
+    if (!(RBoundaryCondition::getProblemTypeMask(bcType) & problemTypes))
+    {
+        return false;
+    }
+    switch (entityType)
+    {
+        case R_ENTITY_GROUP_POINT: return RBoundaryCondition::getApplyOnPoint(bcType);
+        case R_ENTITY_GROUP_LINE: return RBoundaryCondition::getApplyOnLine(bcType);
+        case R_ENTITY_GROUP_SURFACE: return RBoundaryCondition::getApplyOnSurface(bcType);
+        case R_ENTITY_GROUP_VOLUME: return RBoundaryCondition::getApplyOnVolume(bcType);
+        default: return false;
+    }
+}
+
+namespace
+{
+struct BoundaryConditionState
+{
+    qsizetype eligible = 0;
+    qsizetype applied = 0;
+
+    Qt::CheckState checkState() const
+    {
+        if (this->applied == 0)
+        {
+            return Qt::Unchecked;
+        }
+        return this->applied == this->eligible ? Qt::Checked : Qt::PartiallyChecked;
+    }
+};
+
+BoundaryConditionState conditionState(const Session &session, const QList<SessionEntityID> &entityIDs,
+                                      RBoundaryConditionType bcType)
+{
+    BoundaryConditionState state;
+    for (const SessionEntityID &id : entityIDs)
+    {
+        const Model &model = session.getModel(id.getMid());
+        if (BoundaryConditionSelection::isEligible(bcType,id.getType(),model.getProblemTaskTree().getProblemTypeMask()))
+        {
+            const uint groupID = model.getElementGroupID(id.getType(),id.getEid());
+            if (groupID == RConstants::eod) continue;
+            ++state.eligible;
+            const auto *group = model.getElementGroupPtr(groupID);
+            if (group->hasBoundaryCondition(bcType))
+            {
+                ++state.applied;
+            }
+        }
+    }
+    return state;
+}
+}
 
 BCManagerTree::BCManagerTree(QWidget *parent) :
     QTreeWidget(parent),
@@ -34,6 +96,10 @@ BCManagerTree::BCManagerTree(QWidget *parent) :
                      &Session::modelSelectionChanged,
                      this,
                      &BCManagerTree::onModelSelectionChanged);
+    QObject::connect(Application::instance()->getSession(),
+                     &Session::modelChanged,
+                     this,
+                     &BCManagerTree::onModelSelectionChanged);
     QObject::connect(this,&BCManagerTree::itemChanged,
                      this,&BCManagerTree::onItemChanged);
     QObject::connect(this,&BCManagerTree::itemSelectionChanged,
@@ -47,16 +113,8 @@ void BCManagerTree::populate()
         return;
     }
 
-    RProblemTypeMask bcPrbTypeMask;
-    RProblemTypeMask modelPrbTypeMask = R_PROBLEM_NONE;
-    REntityGroupTypeMask elementGroupTypeMask = R_ENTITY_GROUP_NONE;
-    QList<SessionEntityID> selectedEntityIDs = Application::instance()->getSession()->getSelectedEntityIDs();
-
-    for (int i=0;i<selectedEntityIDs.size();i++)
-    {
-        elementGroupTypeMask |= selectedEntityIDs[i].getType();
-        modelPrbTypeMask |= Application::instance()->getSession()->getModel(selectedEntityIDs[i].getMid()).getProblemTaskTree().getProblemTypeMask();
-    }
+    const Session &session = *Application::instance()->getSession();
+    const QList<SessionEntityID> selectedEntityIDs = session.getSelectedEntityIDs();
 
     QList<QTreeWidgetItem*> selectedItemsList = this->selectedItems();
     // Following is a hack to not to clear selected types list if item is being deselected.
@@ -73,63 +131,16 @@ void BCManagerTree::populate()
 
     this->clear();
 
-    QMap<RBoundaryConditionType,uint> bcMap = this->getBcMap(selectedEntityIDs);
-
     for (RBoundaryConditionType bcType = (RBoundaryConditionType)((int)R_BOUNDARY_CONDITION_NONE + 1);
                                 bcType < R_BOUNDARY_CONDITION_N_TYPES;
                                 bcType ++)
     {
-        bcPrbTypeMask = RBoundaryCondition::getProblemTypeMask(bcType);
-        if (!(bcPrbTypeMask & modelPrbTypeMask))
-        {
-            continue;
-        }
-        bool applies = false;
-        if (elementGroupTypeMask & R_ENTITY_GROUP_POINT)
-        {
-            if (RBoundaryCondition::getApplyOnPoint(bcType))
-            {
-                applies = true;
-            }
-        }
-        if (elementGroupTypeMask & R_ENTITY_GROUP_LINE)
-        {
-            if (RBoundaryCondition::getApplyOnLine(bcType))
-            {
-                applies = true;
-            }
-        }
-        if (elementGroupTypeMask & R_ENTITY_GROUP_SURFACE)
-        {
-            if (RBoundaryCondition::getApplyOnSurface(bcType))
-            {
-                applies = true;
-            }
-        }
-        if (elementGroupTypeMask & R_ENTITY_GROUP_VOLUME)
-        {
-            if (RBoundaryCondition::getApplyOnVolume(bcType))
-            {
-                applies = true;
-            }
-        }
-        if (!applies)
+        const auto state = conditionState(session,selectedEntityIDs,bcType);
+        if (state.eligible == 0)
         {
             continue;
         }
 
-        Qt::CheckState state = Qt::Unchecked;
-        if (bcMap.contains(bcType))
-        {
-            if (bcMap.value(bcType,1) == (uint)selectedEntityIDs.size())
-            {
-                state = Qt::Checked;
-            }
-            else
-            {
-                state = Qt::PartiallyChecked;
-            }
-        }
         QTreeWidgetItem *itemModel = new QTreeWidgetItem(this);
         if (RBoundaryCondition::getExplicit(bcType))
         {
@@ -139,7 +150,12 @@ void BCManagerTree::populate()
             itemModel->setFont(BC_TREE_COLUMN_NAME,font);
         }
         itemModel->setText(BC_TREE_COLUMN_NAME, RBoundaryCondition::getName(bcType));
-        itemModel->setData(BC_TREE_COLUMN_NAME,Qt::CheckStateRole,QVariant(state));
+        itemModel->setCheckState(BC_TREE_COLUMN_NAME,state.checkState());
+        if (state.eligible < selectedEntityIDs.size())
+        {
+            itemModel->setToolTip(BC_TREE_COLUMN_NAME,tr("Can be applied to %1 of %2 selected entities.")
+                                  .arg(state.eligible).arg(selectedEntityIDs.size()));
+        }
         itemModel->setData(BC_TREE_COLUMN_NAME,Qt::UserRole,QVariant(bcType));
     }
 
@@ -170,245 +186,142 @@ void BCManagerTree::onProblemChanged(uint)
     this->populate();
 }
 
-QMap<RBoundaryConditionType,uint> BCManagerTree::getBcMap(const QList<SessionEntityID> &entityIDs) const
+void BCManagerTree::onItemChanged(QTreeWidgetItem *item, int column)
 {
-    QMap<RBoundaryConditionType,uint> bcMap;
-    RBoundaryConditionType bcType;
-    uint bcCount;
-
-    for (int i=0;i<entityIDs.size();i++)
+    if (this->doNotPopulate || !item || column != BC_TREE_COLUMN_NAME || item->checkState(column) == Qt::PartiallyChecked)
     {
-        Model *pModel = Application::instance()->getSession()->getModelPtr(entityIDs[i].getMid());
-
-        if (entityIDs[i].getType() == R_ENTITY_GROUP_POINT)
-        {
-            for (uint j=0;j<pModel->getPoint(entityIDs[i].getEid()).getNBoundaryConditions();j++)
-            {
-                bcType = pModel->getPoint(entityIDs[i].getEid()).getBoundaryCondition(j).getType();
-                bcCount = bcMap.value(bcType,0) + 1;
-                bcMap.insert(bcType,bcCount);
-            }
-        }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_LINE)
-        {
-            for (uint j=0;j<pModel->getLine(entityIDs[i].getEid()).getNBoundaryConditions();j++)
-            {
-                bcType = pModel->getLine(entityIDs[i].getEid()).getBoundaryCondition(j).getType();
-                bcCount = bcMap.value(bcType,0) + 1;
-                bcMap.insert(bcType,bcCount);
-            }
-        }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_SURFACE)
-        {
-            for (uint j=0;j<pModel->getSurface(entityIDs[i].getEid()).getNBoundaryConditions();j++)
-            {
-                bcType = pModel->getSurface(entityIDs[i].getEid()).getBoundaryCondition(j).getType();
-                bcCount = bcMap.value(bcType,0) + 1;
-                bcMap.insert(bcType,bcCount);
-            }
-        }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_VOLUME)
-        {
-            for (uint j=0;j<pModel->getVolume(entityIDs[i].getEid()).getNBoundaryConditions();j++)
-            {
-                bcType = pModel->getVolume(entityIDs[i].getEid()).getBoundaryCondition(j).getType();
-                bcCount = bcMap.value(bcType,0) + 1;
-                bcMap.insert(bcType,bcCount);
-            }
-        }
+        return;
     }
 
-    return bcMap;
-}
+    QScopedValueRollback<bool> suspendPopulate(this->doNotPopulate,true);
+    Session &session = *Application::instance()->getSession();
+    const auto bcType = RBoundaryConditionType(item->data(column,Qt::UserRole).toInt());
+    const bool adding = item->checkState(column) == Qt::Checked;
+    const auto entityIDs = session.getSelectedEntityIDs();
 
-bool BCManagerTree::resolveConflicts(RBoundaryConditionType bcType)
-{
-    QList<uint> modelIDs = Application::instance()->getSession()->getSelectedModelIDs();
-    RProblemTypeMask problemTypeMask = R_PROBLEM_NONE;
-    for (int i=0;i<modelIDs.size();i++)
+    struct Change
     {
-        problemTypeMask |= Application::instance()->getSession()->getModel(modelIDs[i]).getProblemTaskTree().getProblemTypeMask();
-    }
-    std::vector<RBoundaryConditionType> bcTypeConflicts = RBoundaryCondition::getConflictTypes(problemTypeMask,bcType);
-
-    QString message = "Following boundary condition(s) will be deselected:<ul>";
-    uint nConflicts = 0;
-    for (int i=0;i<this->topLevelItemCount();i++)
+        SessionEntityID id;
+        QList<RBoundaryConditionType> conflicts;
+    };
+    QList<Change> changes;
+    QSet<RBoundaryConditionType> conflictTypes;
+    for (const SessionEntityID &id : entityIDs)
     {
-        QTreeWidgetItem *item = this->topLevelItem(i);
-        if (item->checkState(BC_TREE_COLUMN_NAME) != Qt::Checked)
+        const Model &model = session.getModel(id.getMid());
+        const uint groupID = model.getElementGroupID(id.getType(),id.getEid());
+        if (groupID == RConstants::eod)
         {
             continue;
         }
-        for (uint j=0;j<bcTypeConflicts.size();j++)
+        const auto *group = model.getElementGroupPtr(groupID);
+        if (group->hasBoundaryCondition(bcType) == adding)
         {
-            if (bcTypeConflicts[j] == RBoundaryConditionType(item->data(BC_TREE_COLUMN_NAME,Qt::UserRole).toInt()))
+            continue;
+        }
+
+        Change change{id,{}};
+        if (adding)
+        {
+            const auto problemTypes = model.getProblemTaskTree().getProblemTypeMask();
+            if (!BoundaryConditionSelection::isEligible(bcType,id.getType(),problemTypes))
             {
-                message += "<li><b>" + item->text(BC_TREE_COLUMN_NAME) + "</b></li>";
-                nConflicts++;
+                continue;
+            }
+            for (RBoundaryConditionType conflict : RBoundaryCondition::getConflictTypes(problemTypes,bcType))
+            {
+                if (group->hasBoundaryCondition(conflict))
+                {
+                    change.conflicts.append(conflict);
+                    conflictTypes.insert(conflict);
+                }
             }
         }
-    }
-    message += "</ul>";
-
-    if (nConflicts == 0)
-    {
-        return true;
+        changes.append(change);
     }
 
-    int response = QMessageBox::question(this,
-                                         "Remove boundary condition(s)?",
-                                         message,
-                                         QMessageBox::Ok | QMessageBox::Cancel,
-                                         QMessageBox::Cancel);
-    if (response == QMessageBox::Cancel)
+    if (!conflictTypes.isEmpty())
     {
-        return false;
-    }
-
-    for (int i=0;i<this->topLevelItemCount();i++)
-    {
-        QTreeWidgetItem *item = this->topLevelItem(i);
-        for (uint j=0;j<bcTypeConflicts.size();j++)
+        QMap<uint,QPair<QString,quint64>> stamps;
+        for (const Change &change : changes)
         {
-            if (bcTypeConflicts[j] == RBoundaryConditionType(item->data(BC_TREE_COLUMN_NAME,Qt::UserRole).toInt()))
+            const uint modelID = change.id.getMid();
+            if (!stamps.contains(modelID))
             {
-                item->setCheckState(BC_TREE_COLUMN_NAME,Qt::Unchecked);
+                stamps.insert(modelID,session.modelCommandStamp(modelID));
             }
         }
-    }
-    return true;
-}
-
-void BCManagerTree::onItemChanged(QTreeWidgetItem *item, int column)
-{
-    Qt::CheckState checkState = item->checkState(column);
-    RBoundaryConditionType bcType = (RBoundaryConditionType) item->data(BC_TREE_COLUMN_NAME,Qt::UserRole).toInt();
-    QList<SessionEntityID> entityIDs = Application::instance()->getSession()->getSelectedEntityIDs();
-    QList<uint> changedModelIDs;
-
-    if (checkState == Qt::Checked)
-    {
-        if (!this->resolveConflicts(bcType))
+        QString message = tr("The following boundary conditions will be removed from entities receiving the new condition.") + "<ul>";
+        for (RBoundaryConditionType conflict : conflictTypes)
         {
-            this->blockSignals(true);
-            item->setCheckState(column,Qt::Unchecked);
-            this->blockSignals(false);
+            message += "<li><b>" + RBoundaryCondition::getName(conflict).toHtmlEscaped() + "</b></li>";
+        }
+        message += "</ul>";
+
+        const auto response = QMessageBox::question(this,tr("Remove boundary conditions?"),message,
+                                                    QMessageBox::Ok | QMessageBox::Cancel,QMessageBox::Cancel);
+        if (entityIDs != session.getSelectedEntityIDs())
+        {
+            // Selection changes during the modal dialog could not repopulate the tree.
+            QMetaObject::invokeMethod(this,[this]() { this->populate(); },Qt::QueuedConnection);
             return;
         }
+        for (auto stamp = stamps.cbegin(); stamp != stamps.cend(); ++stamp)
+        {
+            if (stamp.value() != session.modelCommandStamp(stamp.key()))
+            {
+                QMetaObject::invokeMethod(this,[this]() { this->populate(); },Qt::QueuedConnection);
+                return;
+            }
+        }
+        if (response != QMessageBox::Ok)
+        {
+            changes.clear();
+        }
     }
 
-    for (int i=0;i<entityIDs.size();i++)
+    QList<uint> changedModelIDs;
+    for (const Change &change : changes)
     {
-        Model *pModel = Application::instance()->getSession()->getModelPtr(entityIDs[i].getMid());
-        bool changed = false;
-
-        if (entityIDs[i].getType() == R_ENTITY_GROUP_POINT)
+        const SessionEntityID &id = change.id;
+        Model &model = session.getModel(id.getMid());
+        auto *group = model.getElementGroupPtr(model.getElementGroupID(id.getType(),id.getEid()));
+        if (!changedModelIDs.contains(id.getMid()))
         {
-            if (checkState == Qt::Checked)
-            {
-                if (!pModel->getPoint(entityIDs[i].getEid()).hasBoundaryCondition(bcType))
-                {
-                    pModel->getPoint(entityIDs[i].getEid()).addBoundaryCondition(
-                        pModel->generateDefaultBoundayCondition(bcType,entityIDs[i].getType(),entityIDs[i].getEid()));
-                    changed = true;
-                }
-            }
-            else
-            {
-                if (pModel->getPoint(entityIDs[i].getEid()).hasBoundaryCondition(bcType))
-                {
-                    pModel->getPoint(entityIDs[i].getEid()).removeBoundaryCondition(bcType);
-                    changed = true;
-                }
-            }
+            session.storeCurentModelVersion(id.getMid(),adding ? tr("Apply boundary condition") : tr("Remove boundary condition"));
+            changedModelIDs.append(id.getMid());
         }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_LINE)
+        if (adding)
         {
-            if (checkState == Qt::Checked)
+            for (RBoundaryConditionType conflict : change.conflicts)
             {
-                if (!pModel->getLine(entityIDs[i].getEid()).hasBoundaryCondition(bcType))
-                {
-                    pModel->getLine(entityIDs[i].getEid()).addBoundaryCondition(
-                        pModel->generateDefaultBoundayCondition(bcType,entityIDs[i].getType(),entityIDs[i].getEid()));
-                    changed = true;
-                }
+                group->removeBoundaryCondition(conflict);
             }
-            else
-            {
-                if (pModel->getLine(entityIDs[i].getEid()).hasBoundaryCondition(bcType))
-                {
-                    pModel->getLine(entityIDs[i].getEid()).removeBoundaryCondition(bcType);
-                    changed = true;
-                }
-            }
+            group->addBoundaryCondition(model.generateDefaultBoundayCondition(bcType,id.getType(),id.getEid()));
         }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_SURFACE)
+        else
         {
-            if (checkState == Qt::Checked)
-            {
-                if (!pModel->getSurface(entityIDs[i].getEid()).hasBoundaryCondition(bcType))
-                {
-                    pModel->getSurface(entityIDs[i].getEid()).addBoundaryCondition(
-                        pModel->generateDefaultBoundayCondition(bcType,entityIDs[i].getType(),entityIDs[i].getEid()));
-                    changed = true;
-                }
-            }
-            else
-            {
-                if (pModel->getSurface(entityIDs[i].getEid()).hasBoundaryCondition(bcType))
-                {
-                    pModel->getSurface(entityIDs[i].getEid()).removeBoundaryCondition(bcType);
-                    changed = true;
-                }
-            }
-        }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_VOLUME)
-        {
-            if (checkState == Qt::Checked)
-            {
-                if (!pModel->getVolume(entityIDs[i].getEid()).hasBoundaryCondition(bcType))
-                {
-                    pModel->getVolume(entityIDs[i].getEid()).addBoundaryCondition(
-                        pModel->generateDefaultBoundayCondition(bcType,entityIDs[i].getType(),entityIDs[i].getEid()));
-                    changed = true;
-                }
-            }
-            else
-            {
-                if (pModel->getVolume(entityIDs[i].getEid()).hasBoundaryCondition(bcType))
-                {
-                    pModel->getVolume(entityIDs[i].getEid()).removeBoundaryCondition(bcType);
-                    changed = true;
-                }
-            }
-        }
-
-        if (changed && !changedModelIDs.contains(entityIDs[i].getMid()))
-        {
-            changedModelIDs.append(entityIDs[i].getMid());
+            group->removeBoundaryCondition(bcType);
         }
     }
 
-    if (!changedModelIDs.isEmpty())
+    for (uint modelID : changedModelIDs)
     {
-        bool previousDoNotPopulate = this->doNotPopulate;
-        this->doNotPopulate = true;
-        for (int i=0;i<changedModelIDs.size();i++)
-        {
-            Application::instance()->getSession()->setProblemChanged(changedModelIDs[i]);
-        }
-        this->doNotPopulate = previousDoNotPopulate;
+        session.setProblemChanged(modelID);
     }
 
-    if (item->isSelected())
+    // Keep the current item alive while Qt is handling its check-state change.
     {
-        emit this->bcSelected(bcType,(checkState == Qt::Checked));
+        const QSignalBlocker blocker(this);
+        const auto currentEntityIDs = session.getSelectedEntityIDs();
+        for (int i=0;i<this->topLevelItemCount();i++)
+        {
+            auto *row = this->topLevelItem(i);
+            const auto type = RBoundaryConditionType(row->data(column,Qt::UserRole).toInt());
+            row->setCheckState(column,conditionState(session,currentEntityIDs,type).checkState());
+        }
     }
-    else
-    {
-        emit this->bcSelected(R_BOUNDARY_CONDITION_NONE,false);
-    }
+    this->onItemSelectionChanged();
 }
 
 void BCManagerTree::onItemSelectionChanged()
@@ -418,7 +331,7 @@ void BCManagerTree::onItemSelectionChanged()
     for (int i=0;i<items.size();i++)
     {
         RBoundaryConditionType bcType = (RBoundaryConditionType)items[i]->data(BC_TREE_COLUMN_NAME,Qt::UserRole).toInt();
-        bool applied = (items[i]->checkState(BC_TREE_COLUMN_NAME) == Qt::Checked);
+        bool applied = (items[i]->checkState(BC_TREE_COLUMN_NAME) != Qt::Unchecked);
         emit this->bcSelected(bcType,applied);
     }
 }

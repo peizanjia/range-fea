@@ -65,9 +65,10 @@ struct Fixture
                    hash(json(publicKey)), {}, "run-fixture", "full_trusted", "full_trusted:holdout:fixture:case:0:r2"};
         return write(request.publicKeyPath, json(publicKey)) && resign();
     }
-    bool resign()
+    bool resign(const QByteArray &publicCaseBytes = {})
     {
-        payload["publicCasesSha256"] = hash(json(cases));
+        const auto caseBytes = publicCaseBytes.isEmpty() ? json(cases) : publicCaseBytes;
+        payload["publicCasesSha256"] = hash(caseBytes);
         const auto signedBytes = json(QJsonObject{{"keyId", "fixture-key"}, {"payload", payload}});
         std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> md(EVP_MD_CTX_new(), EVP_MD_CTX_free);
         EVP_PKEY_CTX *sign = nullptr;
@@ -81,7 +82,7 @@ struct Fixture
         signature.resize(qsizetype(size));
         manifest = {{"schemaVersion", "trusted-agent-stage7-external-manifest/v1"}, {"keyId", "fixture-key"},
                     {"payload", payload}, {"signatureBase64", QString::fromLatin1(signature.toBase64())}};
-        return saveManifest() && write(request.publicCasesPath, json(cases));
+        return saveManifest() && write(request.publicCasesPath, caseBytes);
     }
     bool saveManifest(const QByteArray &overrideBytes = {})
     {
@@ -243,13 +244,24 @@ void TstTrustedHoldoutPackVerifier::rejectsCanonicalFailures()
         emptySlot(Verifier::verifyPublicSlot(fixture.request));
     }
     QVERIFY(fixture.saveManifest());
+    QVERIFY(Verifier::verifyPublicSlot(fixture.request).valid);
     auto escapedPublic = json(fixture.cases);
     escapedPublic.replace(QByteArray::fromHex("e8a888"), "\\u8a08");
-    QVERIFY(write(fixture.request.publicCasesPath, escapedPublic));
+    QVERIFY(escapedPublic != json(fixture.cases));
+    // Bind the exact escaped bytes in a valid signature. Otherwise a missing
+    // canonicality check could still reject only on the public-cases digest.
+    QVERIFY(fixture.resign(escapedPublic));
+    QCOMPARE(Verifier::verifyPublicSlot(fixture.request).code, QStringLiteral("invalid_canonical_json"));
     emptySlot(Verifier::verifyPublicSlot(fixture.request));
+    QVERIFY(fixture.resign());
+    QVERIFY(Verifier::verifyPublicSlot(fixture.request).valid);
     QVERIFY(write(fixture.request.publicKeyPath, json(fixture.publicKey) + '\n'));
     fixture.request.independentlyPinnedKeySha256 = hash(json(fixture.publicKey) + '\n');
+    QCOMPARE(Verifier::verifyPublicSlot(fixture.request).code, QStringLiteral("invalid_canonical_json"));
     emptySlot(Verifier::verifyPublicSlot(fixture.request));
+    QVERIFY(write(fixture.request.publicKeyPath, json(fixture.publicKey)));
+    fixture.request.independentlyPinnedKeySha256 = hash(json(fixture.publicKey));
+    QVERIFY(Verifier::verifyPublicSlot(fixture.request).valid);
 }
 
 void TstTrustedHoldoutPackVerifier::rejectsSlotAndRequestFailures()

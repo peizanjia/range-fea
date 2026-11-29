@@ -1,5 +1,6 @@
 #include "application.h"
 #include "solver_manager.h"
+#include "model_io.h"
 #include "model_command_host.h"
 #include "session.h"
 #include "solver_setup_checker.h"
@@ -11,10 +12,12 @@
 #include <rtrusted_mechanics_service.h>
 #include <rtrusted_verification_service.h>
 #include <rml_time_solver.h>
+#include <rml_matrix_solver_conf.h>
 #include <rgl_application_settings.h>
 #include <piezo_runtime_identity.h>
 #include <piezo_result_series.h>
 #include <piezo_axial_backend_bridge.h>
+#include <piezo_axial_verified_models.h>
 #include <piezo_native_backend_bridge.h>
 #include <native_checkpoint_recovery.h>
 #include <rstructural_piezo_axial_restart_codec.h>
@@ -35,11 +38,17 @@
 #include <QQueue>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSignalBlocker>
 #include <QSet>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QThread>
 #include <QUuid>
+#ifdef Q_OS_LINUX
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 #include <QVector>
 
 #include <cmath>
@@ -249,7 +258,8 @@ bool readNativeJobRecordFile(const QString &path, const QString &expectedJobId,
 bool admitNativeAcceptedTrace(const QString &directory,const QJsonObject &context,
                               const QString &inputPath,const QJsonObject &envelope,
                               QByteArray *terminalPayload,RModel *terminalModel,QString *error,
-                              const NativeCheckpointRecovery::Plan *pendingRecoveryPlan=nullptr)
+                              const NativeCheckpointRecovery::Plan *pendingRecoveryPlan=nullptr,
+                              QVector<RNativeResultBroker::VerifiedRecord> *axialRecords=nullptr)
 {
     const auto reject=[error](const QString &message){if(error)*error=message;return false;};
     try{
@@ -289,6 +299,9 @@ bool admitNativeAcceptedTrace(const QString &directory,const QJsonObject &contex
         authority.lastRecordOffset=qint64(integer(cursor.value("lastRecordOffset"),quint64(authority.byteEnd)));
         authority.sequence=integer(cursor.value("sequence"),accepted);authority.recordSha32=QByteArray::fromHex(cursor.value("recordSha256").toString().toLatin1());
         authority.stateSha32=QByteArray::fromHex(cursor.value("stateSha256").toString().toLatin1());
+        if (axialRecords && (authority.sequence == 0 || authority.sequence > 512
+                           || authority.byteEnd > 32 * 1024 * 1024))
+            return reject(QStringLiteral("Accepted trace exceeds the verification budget."));
         if(authority.sequence!=accepted || QString::fromLatin1(authority.stateSha32.toHex())!=envelope.value("stateFingerprintSha256").toString())
             return reject(QStringLiteral("Native trace cursor does not bind the latest accepted runtime."));
         if(pendingRecoveryPlan){
@@ -348,6 +361,32 @@ bool admitNativeAcceptedTrace(const QString &directory,const QJsonObject &contex
            (pendingRecoveryPlan ? [&](){QFile marker(pendingPath);return !marker.open(QIODevice::ReadOnly) || marker.readAll()!=pendingRecoveryPlan->markerBytes() || marker.error()!=QFileDevice::NoError;}()
                                 : QFileInfo(pendingPath).exists() || QFileInfo(pendingPath).isSymLink()))
             return reject(QStringLiteral("Native trace authority changed during certification."));
+        if (axialRecords)
+        {
+            if (header.family != "axial" || header.baseSeq != 0 || authority.sequence != header.targetSteps
+                || header.targetSteps > 512 || source.getNNodes() > 42 || source.getNElements() > 512
+                || authority.byteEnd > 32 * 1024 * 1024)
+                return reject(QStringLiteral("Requires a bounded complete axial trace from step zero."));
+            QVector<RNativeResultBroker::VerifiedRecord> records;
+            auto cursor = PiezoAcceptedTrace::initialCursor(header);
+            for (quint64 sequence = 0; sequence <= authority.sequence; ++sequence)
+            {
+                const auto frame = PiezoAcceptedTrace::readRecord(repeated, header, cursor, authority.byteEnd);
+                cursor = frame.cursor;
+                if (sequence == 0) continue;
+                auto model = std::make_shared<RModel>(source);
+                RStructuralPiezoAxialRestart restart;
+                restart.available = true;
+                restart.sourceFingerprint = header.sourceFingerprint;
+                restart.runtimeState = frame.payload;
+                model->getProblemSetup().setStructuralPiezoAxialRestart(restart);
+                records.append({int(sequence), frame.time, {}, QStringLiteral("produced"), std::move(model)});
+            }
+            if (cursor.recordSha32 != authority.recordSha32 || cursor.stateSha32 != authority.stateSha32
+                || cursor.byteEnd != authority.byteEnd)
+                return reject(QStringLiteral("Native trace changed during verified extraction."));
+            *axialRecords = std::move(records);
+        }
         if(terminalPayload)*terminalPayload=prefix.terminal.payload;return true;
     }catch(const RError &failure){return reject(failure.getMessage());}
     catch(const std::exception &failure){return reject(QString::fromLocal8Bit(failure.what()));}
@@ -1173,11 +1212,13 @@ bool refreshNativeProjectJobRecords(const QString &nativeJobRegistryRoot,
                                     const QString &projectId,
                                     QHash<QString,QJsonObject> *records,
                                     QHash<QString,QString> *uncommittedDiagnostics,
-                                    QString *error)
+                                    QString *error,
+                                    QHash<QString,QString> *recordDiagnostics = nullptr)
 {
     if (error) error->clear();
     if (records) records->clear();
     if (uncommittedDiagnostics) uncommittedDiagnostics->clear();
+    if (recordDiagnostics) recordDiagnostics->clear();
     const auto reject = [error](const QString &message)
     {
         if (error) *error = message;
@@ -1209,7 +1250,14 @@ bool refreshNativeProjectJobRecords(const QString &nativeJobRegistryRoot,
         const QString jobId = jobInfo.fileName();
         if (!isNativeJobId(jobId)) continue;
         if (jobInfo.isSymLink() || hasSymlinkComponent(jobInfo.absoluteFilePath()))
+        {
+            if (recordDiagnostics)
+            {
+                recordDiagnostics->insert(jobId, QStringLiteral("The native job directory is linked."));
+                continue;
+            }
             return reject(QStringLiteral("A native job directory in the logical recovery project is linked."));
+        }
 
         NativeJobRegistrySnapshot snapshot;
         QString readError;
@@ -1220,6 +1268,11 @@ bool refreshNativeProjectJobRecords(const QString &nativeJobRegistryRoot,
                 readError == QStringLiteral("Only uncommitted native job blobs are present; no commit marker publishes them."))
             {
                 if (uncommittedDiagnostics) uncommittedDiagnostics->insert(jobId, readError);
+                continue;
+            }
+            if (recordDiagnostics)
+            {
+                recordDiagnostics->insert(jobId, readError);
                 continue;
             }
             return reject(QStringLiteral("A project native job could not be refreshed under its logical recovery lease: %1")
@@ -1233,7 +1286,14 @@ bool refreshNativeProjectJobRecords(const QString &nativeJobRegistryRoot,
             !samePathText(record.value(QStringLiteral("nativeJobRecordRef")).toString(), snapshot.recordPath) ||
             !isCanonicalProjectId(ownerId) || !QFileInfo(ownerLockPath).isAbsolute() ||
             !samePathText(ownerLockPath, expectedOwnerLock) || hasSymlinkComponent(ownerLockPath))
+        {
+            if (recordDiagnostics)
+            {
+                recordDiagnostics->insert(jobId, QStringLiteral("The native job has an invalid project, owner, or path binding."));
+                continue;
+            }
             return reject(QStringLiteral("A refreshed native job record has an invalid project, owner, or path binding."));
+        }
         records->insert(jobId, record);
     }
     return true;
@@ -1253,6 +1313,20 @@ void mergeNativeJobTransientFields(QJsonObject *record, const QJsonObject &previ
         QStringLiteral("progressFraction"), QStringLiteral("progressSequence")};
     for (const QString &field : transientFields)
         if (previouslyLoaded.contains(field)) record->insert(field, previouslyLoaded.value(field));
+}
+}
+
+namespace
+{
+QString reportStateFingerprint(const RModel &model)
+{
+    RModel normalized(model);
+    // Display range, scale and color choices do not change diagnostic identity.
+    for (uint i = 0; i < normalized.getNVariables(); ++i)
+        normalized.getVariable(i).getVariableData() = RVariableData();
+    for (uint i = 0; i < normalized.getNElementGroups(); ++i)
+        normalized.getElementGroupPtr(i)->getData().getVariableData().clear();
+    return RModelCommandService::stateFingerprint(normalized);
 }
 }
 
@@ -1286,15 +1360,54 @@ SolverManager::SolverManager(QObject *parent)
             }
         }
     }
+#ifdef Q_OS_LINUX
+    // Keep legacy solvers compatible whenever Qt's filesystem socket path fits.
+    this->taskServerName = QStringLiteral("rf-") +
+            QString(this->nativeJobOwnerInstanceId).remove(QLatin1Char('-'));
+    const bool useAbstractTransport = QFile::encodeName(
+        QDir(QDir::tempPath()).filePath(this->taskServerName)).size()
+        >= qsizetype(sizeof(sockaddr_un{}.sun_path));
+    if (useAbstractTransport)
+    {
+        const QByteArray ownerBytes = QUuid(this->nativeJobOwnerInstanceId).toRfc4122();
+        this->taskServerName = QStringLiteral("rf-abstract-") + QString::fromLatin1(
+            ownerBytes.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+    }
+#else
     this->taskServerName = "RANGE_SOLVER_TASK_SERVER_" + Application::instance()->getSession()->getID() +
             "_" + this->nativeJobOwnerInstanceId;
+#endif
     this->taskServer = new QLocalServer(this);
+#ifdef Q_OS_LINUX
+    if (useAbstractTransport)
+        this->taskServer->setSocketOptions(QLocalServer::AbstractNamespaceOption);
+#endif
     if (!this->taskServer->listen(this->taskServerName))
     {
         RLogger::warning("Local server failed to listen: %s\n", this->taskServer->errorString().toUtf8().constData());
     }
     RLogger::info("Listening on: %s\n", this->taskServer->serverName().toUtf8().constData());
     QObject::connect(this->taskServer, &QLocalServer::newConnection, this, &SolverManager::onSolverTaskNewConnection);
+    QObject::connect(Application::instance()->getSession(), &Session::solverResultAvailable, this,
+        [this](const QString &documentId, quint64 sourceRevision, const QString &artifactPath, bool accepted)
+    {
+        if (!accepted) return;
+        const Session *session = Application::instance()->getSession();
+        const uint modelID = session->findModelByCommandIdentity(documentId);
+        if (modelID == RConstants::eod) return;
+        const auto appliedStamp = session->modelCommandStamp(modelID);
+        const QString epoch = session->getModelCommandHost()->sessionEpoch();
+        for (const QString &jobId : this->nativeJobOrder)
+        {
+            const QJsonObject record = this->nativeJobs.value(jobId);
+            const QJsonObject source = record.value(QStringLiteral("sourceRuntimeStamp")).toObject();
+            if (source.value(QStringLiteral("documentId")).toString() == documentId &&
+                source.value(QStringLiteral("revision")).toString() == QString::number(sourceRevision) &&
+                source.value(QStringLiteral("sessionEpoch")).toString() == epoch &&
+                samePathText(record.value(QStringLiteral("resultArtifactRef")).toString(), artifactPath))
+                this->reportAppliedSourceStamps.insert(jobId, appliedStamp);
+        }
+    });
 }
 
 SolverManager &SolverManager::getInstance()
@@ -2715,7 +2828,7 @@ bool SolverManager::registerNativeTask(SolverTask *solverTask, const QString &jo
             if(recoveryLease && recoveryLease->isLocked())recoveryLease->unlock();
             this->nativeRecoveryLogicalLocks.remove(jobId);
         }
-        if (state == QStringLiteral("succeeded") && verifiedArtifact)
+        if (terminalPersisted && state == QStringLiteral("succeeded") && verifiedArtifact)
             this->lastResultArtifactFileName = actualResultPath;
         this->nativeTasks.remove(jobId);
     }, Qt::QueuedConnection);
@@ -3228,7 +3341,10 @@ void SolverManager::loadNativeJobsFromDiskOnOwner()
                                     {QStringLiteral("message"), persistError},
                                     {QStringLiteral("recordRef"), recordPath}});
                 }
-                this->nativeJobs.insert(jobId, record);
+                else
+                {
+                    this->nativeJobs.insert(jobId, record);
+                }
             }
 
         }
@@ -3349,25 +3465,27 @@ bool SolverManager::updateNativeJob(const QString &jobId, const QJsonObject &fie
         record.insert(field.key(), field.value());
     }
     QString persistenceError;
-    bool persistenceSucceeded = true;
     if (durableChange && !this->persistNativeJobRecord(jobId, &record, false, &persistenceError))
     {
-        persistenceSucceeded = false;
         this->nativeJobDiagnostics.insert(jobId,
             QJsonObject{{QStringLiteral("code"), QStringLiteral("NATIVE_JOB_PERSISTENCE_FAILED")},
                         {QStringLiteral("message"), persistenceError},
                         {QStringLiteral("recordRef"), this->nativeJobRecordPaths.value(jobId)}});
         RLogger::error("Could not persist native job record (#%s): %s\n",
                        jobId.toUtf8().constData(), persistenceError.toUtf8().constData());
+        // Publish neither the durable candidate nor fields bundled with it when
+        // its commit fails. Queries and later retries must keep using the last
+        // committed state and registry hash; the separate diagnostic survives.
+        return false;
     }
     else if (durableChange)
     {
         this->nativeJobDiagnostics.remove(jobId);
     }
     it.value() = record;
-    if (durableChange && persistenceSucceeded)
+    if (durableChange)
         emit this->nativeJobUpdated(jobId, fields);
-    return persistenceSucceeded;
+    return true;
 }
 
 void SolverManager::appendNativeJobLog(const QString &jobId, const QString &stream, const QString &message)
@@ -4416,7 +4534,9 @@ QJsonObject SolverManager::nativeJobRecoveryQueryOnOwner(const QString &jobId,
         const QJsonValue timeValue = envelope.value(QStringLiteral("timeS"));
         const QString modelName = envelope.value(QStringLiteral("modelFile")).toString();
         const QString modelHash = envelope.value(QStringLiteral("checkpointModelSha256")).toString();
-        if (!seqValue.isDouble() || seqValue.toDouble() < 1.0 || std::floor(seqValue.toDouble()) != seqValue.toDouble() ||
+        if (!seqValue.isDouble() || !std::isfinite(seqValue.toDouble()) || seqValue.toDouble() < 1.0 ||
+            seqValue.toDouble() > double(std::numeric_limits<uint>::max()) ||
+            std::floor(seqValue.toDouble()) != seqValue.toDouble() ||
             !timeValue.isDouble() || !std::isfinite(timeValue.toDouble()) ||
             !modelName.endsWith(QStringLiteral(".rbm")) || QFileInfo(modelName).fileName() != modelName ||
             modelName.contains(QLatin1Char('/')) || modelName.contains(QLatin1Char('\\')) || !isLowerSha256(modelHash))
@@ -4451,7 +4571,7 @@ QJsonObject SolverManager::nativeJobRecoveryQueryOnOwner(const QString &jobId,
             const double baselineTime = initialRestart.time;
             const double expectedTime = baselineTime +
                     (seqValue.toDouble() - double(baselineSequence)) * context.value(QStringLiteral("dtS")).toDouble();
-            if (!restart.available || restart.completedSteps != quint64(seqValue.toDouble()) ||
+            if (!std::isfinite(expectedTime) || !restart.available || restart.completedSteps != quint64(seqValue.toDouble()) ||
                 seqValue.toDouble() < double(baselineSequence) ||
                 checkpointModel.getNNodes() != inputModel.getNNodes() ||
                 checkpointModel.getNElements() != inputModel.getNElements() ||
@@ -5119,6 +5239,214 @@ QString SolverManager::submitNativeRecoveryOnOwner(const QString &jobId,
     return newJobId;
 }
 
+QJsonObject SolverManager::reportArtifacts(uint modelID) const
+{
+    QJsonObject result{{QStringLiteral("found"), false},
+                       {QStringLiteral("message"), QStringLiteral("No registered job matches this document revision or result artifact.")}};
+    if (!this->invokeOnOwner([this, modelID, &result]()
+    {
+        const Session *session = Application::instance()->getSession();
+        if (modelID >= session->getNModels()) return;
+        // Reports hydrate a detached view: unlike lifecycle/recovery loading,
+        // this must never mark an absent owner's running job interrupted on disk.
+        QHash<QString,QJsonObject> records = this->nativeJobs;
+        QStringList order = this->nativeJobOrder;
+        QStringList projects{QStringLiteral("unlinked")};
+        const QString activeProject = session->projectContext().value(QStringLiteral("projectId")).toString();
+        if (isCanonicalProjectId(activeProject)) projects.append(activeProject);
+        QHash<QString,QString> projectErrors;
+        QHash<QString,QString> recordErrors;
+        for (const QString &project : projects)
+        {
+            if (!QFileInfo::exists(QDir(this->nativeJobRegistryRoot).filePath(project))) continue;
+            QHash<QString,QJsonObject> diskRecords;
+            QString error;
+            QHash<QString,QString> diagnostics;
+            const bool refreshed = refreshNativeProjectJobRecords(this->nativeJobRegistryRoot, project, &diskRecords, nullptr, &error, &diagnostics);
+            for (auto it = diagnostics.cbegin(); it != diagnostics.cend(); ++it)
+                recordErrors.insert(it.key(), it.value());
+            if (!refreshed)
+            {
+                projectErrors.insert(project, error);
+                continue;
+            }
+            for (auto it = diskRecords.cbegin(); it != diskRecords.cend(); ++it)
+            {
+                const QJsonObject previous = records.value(it.key());
+                // Preserve the active writer's cache and its external-write checks.
+                if (!previous.isEmpty() && (this->nativeTasks.contains(it.key()) ||
+                    previous.value(QStringLiteral("ownerInstanceId")).toString() == this->nativeJobOwnerInstanceId)) continue;
+                if (!previous.isEmpty())
+                {
+                    static const QStringList identityFields{QStringLiteral("sourceRuntimeStamp"),
+                        QStringLiteral("sourceSnapshotRef"), QStringLiteral("inputSnapshotSha256"),
+                        QStringLiteral("inputPackageSha256"), QStringLiteral("inputPackageRef"),
+                        QStringLiteral("resultArtifactRef"), QStringLiteral("logArtifactRefs")};
+                    bool changed = it.value().value(QStringLiteral("nativeJobRegistryRevision")).toInt() <
+                        previous.value(QStringLiteral("nativeJobRegistryRevision")).toInt();
+                    if (it.value().value(QStringLiteral("nativeJobRegistryRevision")) ==
+                        previous.value(QStringLiteral("nativeJobRegistryRevision")))
+                        changed = changed || it.value().value(QStringLiteral("nativeJobRegistrySha256")) !=
+                            previous.value(QStringLiteral("nativeJobRegistrySha256"));
+                    for (const QString &field : identityFields)
+                        changed = changed || previous.value(field) != it.value().value(field);
+                    if (changed)
+                    {
+                        recordErrors.insert(it.key(), QStringLiteral("A refreshed report job changed its registered source or diagnostic identity."));
+                        continue;
+                    }
+                }
+                records.insert(it.key(), it.value());
+                if (!order.contains(it.key())) order.append(it.key());
+            }
+        }
+        const auto stamp = session->modelCommandStamp(modelID);
+        const QString epoch = session->getModelCommandHost()->sessionEpoch();
+        const Model &model = session->getModel(modelID);
+        const QString modelPath = model.getFileName();
+        QString selected;
+        bool loadedResult = false;
+        // Select identity before checking availability. In particular, an absent
+        // diagnostic from the newest run must not expose an older run's file.
+        for (auto it = order.crbegin(); it != order.crend(); ++it)
+        {
+            const QJsonObject record = records.value(*it);
+            const QJsonObject source = record.value(QStringLiteral("sourceRuntimeStamp")).toObject();
+            const bool live = !stamp.first.isEmpty() &&
+                source.value(QStringLiteral("documentId")).toString() == stamp.first &&
+                (source.value(QStringLiteral("revision")).toString() == QString::number(stamp.second) ||
+                 this->reportAppliedSourceStamps.value(*it) == stamp) &&
+                source.value(QStringLiteral("sessionEpoch")).toString() == epoch;
+            if (!live) continue;
+            if (selected.isEmpty() || record.value(QStringLiteral("createdAt")).toString() >
+                records.value(selected).value(QStringLiteral("createdAt")).toString()) selected = *it;
+        }
+        if (selected.isEmpty() && !modelPath.isEmpty())
+        {
+            for (const QString &jobId : order)
+            {
+                const QJsonObject record = records.value(jobId);
+                const QJsonObject binding = record.value(QStringLiteral("resultSourceBinding")).toObject();
+                if (!samePathText(modelPath, record.value(QStringLiteral("resultArtifactRef")).toString()) &&
+                    !samePathText(modelPath, binding.value(QStringLiteral("resolvedSourcePath")).toString())) continue;
+                if (!selected.isEmpty())
+                {
+                    result.insert(QStringLiteral("message"), QStringLiteral("The result artifact has ambiguous registered job identities."));
+                    return;
+                }
+                selected = jobId;
+                loadedResult = true;
+            }
+        }
+        if (selected.isEmpty()) return;
+        const QJsonObject record = records.value(selected);
+        const QJsonObject source = record.value(QStringLiteral("sourceRuntimeStamp")).toObject();
+        QString scope = QStringLiteral("Job %1 | source %2 | document %3 | revision %4 | session %5%6")
+            .arg(selected, record.value(QStringLiteral("sourceModelFileRef")).toString(),
+                 source.value(QStringLiteral("documentId")).toString(),
+                 source.value(QStringLiteral("revision")).toString(),
+                 source.value(QStringLiteral("sessionEpoch")).toString(),
+                 loadedResult ? QStringLiteral(" | registered result") : QString());
+        if (this->reportAppliedSourceStamps.value(selected) == stamp)
+        {
+            scope += QStringLiteral(" | applied revision %1").arg(stamp.second);
+            result.insert(QStringLiteral("appliedRevision"), QString::number(stamp.second));
+        }
+        result.insert(QStringLiteral("jobId"), selected);
+        result.insert(QStringLiteral("scope"), scope);
+        result.insert(QStringLiteral("sourceRuntimeStamp"), source);
+        const QString refreshError = recordErrors.value(selected,
+            projectErrors.value(record.value(QStringLiteral("projectId")).toString()));
+        if (!refreshError.isEmpty())
+        {
+            result.insert(QStringLiteral("message"), refreshError);
+            return;
+        }
+        QString error;
+        NativeJobRegistrySnapshot snapshot;
+        const QString recordPath = record.value(QStringLiteral("nativeJobRecordRef")).toString();
+        if (!readNativeJobRegistryDirectory(QFileInfo(recordPath).absolutePath(), selected,
+                record.value(QStringLiteral("projectId")).toString(), &snapshot, &error) ||
+            !samePathText(snapshot.recordPath, recordPath) || snapshot.record != persistedNativeJobRecord(record))
+        {
+            result.insert(QStringLiteral("message"), error.isEmpty()
+                ? QStringLiteral("The registered report job changed during lookup.") : error);
+            return;
+        }
+        if (loadedResult)
+        {
+            const QString path = record.value(QStringLiteral("resultArtifactRef")).toString();
+            if (!record.value(QStringLiteral("resultArtifactVerified")).toBool() ||
+                !record.value(QStringLiteral("resultSourceBindingVerified")).toBool() ||
+                hasSymlinkComponent(modelPath) ||
+                !validResultSourceBinding(record.value(QStringLiteral("resultSourceBinding")).toObject(),
+                                          record.value(QStringLiteral("resultArtifactSha256")).toString(), path, path))
+            {
+                result.insert(QStringLiteral("message"), QStringLiteral("The registered result artifact no longer verifies."));
+                return;
+            }
+            try
+            {
+                Model saved;
+                ModelIO::open(saved, modelPath);
+                if (reportStateFingerprint(saved) != reportStateFingerprint(model))
+                {
+                    result.insert(QStringLiteral("message"), QStringLiteral("The loaded result was edited; its diagnostics belong to the registered result revision."));
+                    return;
+                }
+            }
+            catch (const RError &failure)
+            {
+                result.insert(QStringLiteral("message"), failure.getMessage());
+                return;
+            }
+        }
+        const QString inputDirectory = record.value(QStringLiteral("inputPackageRef")).toString();
+        const QString logs = QDir::cleanPath(QDir(inputDirectory).filePath(QStringLiteral("../logs")));
+        const auto readable = [&logs](const QString &path) -> QString
+        {
+            const QFileInfo info(path);
+            if (path.isEmpty() || !info.isAbsolute() || !info.isFile() || !info.isReadable() ||
+                hasSymlinkComponent(path) || hasSymlinkComponent(logs) ||
+                !samePathText(info.absolutePath(), logs) ||
+                !samePathText(info.canonicalPath(), QFileInfo(logs).canonicalFilePath())) return {};
+            return info.canonicalFilePath();
+        };
+        if (inputDirectory.isEmpty() || !QFileInfo(inputDirectory).isAbsolute() ||
+            QFileInfo(inputDirectory).fileName() != QStringLiteral("input"))
+        {
+            result.insert(QStringLiteral("message"), QStringLiteral("The registered run has no bounded diagnostic directory."));
+            return;
+        }
+        const QJsonObject refs = record.value(QStringLiteral("logArtifactRefs")).toObject();
+        result.insert(QStringLiteral("solverLog"), readable(refs.value(QStringLiteral("solverLog")).toString()));
+        result.insert(QStringLiteral("monitoring"), readable(refs.value(QStringLiteral("monitoring")).toString()));
+        const QString base = refs.value(QStringLiteral("convergence")).toString();
+        QStringList candidates;
+        if (!base.isEmpty() && QFileInfo(base).isAbsolute() &&
+            samePathText(QFileInfo(base).absolutePath(), logs) && QFileInfo(base).suffix() == QStringLiteral("cvg"))
+        {
+            candidates.append(base);
+            for (const auto type : RProblem::getTypes(R_PROBLEM_ALL))
+                candidates.append(RFileUtils::getFileNameWithSuffix(base, RProblem::getId(type)));
+            for (RMatrixSolverType type = RMatrixSolverConf::None; type < RMatrixSolverConf::NTypes; type++)
+                candidates.append(RFileUtils::getFileNameWithSuffix(base, RMatrixSolverConf::getId(type)));
+        }
+        candidates.removeDuplicates();
+        QJsonArray convergence;
+        for (const QString &candidate : candidates)
+        {
+            const QString path = readable(candidate);
+            if (!path.isEmpty()) convergence.append(path);
+        }
+        result.insert(QStringLiteral("convergence"), convergence);
+        result.insert(QStringLiteral("found"), true);
+        result.insert(QStringLiteral("message"), QStringLiteral("The selected job has no requested diagnostic file yet (it may not have produced one)."));
+    }))
+        result.insert(QStringLiteral("message"), QStringLiteral("Report lookup could not run on the solver manager thread."));
+    return result;
+}
+
 QJsonObject SolverManager::nativeResultManifestForSource(const QString &sourcePath) const
 {
     QJsonObject result{{QStringLiteral("known"), false},
@@ -5239,6 +5567,70 @@ QJsonObject SolverManager::nativeResultQuery(const QString &jobId, const QString
             QString error;
             if (!validNativeResultManifestDescriptor(this->nativeResultDescriptors.value(jobId), record, jobId, &error))
                 result = failure(QStringLiteral("ARTIFACT_CHANGED"), error);
+            else if (operation == "piezoVerification" && requestedArtifact == artifactId && brokerArguments.isEmpty())
+            {
+                using namespace PiezoAxialTraceVerifier;
+                const auto manifestPath = record.value("resultManifestRef").toString();
+                const auto manifestHash = record.value("resultManifestSha256").toString();
+                auto verified = RNativeResultBroker::readVerifiedModels(manifestPath, manifestHash);
+                if (!verified.valid)
+                {
+                    result = failure(verified.code, verified.message);
+                    return;
+                }
+                const auto authority = provenance.value("executionContext").toObject().value("nativeAcceptedTrace").toObject();
+                const auto directory = authority.value("checkpointDirectory").toString();
+                const auto context = authority.value("context").toObject();
+                const auto inputPath = authority.value("inputModelPath").toString();
+                auto report = verifyVerifiedModels(verified);
+                QJsonObject traceIdentity;
+                if (!authority.isEmpty() && !verified.records.isEmpty()
+                    && verified.records.last().model->getProblemSetup().getStructuralPiezoAxialSetup().enabled)
+                {
+                    const auto terminal = verified.records.last().model->getProblemSetup().getStructuralPiezoAxialRestart();
+                    QJsonObject pointer, envelope;
+                    QString error;
+                    const auto pointerPath = QDir(directory).filePath("latest.json");
+                    bool traceValid = readSmallObject(pointerPath, 64 * 1024, &pointer, &error)
+                        && pointer.value("schema") == QJsonValue("range.native-checkpoint-pointer/v2")
+                        && exactKeys(pointer, {"schema", "envelopeFile", "envelopeSha256"});
+                    const auto name = pointer.value("envelopeFile").toString();
+                    const auto expectedHash = pointer.value("envelopeSha256").toString();
+                    const auto envelopePath = QDir(directory).filePath(name);
+                    traceValid = traceValid && !name.isEmpty() && QFileInfo(name).fileName() == name
+                        && !name.contains('/') && !name.contains(QLatin1Char(92))
+                        && isLowerSha256(expectedHash)
+                        && readSmallObject(envelopePath, 64 * 1024, &envelope, &error)
+                        && sha256Hex(compactJson(envelope)) == expectedHash;
+                    QByteArray terminalPayload;
+                    QVector<RNativeResultBroker::VerifiedRecord> frames;
+                    if (!traceValid || !admitNativeAcceptedTrace(directory, context, inputPath, envelope,
+                            &terminalPayload, nullptr, &error, nullptr, &frames)
+                        || !terminal.available || terminal.runtimeState != terminalPayload)
+                        report = {Status::NotComputed, "No complete certified trace matching the terminal MODEL"};
+                    else
+                    {
+                        traceIdentity = {{"envelopeSha256", expectedHash},
+                            {"headerSha256", envelope.value("traceHeaderSha256")},
+                            {"terminalCursor", envelope.value("traceCursor")}};
+                        verified.records = std::move(frames);
+                        try
+                        {
+                            const auto bridge = PiezoAxialBackendBridge::create(*verified.records.first().model);
+                            report = verifyVerifiedModels(verified, bridge.callbacks.authoritativeFullC);
+                        }
+                        catch (...)
+                        {
+                            report = {Status::NotComputed, "Could not reproduce the frozen axial damping"};
+                        }
+                    }
+                }
+                result = {{"valid", true}, {"completed", true}, {"live", false},
+                    {"jobId", verified.jobId}, {"artifactId", verified.artifactId}, {"manifestSha256", manifestHash},
+                    {"inputPackageSha256", verified.inputPackageSha256}, {"inputSnapshotSha256", verified.inputSnapshotSha256},
+                    {"sourceRuntimeStamp", provenance.value("sourceRuntimeStamp")}, {"sourceSnapshotRef", verified.sourceSnapshotRef},
+                    {"traceIdentity", traceIdentity}, {"verification", reportJson(report, int(verified.records.size()))}};
+            }
             else if (requestedArtifact.startsWith(artifactId + QStringLiteral("-live-")))
                 result = RNativeResultBroker::queryLive(QFileInfo(record.value(QStringLiteral("resultArtifactRef")).toString()).absolutePath(),
                                                         provenance, liveFrames, operation, brokerArguments);
@@ -5315,48 +5707,59 @@ bool SolverManager::cancelJobOnOwner(const QString &jobId, QString *error)
         return false;
     }
 
-    task->kill(); // Only flips the atomic request; QProcess remains worker-owned.
-    bool removedFromManagerQueue = false;
-    if (state == QStringLiteral("queued"))
-    {
-        QMutexLocker<QRecursiveMutex> locker(&this->jobsMutex);
-        QQueue<RJob*> remaining;
-        while (!this->waitingJobs.isEmpty())
-        {
-            RJob *candidate = this->waitingJobs.dequeue();
-            if (candidate == task.data()) removedFromManagerQueue = true;
-            else remaining.enqueue(candidate);
+    const auto persistenceFailed = [&]() {
+        if (error) {
+            *error = this->nativeJobDiagnostics.value(jobId).value(QStringLiteral("message")).toString();
+            if (error->isEmpty())
+                *error = QStringLiteral("The native cancellation request could not be committed; no cancellation was sent.");
         }
-        this->waitingJobs = remaining;
-    }
+        return false;
+    };
     const QString now = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
-    if (removedFromManagerQueue)
     {
-        const bool terminalPersisted = this->updateNativeJob(jobId,
-            {{QStringLiteral("state"), QStringLiteral("cancelled")},
-             {QStringLiteral("cancellationRequested"), true},
-             {QStringLiteral("cancelRequestedAt"), now},
-             {QStringLiteral("finishedAt"), now},
-             {QStringLiteral("updatedAt"), now},
-             {QStringLiteral("processStarted"), false},
-             {QStringLiteral("processExited"), false},
-             {QStringLiteral("resultReadbackComplete"), false},
-             {QStringLiteral("message"), QStringLiteral("Cancelled before the native solver process started.")}});
-        if (terminalPersisted &&
-            this->nativeJobs.value(jobId).value(QStringLiteral("state")).toString() == QStringLiteral("cancelled"))
+        // Keep queue inspection and removal serialized with dispatch. Neither
+        // the queue nor the task's cancellation flag changes before the commit.
+        QMutexLocker<QRecursiveMutex> locker(&this->jobsMutex);
+        RJob *queuedTask = task.data();
+        if (state == QStringLiteral("queued") && this->waitingJobs.contains(queuedTask))
         {
-            task->releaseNativeRecoveryLogicalLock();
+            const QJsonObject fields{{QStringLiteral("state"), QStringLiteral("cancelled")},
+                 {QStringLiteral("cancellationRequested"), true},
+                 {QStringLiteral("cancelRequestedAt"), now},
+                 {QStringLiteral("finishedAt"), now},
+                 {QStringLiteral("updatedAt"), now},
+                 {QStringLiteral("processStarted"), false},
+                 {QStringLiteral("processExited"), false},
+                 {QStringLiteral("resultReadbackComplete"), false},
+                 {QStringLiteral("message"), QStringLiteral("Cancelled before the native solver process started.")}};
+            bool committed = false;
+            {
+                // Do not notify direct slots until the cancelled task has left
+                // the queue: this recursive mutex alone cannot prevent reentry.
+                const QSignalBlocker blocker(this);
+                committed = this->updateNativeJob(jobId, fields);
+            }
+            if (!committed)
+                return persistenceFailed();
+            if (task) task->kill();
+            this->waitingJobs.removeAll(queuedTask);
+            if (task) task->releaseNativeRecoveryLogicalLock();
             this->nativeRecoveryLogicalLocks.remove(jobId);
+            this->nativeTasks.remove(jobId);
+            if (task) task->deleteLater();
+            locker.unlock();
+            emit this->nativeJobUpdated(jobId, fields);
+            return true;
         }
-        this->nativeTasks.remove(jobId);
-        task->deleteLater();
-        return true;
     }
 
-    this->updateNativeJob(jobId, {{QStringLiteral("state"), QStringLiteral("cancelling")},
-                                  {QStringLiteral("cancellationRequested"), true},
-                                  {QStringLiteral("cancelRequestedAt"), now},
-                                  {QStringLiteral("updatedAt"), now}});
+    if (!this->updateNativeJob(jobId,
+        {{QStringLiteral("state"), QStringLiteral("cancelling")},
+         {QStringLiteral("cancellationRequested"), true},
+         {QStringLiteral("cancelRequestedAt"), now},
+         {QStringLiteral("updatedAt"), now}}))
+        return persistenceFailed();
+    if (task) task->kill(); // QProcess remains worker-owned.
     return true;
 }
 
@@ -5448,10 +5851,8 @@ void SolverManager::stopRunningTasks()
                              {QStringLiteral("cancelRequestedAt"), now},
                              {QStringLiteral("updatedAt"), now}}))
                     {
-                        // updateNativeJob retains failed candidates in RAM. Stop
-                        // must retain the original intent and its durable hash;
-                        // leave the persistence diagnostic intact and send no IPC.
-                        this->nativeJobs.insert(jobId, before);
+                        // The failed commit leaves the prior intent and durable
+                        // hash intact. Retain its diagnostic and send no IPC.
                         const QString persistenceDetail = this->nativeJobDiagnostics.value(jobId)
                                                               .value(QStringLiteral("message")).toString();
                         const QString message = persistenceDetail.isEmpty()
@@ -5547,6 +5948,17 @@ void SolverManager::onSolverTaskNewConnection()
     while (this->taskServer->hasPendingConnections())
     {
         QLocalSocket *socket = this->taskServer->nextPendingConnection();
+#ifdef Q_OS_LINUX
+        ucred peer{};
+        socklen_t size = sizeof(peer);
+        if (getsockopt(int(socket->socketDescriptor()), SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0
+            || size != sizeof(peer) || peer.uid != geteuid())
+        {
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
+#endif
         this->taskClients.append(socket);
         // Stop can be durably requested while a running worker is starting its
         // child. Deliver it on connection too; each child checks its exact task ID.

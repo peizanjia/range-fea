@@ -338,6 +338,11 @@ void ReportGenerator::generateResultsChapter()
 
     this->insertH1(cursor,tr("Results"));
 
+    if (rModel.hasStaleResults())
+        this->insertBold(cursor, tr("These results precede model input changes."), true);
+    else if (rModel.hasUnverifiedResults())
+        this->insertBold(cursor, tr("Loaded results: input association unverified."), true);
+
     this->insertBold(cursor,tr("Time-solver") + ":");
     this->insertText(cursor," " + tr(rModel.getTimeSolver().getEnabled() ? "enabled" : "disabled"),true);
 

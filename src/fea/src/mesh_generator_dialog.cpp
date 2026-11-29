@@ -3,18 +3,24 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QDialogButtonBox>
+#include <QMessageBox>
 
 #include <rbl_job_manager.h>
 
 #include "mesh_generator_dialog.h"
 #include "mesh_generator.h"
 #include "application.h"
+#include "model_command_host.h"
 
-MeshGeneratorDialog::MeshGeneratorDialog(uint modelID, QWidget *parent) :
+MeshGeneratorDialog::MeshGeneratorDialog(std::unique_ptr<Model> snapshot,
+                                         const QPair<QString, quint64> &sourceStamp,
+                                         const QString &sessionEpoch, QWidget *parent) :
     QDialog(parent),
-    modelID(modelID)
+    snapshot(std::move(snapshot)),
+    sourceStamp(sourceStamp),
+    sessionEpoch(sessionEpoch)
 {
-    const Model &rModel = Application::instance()->getSession()->getModel(this->modelID);
+    const Model &rModel = *this->snapshot;
 
     this->meshInput = rModel.getMeshInput();
 
@@ -26,19 +32,26 @@ MeshGeneratorDialog::MeshGeneratorDialog(uint modelID, QWidget *parent) :
     QVBoxLayout *mainLayout = new QVBoxLayout;
     this->setLayout (mainLayout);
 
+    auto *target = new QLabel(tr("Generate a mesh for %1. A successful run replaces its current mesh.").arg(rModel.getName()));
+    target->setTextFormat(Qt::PlainText);
+    target->setWordWrap(true);
+    mainLayout->addWidget(target);
+
     this->surfaceIntegrityCheck = new QCheckBox(tr("Check surface integrity"));
     mainLayout->addWidget(this->surfaceIntegrityCheck);
     this->surfaceIntegrityCheck->setChecked(rModel.getNVolumes() == 0);
 
     this->reconstructCheck = new QCheckBox(tr("Reconstruct mesh (reuse current nodes)"));
     mainLayout->addWidget(this->reconstructCheck);
-    this->reconstructCheck->setChecked(this->meshInput.getReconstruct());
-    this->reconstructCheck->setEnabled(rModel.getNVolumes() > 0);
+    const bool hasVolumeMesh = rModel.getNVolumes() > 0;
+    this->reconstructCheck->setChecked(hasVolumeMesh && this->meshInput.getReconstruct());
+    this->reconstructCheck->setVisible(hasVolumeMesh);
 
     this->keepResultsCheck = new QCheckBox(tr("Keep computed results"));
     mainLayout->addWidget(this->keepResultsCheck);
-    this->keepResultsCheck->setChecked(this->meshInput.getKeepResults());
-    this->keepResultsCheck->setEnabled(rModel.getNVariables() > 0);
+    const bool hasResults = rModel.getNVariables() > 0;
+    this->keepResultsCheck->setChecked(hasResults && this->meshInput.getKeepResults());
+    this->keepResultsCheck->setVisible(hasResults);
 
     this->qualityMeshGroupBox = new QGroupBox(tr("Quality mesh"));
     mainLayout->addWidget(this->qualityMeshGroupBox);
@@ -62,7 +75,7 @@ MeshGeneratorDialog::MeshGeneratorDialog(uint modelID, QWidget *parent) :
     qualityMeshLayout->addWidget(this->meshSizeFunctionGroupBox,1,0,1,3);
     this->meshSizeFunctionGroupBox->setCheckable(true);
     this->meshSizeFunctionGroupBox->setChecked(false);
-    this->meshSizeFunctionGroupBox->setEnabled(rModel.getNVariables() > 0);
+    this->meshSizeFunctionGroupBox->setVisible(hasResults);
 
     QGridLayout *meshSizeFunctionLayout = new QGridLayout;
     this->meshSizeFunctionGroupBox->setLayout(meshSizeFunctionLayout);
@@ -109,8 +122,10 @@ MeshGeneratorDialog::MeshGeneratorDialog(uint modelID, QWidget *parent) :
     QVBoxLayout *tetgenParamsLayout = new QVBoxLayout;
     this->tetgenParamsGroupBox->setLayout(tetgenParamsLayout);
 
-    this->tetgenParamsEdit = new QLineEdit(Application::instance()->getSession()->getModel(this->modelID).generateMeshTetGenInputParams(this->meshInput));
+    this->tetgenParamsEdit = new QLineEdit(rModel.generateMeshTetGenInputParams(this->meshInput));
     tetgenParamsLayout->addWidget(this->tetgenParamsEdit);
+    this->tetgenParamsEdit->hide();
+    connect(this->tetgenParamsGroupBox, &QGroupBox::toggled, this->tetgenParamsEdit, &QWidget::setVisible);
 
     QDialogButtonBox *buttonBox = new QDialogButtonBox;
     mainLayout->addWidget(buttonBox);
@@ -118,7 +133,7 @@ MeshGeneratorDialog::MeshGeneratorDialog(uint modelID, QWidget *parent) :
     QPushButton *cancelButton = new QPushButton(cancelIcon, tr("Cancel"));
     buttonBox->addButton(cancelButton,QDialogButtonBox::RejectRole);
 
-    QPushButton *okButton = new QPushButton(okIcon, tr("OK"));
+    QPushButton *okButton = new QPushButton(okIcon, tr("Generate mesh"));
     buttonBox->addButton(okButton,QDialogButtonBox::AcceptRole);
 
     QObject::connect(buttonBox,&QDialogButtonBox::rejected,this,&QDialog::reject);
@@ -134,12 +149,23 @@ MeshGeneratorDialog::MeshGeneratorDialog(uint modelID, QWidget *parent) :
     QObject::connect(this->tetgenParamsGroupBox,&QGroupBox::clicked,this,&MeshGeneratorDialog::onTetgenParamsGroupBoxClicked);
 }
 
+MeshGeneratorDialog::~MeshGeneratorDialog() = default;
+
 int MeshGeneratorDialog::exec()
 {
     int retVal = QDialog::exec();
 
     if (retVal == QDialog::Accepted)
     {
+        auto *session = Application::instance()->getSession();
+        const uint id = session->findModelByCommandIdentity(this->sourceStamp.first);
+        if (id == RConstants::eod || session->modelCommandStamp(id) != this->sourceStamp ||
+            session->getModelCommandHost()->sessionEpoch() != this->sessionEpoch)
+        {
+            QMessageBox::warning(this->parentWidget(), tr("Mesh generation cancelled"),
+                                 tr("The source model changed or closed. Select it again to generate a mesh."));
+            return QDialog::Rejected;
+        }
         this->updateMeshInput();
 
         if (this->meshInput.getUseSizeFunction())
@@ -148,21 +174,17 @@ int MeshGeneratorDialog::exec()
             double meshSizeFunctionMinValue = this->meshSizeFunctionMinValueEdit->getValue();
             double meshSizeFunctionMaxValue = this->meshSizeFunctionMaxValueEdit->getValue();
 
-            Model &rModel = Application::instance()->getSession()->getModel(this->modelID);
-
             QSet<RVariableType> variableList;
             variableList.insert(meshSizeFunctionVariableType);
-            RRVector meshSizeFunction = rModel.generateMeshSizeFunction(variableList,
+            RRVector meshSizeFunction = this->snapshot->generateMeshSizeFunction(variableList,
                                                                         meshSizeFunctionMinValue,
                                                                         meshSizeFunctionMaxValue,
                                                                         0.5);
             this->meshInput.setSizeFunctionValues(meshSizeFunction);
         }
 
-        Application::instance()->getSession()->getModel(this->modelID).setMeshInput(this->meshInput);
-        Application::instance()->getSession()->setProblemChanged(this->modelID);
-
-        MeshGenerator *meshGenerator = new MeshGenerator(this->modelID);
+        this->snapshot->setMeshInput(this->meshInput);
+        MeshGenerator *meshGenerator = new MeshGenerator(std::move(this->snapshot), this->sourceStamp, this->sessionEpoch);
         RJobManager::getInstance().submit(meshGenerator);
     }
     return retVal;
@@ -195,7 +217,7 @@ void MeshGeneratorDialog::updateMeshInput()
     {
         // Update TetGen parameters line edit.
         bool oldState = this->tetgenParamsEdit->blockSignals(true);
-        this->tetgenParamsEdit->setText(Application::instance()->getSession()->getModel(this->modelID).generateMeshTetGenInputParams(this->meshInput));
+        this->tetgenParamsEdit->setText(this->snapshot->generateMeshTetGenInputParams(this->meshInput));
         this->tetgenParamsEdit->blockSignals(oldState);
     }
     this->meshInput.setTetGenInputParams(this->tetgenParamsEdit->text());

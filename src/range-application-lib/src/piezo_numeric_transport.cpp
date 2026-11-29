@@ -23,6 +23,9 @@
 #include <set>
 #include <stdexcept>
 #include <vector>
+#if !defined(Q_OS_WIN) && defined(RANGE_PIEZO_HAVE_OPENSSL_SHA256)
+#include <openssl/evp.h>
+#endif
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -36,8 +39,29 @@ QByteArray canonical(const QJsonObject &o){return QJsonDocument(o).toJson(QJsonD
 QJsonObject object(const QByteArray &bytes,const char *label){QJsonParseError e;const auto d=QJsonDocument::fromJson(bytes,&e);if(e.error!=QJsonParseError::NoError || !d.isObject())throw std::invalid_argument(label);return d.object();}
 #ifndef Q_OS_WIN
 QByteArray hashFile(const QString &path){
-    QFile f(path);require(f.open(QIODevice::ReadOnly),"Frozen backend file unavailable");QCryptographicHash h(QCryptographicHash::Sha256);
+    QFile f(path);require(f.open(QIODevice::ReadOnly),"Frozen backend file unavailable");
+#if defined(RANGE_PIEZO_HAVE_OPENSSL_SHA256)
+    // Same complete byte stream and SHA-256 identity as Qt, using the Crypto
+    // dependency already linked by this build. Never substitute metadata for
+    // source bytes: this runs at every original pre/post-request guard.
+    std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> hash(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+    require(bool(hash) && EVP_DigestInit_ex(hash.get(),EVP_sha256(),nullptr)==1,"Frozen backend file hash initialization failed");
+    char buffer[64*1024];
+    for(;;){
+        const auto count=f.read(buffer,sizeof(buffer));
+        require(count>=0 && (count!=0 || f.atEnd()),"Frozen backend file hash read failed");
+        if(count==0)break;
+        require(EVP_DigestUpdate(hash.get(),buffer,size_t(count))==1,"Frozen backend file hash update failed");
+    }
+    require(f.error()==QFileDevice::NoError,"Frozen backend file hash read failed");
+    QByteArray bytes(EVP_MAX_MD_SIZE,Qt::Uninitialized);unsigned int length=0;
+    require(EVP_DigestFinal_ex(hash.get(),reinterpret_cast<unsigned char *>(bytes.data()),&length)==1 && length==32,
+            "Frozen backend file hash finalization failed");
+    bytes.resize(int(length));return bytes;
+#else
+    QCryptographicHash h(QCryptographicHash::Sha256);
     require(h.addData(&f) && f.error()==QFileDevice::NoError,"Frozen backend file hash failed");return h.result();
+#endif
 }
 #endif
 QString file(const QString &path){const QFileInfo f(path);require(f.isFile(),"Backend executable/module path is not a file");const auto p=f.canonicalFilePath();require(!p.isEmpty(),"Backend file has no canonical path");return p;}

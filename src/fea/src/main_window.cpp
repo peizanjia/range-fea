@@ -37,6 +37,7 @@
 #include "model_entity_display_properties_tree.h"
 #include "model_entity_geometric_properties_tree.h"
 #include "model_records_selector.h"
+#include "project_documents_dialog.h"
 #include "problem_tree.h"
 #include "solver_manager.h"
 #include "results_variable_selector.h"
@@ -341,25 +342,36 @@ MainWindow::MainWindow(Session *session,
 #else
     for (auto *dock : {modelDock, solverDock, controlDock})
 #endif
-        panelsMenu->addAction(dock->toggleViewAction());
-    if (this->applicationSettings->value("mainWindow/featureLayoutVersion", 0).toInt() < 1)
     {
-        if (!restoredLayout)
-        {
-#if RANGE_ENABLE_AGENT
-            resizeDocks({modelDock, agentDock}, {190, 340}, Qt::Horizontal);
-#else
-            resizeDocks({modelDock}, {190}, Qt::Horizontal);
-#endif
-            resizeDocks({controlDock}, {220}, Qt::Vertical);
-#if RANGE_ENABLE_AGENT
-            agentDock->raise();
-#else
-            solverDock->raise();
-#endif
-        }
-        this->applicationSettings->setValue("mainWindow/featureLayoutVersion", 1);
+        auto *action = dock->toggleViewAction();
+        panelsMenu->addAction(action);
+        connect(action, &QAction::triggered, dock, [dock](bool visible) {
+            if (visible) dock->raise();
+        });
     }
+    if (!restoredLayout)
+    {
+#if RANGE_ENABLE_AGENT
+        if (evaluationSlotBinding.enabled)
+        {
+            resizeDocks({modelDock, agentDock}, {190, 340}, Qt::Horizontal);
+            resizeDocks({controlDock}, {220}, Qt::Vertical);
+            agentDock->raise();
+        }
+        else
+        {
+            agentDock->hide();
+            controlDock->hide();
+            resizeDocks({modelDock, solverDock}, {190, 300}, Qt::Horizontal);
+            solverDock->raise();
+        }
+#else
+        controlDock->hide();
+        resizeDocks({modelDock, solverDock}, {190, 300}, Qt::Horizontal);
+        solverDock->raise();
+#endif
+    }
+    this->applicationSettings->setValue("mainWindow/featureLayoutVersion", 1);
 
     // Toolbar icon size changed signal
     QObject::connect(this->applicationSettings,&RApplicationSettings::toolbarIconSizeChanged,this,&MainWindow::onToolbarIconSizeChanged);
@@ -522,15 +534,48 @@ void MainWindow::createMenus()
     QMenu *menuFile = new QMenu(menuBar);
     menuFile->setTitle(tr("File"));
     QMenu *menuProject = menuFile->addMenu(tr("Project"));
-    auto *openProject = menuProject->addAction(tr("Open project workspace…"));
+    auto *openProject = menuProject->addAction(tr("Open or create project workspace…"));
     openProject->setObjectName(QStringLiteral("openProjectWorkspace"));
-    connect(openProject, &QAction::triggered, this, [this] {
-        const QString directory = QFileDialog::getExistingDirectory(this, tr("Open project workspace"), session->projectWorkspace());
+    const auto showProjectModels = [this](bool onlyIfPopulated) {
+        ProjectDocumentsDialog dialog(*session, this);
+        if ((onlyIfPopulated && !dialog.hasDocuments()) || dialog.exec() != QDialog::Accepted) return;
+
+        auto *area = this->centralTabWidget->getMdiArea();
+        this->centralTabWidget->setCurrentWidget(area);
+        const auto selected = session->getSelectedModelIDs();
+        if (selected.size() != 1) return;
+        if (!this->modelSubWindows->windowExists(selected.first()))
+            this->modelSubWindows->windowCreate(selected.first());
+        for (auto *window : area->subWindowList())
+        {
+            auto *modelWindow = qobject_cast<SubWindow *>(window);
+            if (!modelWindow || modelWindow->getModelID() != selected.first()) continue;
+            if (window->isMinimized()) window->showNormal();
+            area->setActiveSubWindow(window);
+            break;
+        }
+    };
+    connect(openProject, &QAction::triggered, this, [this, showProjectModels] {
+        if (session->getNModels() > 0)
+        {
+            QMessageBox::information(this, tr("Switch project workspace"),
+                tr("Save any changes you want to keep and close all open models before opening or creating another project workspace."));
+            return;
+        }
+        const QString directory = QFileDialog::getExistingDirectory(this, tr("Open or create project workspace"), session->projectWorkspace());
         if (directory.isEmpty()) return;
         QString error;
-        if (!session->openProject(directory, &error)) QMessageBox::warning(this, tr("Project"), error);
-        else statusBar()->showMessage(tr("Project workspace opened."), 5000);
+        if (!session->openProject(directory, &error))
+        {
+            QMessageBox::warning(this, tr("Project"), error);
+            return;
+        }
+        statusBar()->showMessage(tr("Project workspace opened."), 5000);
+        showProjectModels(true);
     });
+    auto *projectModels = menuProject->addAction(tr("Project models…"));
+    projectModels->setObjectName(QStringLiteral("browseProjectModels"));
+    connect(projectModels, &QAction::triggered, this, [showProjectModels] { showProjectModels(false); });
     auto *freezeDocument = menuProject->addAction(tr("Freeze selected document snapshot"));
     freezeDocument->setObjectName(QStringLiteral("freezeDocumentSnapshot"));
     connect(freezeDocument, &QAction::triggered, this, [this] {
@@ -860,6 +905,21 @@ QWidget *MainWindow::createModelTab()
 
     //! Model tree.
     this->modelManagerTree = new ModelTree(this->actionList,splitter);
+    connect(this->modelManagerTree, &QTreeWidget::itemSelectionChanged, this, [this] {
+        const auto selected = this->modelManagerTree->getSelectedModelIDs();
+        if (selected.size() != 1) return;
+        auto *area = this->centralTabWidget->getMdiArea();
+        for (auto *window : area->subWindowList())
+        {
+            auto *modelWindow = qobject_cast<SubWindow *>(window);
+            if (!modelWindow || modelWindow->getModelID() != selected.first()
+                || window == area->activeSubWindow()) continue;
+            const bool keepTreeFocus = this->modelManagerTree->hasFocus();
+            area->setActiveSubWindow(window);
+            if (keepTreeFocus) this->modelManagerTree->setFocus(Qt::OtherFocusReason);
+            break;
+        }
+    });
 
     //! Model display properties tree.
     ModelEntityDisplayPropertiesTree *treeModelDisplayProperties = new ModelEntityDisplayPropertiesTree;

@@ -21,6 +21,9 @@ public:
                                     const QJsonArray &selectedMemberIds={});
     //! Reconstruct editable source declarations from an already bound experiment.
     static QJsonObject recipeFromModel(const RModel &source);
+    //! Explicit no-controller/no-damping, full-basis modal probe. All physical
+    //! declarations and the caller's legacy replacement policy are preserved.
+    static QJsonObject modalInspectionRecipe(QJsonObject recipe);
     //! Only empty sources may generate topology. Throws on invalid arguments.
     static RModel templateCandidate(const RModel &source,const QJsonObject &arguments);
 };

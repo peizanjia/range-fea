@@ -130,7 +130,14 @@ inline std::unique_ptr<QFile> openRegularFileNoFollow(const QString &path,
 #ifdef Q_OS_WIN
     const DWORD shareMode = FILE_SHARE_READ |
         (preventConcurrentMutation ? 0 : (FILE_SHARE_WRITE | FILE_SHARE_DELETE));
-    const QString nativePath = QDir::toNativeSeparators(path);
+    // Qt can create and canonicalize paths beyond MAX_PATH even when the host
+    // process has not opted in to long Win32 paths. Preserve that support when
+    // reopening the same artifact through CreateFileW (including UNC roots).
+    QString nativePath = QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
+    if (!nativePath.startsWith(QStringLiteral("\\\\?\\")))
+        nativePath = nativePath.startsWith(QStringLiteral("\\\\"))
+            ? QStringLiteral("\\\\?\\UNC\\") + nativePath.mid(2)
+            : QStringLiteral("\\\\?\\") + nativePath;
     HANDLE nativeHandle = CreateFileW(reinterpret_cast<LPCWSTR>(nativePath.utf16()),
         GENERIC_READ | FILE_READ_ATTRIBUTES, shareMode, nullptr, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);

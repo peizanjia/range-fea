@@ -8,13 +8,16 @@
 #include "time_solver_setup_widget.h"
 #include "model_command_host.h"
 #include "value_line_edit.h"
+#include "workflow_widget.h"
 #include <QLayout>
+#include <QVBoxLayout>
 #include <QLabel>
 #include <QApplication>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTimer>
 #include <QStringList>
+#include <rmodel_command_service.h>
 
 typedef enum _ProblemTreeColumn
 {
@@ -207,7 +210,35 @@ void ProblemTree::populate()
                 QTimer::singleShot(0, this, &ProblemTree::populate);
             });
         }
-        connect(editor, &ModalSetupWidget::changed, this, &ProblemTree::onModalSetupChanged);
+        QStringList targetDocuments;
+        for (uint id : modelIDs)
+            targetDocuments.append(session->modelCommandStamp(id).first);
+        connect(editor, &ModalSetupWidget::changed, this,
+                [this, session, targetDocuments, expected = RModelCommandService::modalParameters(setup)]
+                (const RModalSetup &value) mutable {
+            const auto selected = session->getSelectedModelIDs();
+            QStringList currentDocuments;
+            bool current = true;
+            for (uint id : selected)
+            {
+                currentDocuments.append(session->modelCommandStamp(id).first);
+                current = current && RModelCommandService::modalParameters(
+                    session->getModel(id).getProblemSetup().getModalSetup()) == expected;
+            }
+            if (!current || currentDocuments != targetDocuments)
+            {
+                QTimer::singleShot(0, this, &ProblemTree::populate);
+                return;
+            }
+            QString failure;
+            if (session->getModelCommandHost()->configureModal(selected, value, &failure))
+                expected = RModelCommandService::modalParameters(value);
+            else
+            {
+                QMessageBox::warning(this, tr("Modal configuration"), failure);
+                QTimer::singleShot(0, this, &ProblemTree::populate);
+            }
+        });
         connect(editor, &ModalSetupWidget::draftStateChanged, this, &ProblemTree::onModalDraftStateChanged);
         return editor;
     };
@@ -222,17 +253,31 @@ void ProblemTree::populate()
     }
     else if (modelIDs.size() > 1)
     {
+        const auto &initial = session->getModel(modelIDs.first()).getProblemSetup().getModalSetup();
+        const auto settings = RModelCommandService::modalParameters(initial);
         bool allModal = true;
+        bool sameSettings = true;
         for (const uint id : modelIDs)
-            allModal = allModal && (Application::instance()->getSession()->getModel(id).getProblemTaskTree().getProblemTypeMask() & R_PROBLEM_STRESS_MODAL);
-        QTreeWidgetItem *item = new QTreeWidgetItem(this);
-        item->setText(PROBLEM_TREE_COLUMN_1, allModal
-            ? tr("Modal changes apply to all %1 selected models.").arg(modelIDs.size())
-            : tr("Select models that all support modal analysis to edit them together."));
-        if (allModal)
+        {
+            const auto &model = session->getModel(id);
+            allModal = allModal && (model.getProblemTaskTree().getProblemTypeMask() & R_PROBLEM_STRESS_MODAL);
+            sameSettings = sameSettings &&
+                RModelCommandService::modalParameters(model.getProblemSetup().getModalSetup()) == settings;
+        }
+        QString message;
+        if (!allModal)
+            message = tr("Select models with modal analysis to edit them together.");
+        else if (!sameSettings)
+            message = tr("Different modal settings.\nSelect one model to edit.");
+        else
+            message = tr("Modal changes apply to all %1 selected models.").arg(modelIDs.size());
+        auto *hint = new QLabel(message);
+        hint->setWordWrap(true);
+        this->setItemWidget(new QTreeWidgetItem(this), PROBLEM_TREE_COLUMN_1, hint);
+        if (allModal && sameSettings)
         {
             auto *row = new QTreeWidgetItem(this);
-            auto *editor = createModalEditor(session->getModel(modelIDs[0]).getProblemSetup().getModalSetup());
+            auto *editor = createModalEditor(initial);
             this->setItemWidget(row, PROBLEM_TREE_COLUMN_1, editor);
         }
         restoreEditorFocus();
@@ -256,12 +301,51 @@ void ProblemTree::populate()
         return;
     }
 
-    if (RProblem::getTimeSolverEnabled(rModel.getProblemTaskTree().getProblemTypeMask()))
+    const auto &setup = rModel.getProblemSetup();
+    const bool nativePiezo = setup.getStructuralPiezoAxialSetup().enabled
+        || setup.getStructuralPiezoLayeredSetup().enabled;
+    if (nativePiezo)
+    {
+        auto *panel = new QWidget(this);
+        auto *layout = new QVBoxLayout(panel);
+        const auto &dynamics = setup.getStructuralDynamicsSetup();
+        auto *summary = new QLabel(tr("Native piezo dynamics\n%1 FE steps · %2 s per step")
+            .arg(dynamics.getNSteps()).arg(dynamics.getTimeStep(), 0, 'g', 15), panel);
+        const auto &times = rModel.getTimeSolver().getTimes();
+        if (!times.empty())
+            summary->setText(summary->text() + tr("\nInitial state: %1 s\nTargets: %2 to %3 s")
+                .arg(times.front() - dynamics.getTimeStep(), 0, 'g', 15)
+                .arg(times.front(), 0, 'g', 15).arg(times.back(), 0, 'g', 15));
+        summary->setObjectName("nativePiezoTimeSummary");
+        summary->setWordWrap(true);
+        layout->addWidget(summary);
+        auto *open = new QPushButton(tr("Open Piezo control"), panel);
+        open->setObjectName("openPiezoControl");
+        layout->addWidget(open);
+        connect(open, &QPushButton::clicked, this, [this] {
+            if (auto *workflow = this->window()->findChild<WorkflowWidget *>())
+                workflow->showPiezoControl();
+        });
+        this->setItemWidget(new QTreeWidgetItem(this), PROBLEM_TREE_COLUMN_1, panel);
+    }
+    else if (RProblem::getTimeSolverEnabled(rModel.getProblemTaskTree().getProblemTypeMask()))
     {
         QTreeWidgetItem *itemTimeSolver = new QTreeWidgetItem(this);
         TimeSolverSetupWidget *timeSolverWidget = new TimeSolverSetupWidget(rModel.getTimeSolver());
         this->setItemWidget(itemTimeSolver,PROBLEM_TREE_COLUMN_1,timeSolverWidget);
-        QObject::connect(timeSolverWidget,&TimeSolverSetupWidget::changed,this,&ProblemTree::onTimeSolverChanged);
+        connect(timeSolverWidget, &TimeSolverSetupWidget::changed, this,
+                [this, itemTimeSolver, timeSolverWidget](const RTimeSolver &timeSolver)
+        {
+            // An item widget's layout is independent of the view's cached row height.
+            timeSolverWidget->layout()->invalidate();
+            const QSize hint(0, timeSolverWidget->layout()->sizeHint().height());
+            if (itemTimeSolver->sizeHint(PROBLEM_TREE_COLUMN_1) != hint)
+            {
+                itemTimeSolver->setSizeHint(PROBLEM_TREE_COLUMN_1, hint);
+                this->scheduleDelayedItemsLayout();
+            }
+            this->onTimeSolverChanged(timeSolver);
+        });
     }
 
     if (rModel.getProblemTaskTree().getProblemTypeMask() & R_PROBLEM_STRESS_MODAL)
@@ -371,19 +455,6 @@ void ProblemTree::onTimeSolverChanged(const RTimeSolver &timeSolver)
     {
         Application::instance()->getSession()->getModel(modelIDs[i]).setTimeSolver(timeSolver);
         Application::instance()->getSession()->setProblemChanged(modelIDs[i]);
-    }
-}
-
-void ProblemTree::onModalSetupChanged(const RModalSetup &modalSetup)
-{
-    auto *session = Application::instance()->getSession();
-    const QList<uint> modelIDs = session->getSelectedModelIDs();
-    QString failure;
-    if (!session->getModelCommandHost()->configureModal(modelIDs, modalSetup, &failure))
-    {
-        QMessageBox::warning(this, tr("Modal configuration"), failure);
-        QTimer::singleShot(0, this, &ProblemTree::populate);
-        return;
     }
 }
 

@@ -412,9 +412,15 @@ if ($null -eq $receipt) {
         goPermitted = $false
     }
 }
-$parent = [IO.Path]::GetDirectoryName($OutputPath)
-if (-not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
-$json = $receipt | ConvertTo-Json -Depth 20
-[IO.File]::WriteAllText($OutputPath, $json + "`n", (New-Object Text.UTF8Encoding($false)))
+function Write-JsonNoOverwrite([string]$Path, $Value) {
+    $parent = [IO.Path]::GetDirectoryName($Path)
+    if (-not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
+    $json = $Value | ConvertTo-Json -Depth 20
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($json + "`n")
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    try { $stream.Write($bytes, 0, $bytes.Length) }
+    finally { $stream.Dispose() }
+}
+Write-JsonNoOverwrite $OutputPath $receipt
 Write-Output ("{0} fileCount={1} directoryCount={2} treeDigest={3} output={4}" -f $receipt.status, $receipt.fileCount, $receipt.directoryCount, $receipt.treeDigest, $OutputPath)
 if ($receipt.status -cne 'PASS') { exit 1 }

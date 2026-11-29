@@ -5,6 +5,8 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
+#include <QDockWidget>
+#include <QScreen>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -16,6 +18,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QPointer>
 #include <QSpinBox>
@@ -75,8 +78,14 @@ WorkflowWidget::WorkflowWidget(QWidget *parent) : QWidget(parent), service(this)
     nativeJobChoice = new QComboBox;
     nativeJobChoice->setObjectName("nativeResultJobChoice");
     nativeDocumentLayout->addWidget(nativeJobChoice);
+    nativeCancelButton = new QPushButton(tr("Cancel selected native job"));
+    nativeCancelButton->setObjectName("nativeJobCancel");
+    nativeCancelButton->setEnabled(false);
+    nativeDocumentLayout->addWidget(nativeCancelButton);
+    connect(nativeCancelButton, &QPushButton::clicked, this, &WorkflowWidget::cancelSelectedNativeJob);
     nativeRecoveryButton = new QPushButton(tr("Check selected native recovery"));
     nativeRecoveryButton->setObjectName("nativeRecoveryCheck");
+    nativeRecoveryButton->setEnabled(false);
     nativeRecoveryApply = new QPushButton(tr("Approve this native recovery attempt"));
     nativeRecoveryApply->setObjectName("nativeRecoveryApply");
     nativeRecoveryApply->setEnabled(false);
@@ -100,6 +109,7 @@ WorkflowWidget::WorkflowWidget(QWidget *parent) : QWidget(parent), service(this)
     connect(nativeJobChoice, &QComboBox::currentIndexChanged, this, [this] {
         nativeRecoveryPreviewId.clear(); nativeRecoveryJobId.clear();
         nativeRecoveryApply->setEnabled(false);
+        updateNativeJobActions();
         documentNativeResults->setArtifact(nativeJobChoice->currentData().toString(), {}, nativeJobChoice->currentText());
     });
     nativeJobTimer.setInterval(1000);
@@ -418,6 +428,25 @@ WorkflowWidget::WorkflowWidget(QWidget *parent) : QWidget(parent), service(this)
     moduleButton->setMenu(moduleMenu);
     pages->setCornerWidget(moduleButton, Qt::TopRightCorner);
     setActionAvailability();
+}
+
+void WorkflowWidget::showPiezoControl()
+{
+    pages->setCurrentWidget(piezoWorkbench);
+    for (QWidget *ancestor = parentWidget(); ancestor; ancestor = ancestor->parentWidget())
+        if (auto *dock = qobject_cast<QDockWidget *>(ancestor))
+        {
+            const QRect available = dock->window()->screen()->availableGeometry().adjusted(16, 32, -16, -16);
+            if (available.isValid() && (dock->width() < 680 || dock->height() < 360))
+            {
+                if (!dock->isFloating()) dock->setFloating(true);
+                const QSize size = QSize(880, 650).boundedTo(available.size());
+                dock->setGeometry(QRect(available.center() - QPoint(size.width()/2, size.height()/2), size));
+            }
+            dock->show();
+            dock->raise();
+            break;
+        }
 }
 
 void WorkflowWidget::setSession(Session *value)
@@ -1162,7 +1191,7 @@ void WorkflowWidget::refreshNativeJobs()
         }
         else if (state == "failed" || state == "cancelled" || state == "interrupted")
         {
-            // Terminal failures never enter the accepted-result binder.
+            if (piezoWorkbench) piezoWorkbench->reportUnsuccessfulNativeJob(job);
             pendingPiezoResultJobs.remove(id);
             pendingPiezoResultFailures.remove(id);
         }
@@ -1183,9 +1212,12 @@ void WorkflowWidget::refreshNativeJobs()
     {
         const auto job = value.toObject();
         const QString state = job.value("state").toString();
-        if (state != "succeeded" && state != "running" && state != "cancelling" && state != "interrupted") continue;
         const QString id = job.value("jobId").toString();
-        nativeJobChoice->addItem(tr("%1 · %2").arg(id.left(8), state), id);
+        if (id.isEmpty()) continue;
+        const QString source = QFileInfo(job.value("sourceModelFileRef").toString()).fileName();
+        const QString caption = source.isEmpty() ? id : tr("%1 · %2").arg(source, id);
+        nativeJobChoice->addItem(tr("%1 · %2").arg(caption, state), id);
+        nativeJobChoice->setItemData(nativeJobChoice->count() - 1, state, Qt::UserRole + 1);
         if (id == selected) nativeJobChoice->setCurrentIndex(nativeJobChoice->count() - 1);
     }
     const QString current = nativeJobChoice->currentData().toString();
@@ -1195,6 +1227,34 @@ void WorkflowWidget::refreshNativeJobs()
         nativeRecoveryApply->setEnabled(false);
         documentNativeResults->setArtifact(current, {}, nativeJobChoice->currentText());
     }
+    updateNativeJobActions();
+}
+
+void WorkflowWidget::updateNativeJobActions()
+{
+    const auto state = nativeJobChoice->currentData(Qt::UserRole + 1).toString();
+    nativeCancelButton->setEnabled(state == "queued" || state == "running");
+    nativeRecoveryButton->setEnabled(state == "interrupted");
+}
+
+void WorkflowWidget::cancelSelectedNativeJob()
+{
+    if (!nativeCancelButton->isEnabled()) return;
+    const QString jobId = nativeJobChoice->currentData().toString();
+    if (jobId.isEmpty()) return;
+    QMessageBox confirmation(QMessageBox::Question, tr("Cancel native job"),
+        tr("Cancel this job?\n%1").arg(nativeJobChoice->currentText()),
+        QMessageBox::Yes | QMessageBox::No, this);
+    confirmation.setTextFormat(Qt::PlainText);
+    confirmation.setDefaultButton(QMessageBox::No);
+    if (confirmation.exec() != QMessageBox::Yes) return;
+
+    QString error;
+    const bool requested = SolverManager::getInstance().cancelJob(jobId, &error);
+    refreshNativeJobs();
+    nativeRecoveryStatus->setText(requested
+        ? tr("Cancellation requested for job %1.").arg(jobId)
+        : tr("Could not cancel job %1. %2").arg(jobId, error));
 }
 
 void WorkflowWidget::checkNativeRecovery()

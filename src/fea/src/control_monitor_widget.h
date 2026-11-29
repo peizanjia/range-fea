@@ -32,6 +32,7 @@ private:
     QLabel *status;
     QComboBox *sensor, *actuator, *timeRange;
     QPushButton *hold;
+    QPushButton *exportButton;
     ControlTraceCanvas *canvas;
     bool faulted = false;
     void poll();

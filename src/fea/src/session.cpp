@@ -9,9 +9,11 @@
 #include <QMutexLocker>
 #include <QThread>
 #include <QScopeGuard>
+#include <QScopedValueRollback>
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QFile>
+#include <QTemporaryFile>
 #include <algorithm>
 #include <limits>
 
@@ -26,9 +28,12 @@
 #include "application.h"
 #include "model_io.h"
 #include "model_command_host.h"
+#include "trusted_artifact_paths.h"
 
 namespace
 {
+thread_local QString projectModelPublication;
+
 QString normalizedPath(const QString &path)
 {
     if (path.isEmpty()) return {};
@@ -63,13 +68,18 @@ QJsonArray sourceArtifactsJson(const QVector<RProjectCatalog::SourceArtifact> &a
     return result;
 }
 
-QString publicationFileHash(const QString &path)
+QString openedFileHash(QFile &file)
 {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return {};
+    if (!file.seek(0)) return {};
     QCryptographicHash hash(QCryptographicHash::Sha256);
     if (!hash.addData(&file)) return {};
     return QString::fromLatin1(hash.result().toHex());
+}
+
+QString publicationFileHash(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? openedFileHash(file) : QString();
 }
 
 bool publicationFilesMatch(const RProjectCatalog::SourceBinding &binding)
@@ -78,6 +88,48 @@ bool publicationFilesMatch(const RProjectCatalog::SourceBinding &binding)
     for (const auto &artifact : binding.sourceArtifacts)
         if (publicationFileHash(artifact.path) != artifact.sha256) return false;
     return true;
+}
+
+RProjectCatalog::SourceBinding savedSource(const RProjectCatalog::Document &document)
+{
+    return {document.sourcePath, document.resolvedSourcePath, document.sourceArtifacts, document.savedArtifactHash};
+}
+
+bool readRegisteredModel(Model &model, const QString &path, const QString &root,
+                         const QString &expectedHash, QString &error)
+{
+    QString openedPath;
+    auto source = TrustedArtifactPaths::openFileUnderRoot(path, root, &openedPath, &error, true);
+    if (!source || !samePath(path, openedPath)) return false;
+
+    QTemporaryFile copy;
+    if (!copy.open())
+    {
+        error = copy.errorString();
+        return false;
+    }
+    const qint64 size = source->size();
+    qint64 remaining = size;
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    while (remaining > 0)
+    {
+        const QByteArray chunk = source->read(qMin(remaining, qint64(1024 * 1024)));
+        if (chunk.isEmpty() || copy.write(chunk) != chunk.size()) return false;
+        hash.addData(chunk);
+        remaining -= chunk.size();
+    }
+    if (source->size() != size || QString::fromLatin1(hash.result().toHex()) != expectedHash || !copy.flush())
+        return false;
+    try
+    {
+        model.readFromVerifiedFile(path, copy);
+        return true;
+    }
+    catch (const RError &failure)
+    {
+        error = failure.getMessage();
+        return false;
+    }
 }
 
 }
@@ -587,7 +639,8 @@ QString Session::projectDocumentLabel(const QString &baseName) const
 
 void Session::attachProjectDocument(uint modelID, const QString &runtimeIdentity,
                                     const std::optional<RProjectCatalog::SourceBinding> &sourceBinding,
-                                    const QString &unverifiedSourcePath)
+                                    const QString &unverifiedSourcePath,
+                                    const RProjectCatalog::DocumentInstanceLeasePtr &lease)
 {
     ProjectDocumentBinding binding;
     binding.catalogAcceptedRuntimeRevision = this->modelCommandStamp(modelID).second;
@@ -610,6 +663,11 @@ void Session::attachProjectDocument(uint modelID, const QString &runtimeIdentity
 
     Model &model = this->getModel(modelID);
     binding.label = this->projectDocumentLabel(model.getName());
+    if (lease)
+    {
+        binding.instanceLease = lease;
+        binding.persistentDocumentId = lease->persistentDocumentId();
+    }
     if (sourceBinding && !model.getFileName().isEmpty()
         && samePath(model.getFileName(), sourceBinding->logicalSourcePath))
     {
@@ -954,6 +1012,107 @@ QJsonObject Session::projectContext() const
                 {QStringLiteral("error"), error}};
     context.insert(QStringLiteral("availability"), QStringLiteral("available"));
     return context;
+}
+
+uint Session::findOpenProjectModel(const QString &persistentDocumentId) const
+{
+    for (auto binding = projectDocuments.cbegin(); binding != projectDocuments.cend(); ++binding)
+    {
+        if (binding->persistentDocumentId != persistentDocumentId) continue;
+        const uint id = findModelByCommandIdentity(binding.key());
+        if (id != RConstants::eod) return id;
+    }
+    return RConstants::eod;
+}
+
+bool Session::openProjectDocument(const QString &projectId, const QString &persistentDocumentId,
+                                  bool frozenCopy, QString *error, const QJsonObject &expectedDocument)
+{
+    if (error) error->clear();
+    const auto reject = [error](const QString &message) {
+        if (error) *error = message;
+        return false;
+    };
+    if (QThread::currentThread() != thread() || ModelCommandHost::isMutationBlocked())
+        return reject(tr("The document session is busy. Try opening the model again."));
+    if (!projectCatalog || projectCatalog->projectId() != projectId)
+        return reject(tr("The project workspace changed. Reopen the project model list."));
+
+    QString detail;
+    const auto document = projectCatalog->document(persistentDocumentId, &detail);
+    if (!document || document->tombstone)
+        return reject(detail.isEmpty() ? tr("This model is no longer registered in the project.") : detail);
+    const auto selectOnly = [this](uint id) {
+        for (uint selected : getSelectedModelIDs())
+            if (selected != id) setModelSelected(selected, false);
+        setModelSelected(id, true);
+    };
+    if (!frozenCopy)
+    {
+        const uint id = findOpenProjectModel(persistentDocumentId);
+        if (id != RConstants::eod)
+        {
+            selectOnly(id);
+            return true;
+        }
+    }
+
+    Model model;
+    std::optional<RProjectCatalog::SourceBinding> actual;
+    if (frozenCopy)
+    {
+        if (document->snapshotRelativePath.isEmpty())
+            return reject(tr("This model has no frozen snapshot."));
+        if (!expectedDocument.isEmpty()
+            && (expectedDocument.value("modelSha256").toString() != document->modelSha256
+                || expectedDocument.value("snapshotSourceRevision").toString() != document->snapshotSourceRevision))
+            return reject(tr("The frozen snapshot changed. Refresh the project model list."));
+        const QString workspace = projectCatalog->workspace();
+        const QString path = QDir(workspace).filePath(document->snapshotRelativePath);
+        if (!readRegisteredModel(model, path, workspace, document->modelSha256, detail))
+            return reject(tr("The frozen snapshot is missing or differs from the recorded file."));
+        model.setName(tr("%1 (snapshot copy)").arg(document->label));
+    }
+    else
+    {
+        if (!expectedDocument.isEmpty()
+            && (expectedDocument.value("sourceRevision").toString() != document->sourceRevision
+                || expectedDocument.value("sourcePath").toString() != document->sourcePath
+                || expectedDocument.value("resolvedSourcePath").toString() != document->resolvedSourcePath
+                || expectedDocument.value("sourceArtifacts").toArray() != sourceArtifactsJson(document->sourceArtifacts)
+                || expectedDocument.value("savedArtifactHash").toString() != document->savedArtifactHash
+                || expectedDocument.value("dirty").toBool() != document->dirty))
+            return reject(tr("The registered source changed. Refresh the project model list."));
+        if (document->sourcePath.isEmpty())
+            return reject(tr("This model has no saved source. Use its frozen snapshot if one is available."));
+        if (!QFileInfo(document->sourcePath).isFile())
+            return reject(tr("The registered source is missing. Restore it at the displayed path or open a frozen copy."));
+        actual = RProjectCatalog::resolveSourceBinding(document->sourcePath, &detail);
+        if (!actual || *actual != savedSource(*document))
+            return reject(tr("The registered source has changed on disk. Open a frozen copy to recover the recorded model."));
+        if (!readRegisteredModel(model, actual->resolvedSourcePath, QFileInfo(actual->resolvedSourcePath).absolutePath(),
+                                 actual->savedArtifactHash, detail))
+            return reject(detail.isEmpty() ? tr("The registered source changed while it was being opened.") : detail);
+        if (document->dirty)
+            model.setName(tr("%1 (saved copy)").arg(document->label));
+        else
+        {
+            model.setFileName(document->sourcePath);
+            model.setLoadedSourceBinding(*actual);
+        }
+    }
+
+    if (frozenCopy || document->dirty)
+    {
+        model.setFileName(QString());
+        model.clearLoadedSourceBinding();
+    }
+    const QString opened = addModelInternal(model, actual, &detail, &*document);
+    const uint id = findModelByCommandIdentity(opened);
+    if (id == RConstants::eod)
+        return reject(detail.isEmpty() ? tr("The project model could not be opened.") : detail);
+    selectOnly(id);
+    return true;
 }
 
 QJsonObject Session::projectDraftMetadata(const ProjectDocumentBinding &binding) const
@@ -2146,6 +2305,7 @@ bool Session::acceptSolverResult(const QPair<QString, quint64> &sourceStamp,
         candidate.storeCurentVersion(Application::instance()->getApplicationSettings()->getNHistoryRecords(),
                                     tr("Accept solver result"));
         candidate.update(result);
+        candidate.markResultsCurrent();
         candidate.setFileName(sourcePath);
         models.swap(nextModels);
     }
@@ -2238,6 +2398,7 @@ bool Session::isVerifiedArtifactPublication(uint modelId) const
 {
     return QThread::currentThread() == thread()
         && (isVerifiedMeshPublication(modelId)
+            || (!projectModelPublication.isEmpty() && projectModelPublication == modelCommandStamp(modelId).first)
             || verifiedNativeResultPublicationIdentities.contains(modelCommandStamp(modelId).first));
 }
 
@@ -2406,8 +2567,9 @@ void Session::addModel(const Model &model,
     this->addModelInternal(model, sourceBinding);
 }
 
-void Session::addModelInternal(const Model &model,
-                               const std::optional<RProjectCatalog::SourceBinding> &sourceBinding)
+QString Session::addModelInternal(const Model &model,
+                                  const std::optional<RProjectCatalog::SourceBinding> &sourceBinding,
+                                  QString *immediateError, const RProjectCatalog::Document *projectDocument)
 {
     R_LOG_TRACE_IN;
     auto detachedCopy = [&model] {
@@ -2417,21 +2579,31 @@ void Session::addModelInternal(const Model &model,
     };
     if (QThread::currentThread() != thread())
     {
+        if (immediateError)
+        {
+            *immediateError = tr("Project models must be opened on the document thread.");
+            R_LOG_TRACE_RETURN(QString());
+        }
         const auto copy = detachedCopy();
         QMetaObject::invokeMethod(this, [this, copy, sourceBinding] {
             this->addModelInternal(*copy, sourceBinding);
         }, Qt::QueuedConnection);
         R_LOG_TRACE_OUT;
-        return;
+        return {};
     }
     if (!this->trylock())
     {
+        if (immediateError)
+        {
+            *immediateError = tr("The document session is busy. Try opening the model again.");
+            R_LOG_TRACE_RETURN(QString());
+        }
         const auto copy = detachedCopy();
         QTimer::singleShot(10, this, [this, copy, sourceBinding] {
             this->addModelInternal(*copy, sourceBinding);
         });
         R_LOG_TRACE_OUT;
-        return;
+        return {};
     }
     auto unlockOnFailure = qScopeGuard([this] { this->unlock(); });
     // Model snapshots omit history. QList growth may invoke those copy
@@ -2452,32 +2624,84 @@ void Session::addModelInternal(const Model &model,
     const auto &meshAfter = nextModels.last().getProblemSetup().getMeshSetup();
     const bool nativeMeshDefaultsChanged = meshAfter.getMinEdgeLength() != minimumEdgeBefore
                                           || meshAfter.getMaxEdgeLength() != maximumEdgeBefore;
-    QString runtimeIdentity;
+    const QString runtimeIdentity = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    RProjectCatalog::DocumentInstanceLeasePtr lease;
+    const bool projectCopy = projectDocument && (!sourceBinding || projectDocument->dirty);
+    if (projectDocument)
+    {
+        const auto current = projectCatalog->document(projectDocument->persistentDocumentId, immediateError);
+        if (!current || current->tombstone
+            || current->sourceRevision != projectDocument->sourceRevision
+            || current->dirty != projectDocument->dirty
+            || (sourceBinding && (*sourceBinding != savedSource(*current) || !publicationFilesMatch(*sourceBinding)))
+            || (!sourceBinding && (current->modelSha256 != projectDocument->modelSha256
+                                  || current->snapshotSourceRevision != projectDocument->snapshotSourceRevision)))
+        {
+            if (immediateError->isEmpty()) *immediateError = tr("The project model changed before it could be opened.");
+            R_LOG_TRACE_RETURN(QString());
+        }
+        QString targetId = current->persistentDocumentId;
+        if (projectCopy)
+        {
+            targetId = projectCatalog->createCopy(targetId, projectDocumentLabel(model.getName()), immediateError);
+            if (targetId.isEmpty()) R_LOG_TRACE_RETURN(QString());
+        }
+        lease = projectCatalog->acquireDocumentInstance(targetId,
+            {runtimeIdentity, commandHost->sessionEpoch(), 0}, immediateError);
+        if (!lease) R_LOG_TRACE_RETURN(QString());
+        if (!projectCopy)
+        {
+            const auto locked = projectCatalog->document(targetId, immediateError);
+            if (!locked || locked->tombstone || locked->dirty || locked->sourceRevision != current->sourceRevision
+                || *sourceBinding != savedSource(*locked))
+            {
+                if (immediateError->isEmpty()) *immediateError = tr("The registered source changed while acquiring its owner lock.");
+                R_LOG_TRACE_RETURN(QString());
+            }
+        }
+    }
     {
         QMutexLocker stampGuard(&this->commandStampMutex);
         auto nextStamps = this->commandStamps;
-        runtimeIdentity = QUuid::createUuid().toString(QUuid::WithoutBraces);
         nextStamps.append({runtimeIdentity, 0});
         this->models.swap(nextModels);
         this->commandStamps.swap(nextStamps);
     }
-    this->unlock();
-    unlockOnFailure.dismiss();
     const uint modelID = this->findModelByCommandIdentity(runtimeIdentity);
     if (modelID == RConstants::eod)
     {
         R_LOG_TRACE_OUT;
-        return;
+        return {};
     }
-    const QString unverifiedSourcePath = sourceBinding ? QString() : model.getFileName();
-    this->attachProjectDocument(modelID, runtimeIdentity, sourceBinding, unverifiedSourcePath);
+    if (projectDocument)
+    {
+        this->attachProjectDocument(modelID, runtimeIdentity, projectCopy ? std::nullopt : sourceBinding, {}, lease);
+        const auto binding = projectDocuments.constFind(runtimeIdentity);
+        if (binding == projectDocuments.cend() || binding->persistenceUnavailable || binding->sourceConflict
+            || binding->catalogRevisionConflict)
+        {
+            *immediateError = binding != projectDocuments.cend() && !binding->persistenceMessage.isEmpty()
+                            ? binding->persistenceMessage : tr("The project could not register the opened model.");
+            projectDocuments.remove(runtimeIdentity);
+            QMutexLocker stampGuard(&commandStampMutex);
+            models.swap(nextModels);
+            commandStamps.removeLast();
+            R_LOG_TRACE_RETURN(QString());
+        }
+    }
+    this->unlock();
+    unlockOnFailure.dismiss();
+    if (!projectDocument)
+        this->attachProjectDocument(modelID, runtimeIdentity, sourceBinding, sourceBinding ? QString() : model.getFileName());
     // Mesh input caches may also fill native edge-length defaults. Preserve
     // that legacy normalization, but do not call its changed accepted values
     // a clean copy of the saved source.
-    if (sourceBinding && (nativeMeshDefaultsChanged || model.hasNativeReadNormalization()))
+    if (sourceBinding && !projectCopy && (nativeMeshDefaultsChanged || model.hasNativeReadNormalization()))
         this->invalidateModelCommands(modelID);
+    const QScopedValueRollback<QString> publication(projectModelPublication, projectDocument ? runtimeIdentity : QString());
     emit this->modelAdded(modelID);
     R_LOG_TRACE_OUT;
+    return runtimeIdentity;
 }
 
 void Session::setModel(uint position, const Model &model)
@@ -2491,6 +2715,61 @@ void Session::setModel(uint position, const Model &model)
     }
     this->setModelChanged(position);
     R_LOG_TRACE_OUT;
+}
+
+bool Session::publishGeneratedMesh(const QPair<QString, quint64> &sourceStamp, const QString &sessionEpoch,
+                                   const Model &mesh, QString *error)
+{
+    const auto reject = [error](const QString &message)
+    {
+        if (error) *error = message;
+        return false;
+    };
+    if (QThread::currentThread() != this->thread() || !this->trylock(0))
+        return reject(tr("The session is busy and could not accept the generated mesh."));
+
+    uint modelID;
+    {
+        const auto unlock = qScopeGuard([this] { this->unlock(); });
+        modelID = this->findModelByCommandIdentity(sourceStamp.first);
+        if (sourceStamp.first.isEmpty() || modelID == RConstants::eod ||
+            this->modelCommandStamp(modelID) != sourceStamp ||
+            this->getModelCommandHost()->sessionEpoch() != sessionEpoch ||
+            this->getModel(modelID).getFileName() != mesh.getFileName())
+            return reject(tr("The source model changed or closed while generating the mesh."));
+        try
+        {
+            QList<Model> nextModels(this->models);
+            nextModels.detach();
+            for (qsizetype index = 0; index < nextModels.size(); ++index)
+                nextModels[index].copyHistoryFrom(this->models.at(index));
+            Model &replacement = nextModels[int(modelID)];
+            QHash<uint, bool> visibilityByGroup;
+            for (uint index = 0; index < replacement.getNElementGroups(); ++index)
+            {
+                const auto *group = replacement.getElementGroupPtr(index);
+                if (group->getPhysicalId() != 0)
+                    visibilityByGroup.insert(group->getPhysicalId(), group->getData().getVisible());
+            }
+            replacement.storeCurentVersion(Application::instance()->getApplicationSettings()->getNHistoryRecords(),
+                                             tr("Generate 3D mesh"));
+            replacement = mesh;
+            for (uint index = 0; index < replacement.getNElementGroups(); ++index)
+            {
+                auto *group = replacement.getElementGroupPtr(index);
+                const auto found = visibilityByGroup.constFind(group->getPhysicalId());
+                if (found != visibilityByGroup.cend())
+                    group->getData().setVisible(found.value());
+            }
+            this->models.swap(nextModels);
+        }
+        catch (...)
+        {
+            return reject(tr("The generated mesh could not be prepared for the model."));
+        }
+    }
+    this->setModelInputsChanged(modelID);
+    return true;
 }
 
 void Session::removeModel(uint position)
@@ -2874,6 +3153,12 @@ void Session::setModelChanged(uint modelID)
     R_LOG_TRACE_OUT;
 }
 
+void Session::setModelInputsChanged(uint modelID)
+{
+    this->getModel(modelID).markResultInputsChanged();
+    this->setModelChanged(modelID);
+}
+
 void Session::setModelRenamed(uint modelID)
 {
     R_LOG_TRACE_IN;
@@ -2884,6 +3169,7 @@ void Session::setModelRenamed(uint modelID)
 void Session::setProblemChanged(uint modelID)
 {
     R_LOG_TRACE_IN;
+    this->getModel(modelID).markResultInputsChanged();
     emit this->problemChanged(modelID);
     R_LOG_TRACE_OUT;
 }
@@ -2891,6 +3177,7 @@ void Session::setProblemChanged(uint modelID)
 void Session::setProblemSelectionChanged(uint modelID)
 {
     R_LOG_TRACE_IN;
+    this->getModel(modelID).markResultInputsChanged();
     emit this->problemSelectionChanged(modelID);
     R_LOG_TRACE_OUT;
 }
@@ -2905,6 +3192,7 @@ void Session::setResultsChanged(uint modelID)
 void Session::setBoundaryConditionChanged(uint modelID, REntityGroupType elementGrpType, uint entityID)
 {
     R_LOG_TRACE_IN;
+    this->getModel(modelID).markResultInputsChanged();
     emit this->boundaryConditionChanged(modelID,elementGrpType,entityID);
     R_LOG_TRACE_OUT;
 }
@@ -2912,6 +3200,7 @@ void Session::setBoundaryConditionChanged(uint modelID, REntityGroupType element
 void Session::setInitialConditionChanged(uint modelID, REntityGroupType elementGrpType, uint entityID)
 {
     R_LOG_TRACE_IN;
+    this->getModel(modelID).markResultInputsChanged();
     emit this->initialConditionChanged(modelID,elementGrpType,entityID);
     R_LOG_TRACE_OUT;
 }
@@ -2919,6 +3208,7 @@ void Session::setInitialConditionChanged(uint modelID, REntityGroupType elementG
 void Session::setEnvironmentConditionChanged(uint modelID, REntityGroupType elementGrpType, uint entityID)
 {
     R_LOG_TRACE_IN;
+    this->getModel(modelID).markResultInputsChanged();
     emit this->environmentConditionChanged(modelID,elementGrpType,entityID);
     R_LOG_TRACE_OUT;
 }
@@ -2926,6 +3216,7 @@ void Session::setEnvironmentConditionChanged(uint modelID, REntityGroupType elem
 void Session::setMaterialChanged(uint modelID, REntityGroupType elementGrpType, uint entityID)
 {
     R_LOG_TRACE_IN;
+    this->getModel(modelID).markResultInputsChanged();
     emit this->materialChanged(modelID,elementGrpType,entityID);
     R_LOG_TRACE_OUT;
 }

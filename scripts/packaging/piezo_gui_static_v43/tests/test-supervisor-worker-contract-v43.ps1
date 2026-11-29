@@ -213,7 +213,13 @@ try {
     $manifestTypeMutations = @(
         [pscustomobject]@{ label = 'numeric-no-go'; apply = { param($value) $value.goPermitted = 0 } },
         [pscustomobject]@{ label = 'numeric-action'; apply = { param($value) $value.productActions.guiLaunched = 0 } },
-        [pscustomobject]@{ label = 'numeric-workflow-boundary'; apply = { param($value) $value.workflowBoundary.goSealRequiredBeforeAnyProductAction = 1 } }
+        [pscustomobject]@{ label = 'numeric-workflow-boundary'; apply = { param($value) $value.workflowBoundary.goSealRequiredBeforeAnyProductAction = 1 } },
+        [pscustomobject]@{ label = 'array-install-root'; apply = { param($value) $value.installBinding.installRoot = @($value.installBinding.installRoot) } },
+        [pscustomobject]@{ label = 'array-inventory-pin'; apply = { param($value) $value.installBinding.inventoryReportSha256 = @($value.installBinding.inventoryReportSha256) } },
+        [pscustomobject]@{ label = 'array-source-pin'; apply = { param($value) $value.sourceAndAuthorityPins.sourceTreeSha256 = @($value.sourceAndAuthorityPins.sourceTreeSha256) } },
+        [pscustomobject]@{ label = 'array-root-commit'; apply = { param($value) $value.sourceAndAuthorityPins.rootCommit = @($value.sourceAndAuthorityPins.rootCommit) } },
+        [pscustomobject]@{ label = 'array-install-binding'; apply = { param($value) $value.installBinding = @($value.installBinding) } },
+        [pscustomobject]@{ label = 'array-source-pins'; apply = { param($value) $value.sourceAndAuthorityPins = @($value.sourceAndAuthorityPins) } }
     )
     foreach ($mutation in $manifestTypeMutations) {
         $mutant = ($binding.manifest | ConvertTo-Json -Depth 30 | ConvertFrom-Json -ErrorAction Stop)

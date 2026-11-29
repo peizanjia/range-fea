@@ -1,6 +1,8 @@
 #include <QtTest>
 #include <QTemporaryDir>
 #include <rpiezo_experiment_service.h>
+#include <rpiezo_agent_contract.h>
+#include <rmodel_command_service.h>
 #include <rstructural_piezo_layered_model_adapter.h>
 #include <limits>
 #include <rbl_error.h>
@@ -16,6 +18,9 @@ QJsonObject recipe(const RModel &m) {auto r=RPiezoExperimentService::exampleReci
 class TestPiezoExperimentService:public QObject {
     Q_OBJECT
 private slots:
+    void agentContractRoundtrip_data();void agentContractRoundtrip();
+    void agentContractRejectsUnsafeAndMalformedRecipes();
+    void agentModalInspectionIsExplicitAndPure();
     void actualSourceAndMass();void selectedContinuousElectrodes();void legacyReplacement();void invalid_data();void invalid();
     void templates_data();void templates();void binding();void persistence_data();void persistence();void sourceRecipeRoundtrip();
 };
@@ -53,5 +58,55 @@ void TestPiezoExperimentService::binding() {auto m=source();auto p=RPiezoExperim
 void TestPiezoExperimentService::persistence_data() {QTest::addColumn<bool>("binary");QTest::newRow("RAM")<<false;QTest::newRow("RBM")<<true;}
 void TestPiezoExperimentService::persistence() {QFETCH(bool,binary);QTemporaryDir dir;QVERIFY(dir.isValid());auto m=source();auto p=RPiezoExperimentService::preview(m,recipe(m));QVERIFY(p.valid);auto path=dir.filePath("experiment."+RModel::getDefaultFileExtension(binary));p.candidate.write(path,false);RModel restored;restored.read(path);const auto &s=restored.getProblemSetup().getStructuralPiezoLayeredSetup();s.validate(restored);QCOMPARE(s.sourceFingerprint,p.candidate.getProblemSetup().getStructuralPiezoLayeredSetup().sourceFingerprint);RStructuralPiezoLayeredModelAdapter a(restored,s);QVERIFY(std::abs(a.mesh().operators.totalMass-6.9)<1e-10);}
 void TestPiezoExperimentService::sourceRecipeRoundtrip() {auto m=source();auto p=RPiezoExperimentService::preview(m,recipe(m));QVERIFY(p.valid);auto r=RPiezoExperimentService::recipeFromModel(p.candidate);QVERIFY(!r.isEmpty());auto again=RPiezoExperimentService::preview(p.candidate,r);QVERIFY2(again.valid,qPrintable(again.message));QCOMPARE(again.candidate.getProblemSetup().getStructuralPiezoLayeredSetup().identityBytes(),p.candidate.getProblemSetup().getStructuralPiezoLayeredSetup().identityBytes());}
+void TestPiezoExperimentService::agentContractRoundtrip_data() {
+    QTest::addColumn<QString>("family");for(const auto *name:{"axialRod","planarBeam","flatPlate","solid3D"})QTest::newRow(name)<<QString::fromLatin1(name);
+}
+void TestPiezoExperimentService::agentContractRoundtrip() {
+    QFETCH(QString,family);RModel empty;auto r=RPiezoExperimentService::exampleRecipe(empty,family);
+    QVERIFY(!r.isEmpty());r["replaceLegacyConditions"]=true;
+    const auto valid=RPiezoAgentContract::validateSourceBudget(empty,r);QVERIFY2(valid.valid,qPrintable(valid.message));
+    const auto schema=RPiezoAgentContract::recipeSchema();QCOMPARE(schema["additionalProperties"].toBool(true),false);
+    const auto catalog=RPiezoAgentContract::catalog(empty,r);QVERIFY(!catalog["nodes"].toArray().isEmpty());
+    const auto preview=RPiezoExperimentService::preview(empty,r);QVERIFY2(preview.valid,qPrintable(preview.message));
+    const auto saved=RPiezoExperimentService::recipeFromModel(preview.candidate);
+    const auto roundtrip=RPiezoAgentContract::validate(saved);QVERIFY2(roundtrip.valid,qPrintable(roundtrip.message));
+    QCOMPARE(empty.getNNodes(),0u);
+}
+void TestPiezoExperimentService::agentContractRejectsUnsafeAndMalformedRecipes() {
+    const auto good=recipe(source());QVERIFY(RPiezoAgentContract::validate(good).valid);
+    QList<QJsonObject> invalid;auto r=good;r["unknown"]=1;invalid.append(r);
+    r=good;r.remove("ports");invalid.append(r);r=good;r["dt"]=QJsonValue::Null;invalid.append(r);
+    r=good;r["dt"]=std::numeric_limits<double>::infinity();invalid.append(r);
+    r=good;auto f=r["frame"].toObject();f["script"]="run";r["frame"]=f;invalid.append(r);
+    r=good;auto u=r["units"].toObject();u["length"]="mm";r["units"]=u;invalid.append(r);
+    r=good;auto c=r["controller"].toObject();c["kind"]="external";c["external"]=QJsonObject{{"connection",QJsonObject{{"executable","/bin/true"}}}};r["controller"]=c;invalid.append(r);
+    r=good;auto e=r["excitation"].toObject();e["externalFunctions"]=QJsonArray{QJsonObject{{"sourcePath","/tmp/must-not-open.py"}}};r["excitation"]=e;invalid.append(r);
+    r=good;e=r["excitation"].toObject();e["externalSources"]=QJsonArray{QJsonObject{{"connection",QJsonObject{{"port",1234}}}}};r["excitation"]=e;invalid.append(r);
+    r=good;auto mats=r["materials"].toArray();auto mat=mats[0].toObject();mat["elasticityOrCompliance"]=QJsonArray{1};mats[0]=mat;r["materials"]=mats;invalid.append(r);
+    r=good;auto ps=r["ports"].toArray();auto port=ps[0].toObject();port["portId"]=QString(70,QChar(0x4f20));ps[0]=port;r["ports"]=ps;invalid.append(r);
+    r=good;r["steps"]=1.5;invalid.append(r);
+    r=good;mats=QJsonArray{};mat=good["materials"].toArray().first().toObject();mat["notes"]=QString(4096,'x');
+    for(int i=0;i<16;++i){mat["materialId"]=QString("material-%1").arg(i);mats.append(mat);}r["materials"]=mats;invalid.append(r);
+    for(const auto &candidate:invalid){const auto outcome=RPiezoAgentContract::validate(candidate);QVERIFY2(!outcome.valid,qPrintable(QJsonDocument(candidate).toJson()));}
+    r=good;r["template"]=QJsonObject{{"kind","cantileverBeam"},{"length",1.},{"width",.1},{"thickness",.01},{"elements",100}};
+    QVERIFY(!RPiezoAgentContract::validateSourceBudget(RModel{},r).valid);
+    r=good;ps=r["ports"].toArray();port=ps[0].toObject();port["portId"]=QString::fromUtf8("驱动 :1");ps[0]=port;r["ports"]=ps;
+    QVERIFY(RPiezoAgentContract::validate(r).valid); // Physical references still checked by Core.
+}
+void TestPiezoExperimentService::agentModalInspectionIsExplicitAndPure() {
+    auto m=source();auto r=recipe(m);const auto before=RModelCommandService::stateFingerprint(m);
+    auto controller=QJsonObject{{"kind","LQR"},{"Q",QJsonArray{QJsonArray{1.}}},{"R",QJsonArray{QJsonArray{1.}}}};
+    r["controller"]=controller;const auto original=r;
+    const auto probe=RPiezoExperimentService::modalInspectionRecipe(r);
+    QCOMPARE(r,original);QCOMPARE(probe["controller"].toObject()["kind"].toString(),QString("none"));
+    QCOMPARE(probe["replaceLegacyConditions"],r["replaceLegacyConditions"]);
+    const auto result=RPiezoAgentContract::inspectDesign(m,r);
+    QCOMPARE(result["basis"].toString(),QString("no-controller-no-damping-full-modal-probe"));
+    QCOMPARE(result["controllerCertified"].toBool(true),false);QCOMPARE(result["independentResultVerified"].toBool(true),false);
+    QVERIFY(result["freeDofs"].toInt()>0);QVERIFY(!result["modal"].toObject()["omega"].toArray().isEmpty());
+    QCOMPARE(result["controllerDimensions"].toObject()["fullModalState"].toInt(),2*result["freeDofs"].toInt());
+    QCOMPARE(RModelCommandService::stateFingerprint(m),before);
+}
+
 QTEST_APPLESS_MAIN(TestPiezoExperimentService)
 #include "tst_piezo_experiment_service.moc"

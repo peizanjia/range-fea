@@ -1,11 +1,12 @@
 #include <QtTest>
 #include <QCoreApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
-#include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -13,11 +14,13 @@
 #include <QMetaObject>
 #include <QLockFile>
 #include <QLineEdit>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QSignalSpy>
+#include <QSignalBlocker>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QPushButton>
@@ -34,24 +37,34 @@
 
 #include <rbl_job_manager.h>
 #include <rmodel_command_session.h>
+#include <rpiezo_experiment_service.h>
 
 #include "application.h"
 #include "action.h"
 #include "bc_manager_tree.h"
+#include "bc_tree.h"
 #include "ec_manager_tree.h"
 #include "ec_tree.h"
+#include "draw_engine.h"
+#include "draw_engine_line.h"
+#include "model_tree.h"
 #include "geometry_command_widget.h"
 #include "ic_manager_tree.h"
+#include "mesh_generator.h"
 #include "model_action.h"
 #include "model_action_input.h"
 #include "model_command_host.h"
 #include "model_io.h"
 #include "modal_setup_widget.h"
+#include "monitoring_points_dialog.h"
 #include "problem_selector_dialog.h"
+#include "problem_task_dialog.h"
 #include "problem_tree.h"
+#include "report_dialog.h"
 #include "session.h"
 #include "value_line_edit.h"
 #include "workflow_widget.h"
+#include "time_solver_setup_widget.h"
 
 namespace
 {
@@ -253,6 +266,241 @@ class TestProjectSession : public QObject
 {
     Q_OBJECT
 private slots:
+    void mixedModalSettingsRequireSingleModel()
+    {
+        auto *app = Application::instance();
+        auto *session = app->getSession();
+        session->addModel(modalFixture(QStringLiteral("First modal")));
+        auto other = modalFixture(QStringLiteral("Second modal"));
+        other.getProblemSetup().getModalSetup().setConvergenceValue(0.02);
+        session->addModel(other);
+        session->setModelSelected(0, true);
+        session->setModelSelected(1, true);
+        auto *tree = app->getMainWindow()->findChild<ProblemTree *>();
+        QVERIFY(tree);
+        QVERIFY(!activeProblemChild<ValueLineEdit>(tree, "modalTolerance"));
+        session->setModelSelected(1, false);
+        QVERIFY(activeProblemChild<ValueLineEdit>(tree, "modalTolerance"));
+        QCOMPARE(session->getModel(1).getProblemSetup().getModalSetup().getConvergenceValue(), 0.02);
+    }
+
+    void boundaryBulkEditPreservesOtherTargetsAndCommitsOneUndo()
+    {
+        auto *app = Application::instance();
+        auto *session = app->getSession();
+        auto model = modalFixture();
+        model.setNLines(1);
+        model.getLine(0).add(0);
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        session->addModel(model);
+        session->addModel(model);
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_HEAT));
+        session->addModel(model);
+        for (uint id = 0; id < 3; ++id)
+            session->setEntitySelected(id, R_ENTITY_GROUP_LINE, 0, true);
+
+        auto *manager = app->getMainWindow()->findChild<BCManagerTree *>();
+        QVERIFY(manager);
+        QTreeWidgetItem *weightRow = nullptr;
+        for (int row = 0; row < manager->topLevelItemCount(); ++row)
+        {
+            auto *item = manager->topLevelItem(row);
+            if (item->data(0, Qt::UserRole).toInt() == R_BOUNDARY_CONDITION_WEIGHT)
+                weightRow = item;
+        }
+        QVERIFY(weightRow);
+        weightRow->setCheckState(0, Qt::Checked);
+        const auto hasWeight = [session](uint id) {
+            return session->getModel(id).getLine(0).hasBoundaryCondition(R_BOUNDARY_CONDITION_WEIGHT);
+        };
+        QVERIFY(hasWeight(0) && hasWeight(1));
+        QVERIFY(!hasWeight(2));
+
+        const auto component = [session](uint id) -> RConditionComponent & {
+            return session->getModel(id).getLine(0).getBoundaryCondition(R_BOUNDARY_CONDITION_WEIGHT).getComponent(0);
+        };
+        component(0).add(0, 1000);
+        component(0).setEnabled(true);
+        component(1).add(0, 200);
+        component(1).add(1, 400);
+        component(1).setEnabled(true);
+        BCTree editor;
+        editor.onBcSelected(R_BOUNDARY_CONDITION_WEIGHT, true);
+        auto *value = editor.findChild<ValueLineEdit *>();
+        QVERIFY(value && value->isEnabled());
+        const uint firstDepth = session->getModel(0).getUndoStackSize();
+        const uint secondDepth = session->getModel(1).getUndoStackSize();
+        value->selectAll();
+        QTest::keyClicks(value, "500");
+        QCOMPARE(component(0).getValue(0), 1000.0);
+        QVERIFY(QMetaObject::invokeMethod(value, "editingFinished", Qt::DirectConnection));
+        QCOMPARE(component(0).getValue(0), 500.0);
+        QCOMPARE(component(1).getValue(0), 200.0);
+        QCOMPARE(component(1).getValue(1), 400.0);
+        QCOMPARE(session->getModel(0).getUndoStackSize(), firstDepth + 1);
+        QCOMPARE(session->getModel(1).getUndoStackSize(), secondDepth);
+    }
+
+    void generatedMeshPublishesOnlyForCurrentSourceAndSupportsUndo()
+    {
+        auto *app = Application::instance();
+        auto *session = app->getSession();
+        Model model;
+        model.setName(QStringLiteral("Closed shell"));
+        model.setNNodes(4);
+        model.setNSurfaces(1);
+        model.getNode(1).set(1, 0, 0);
+        model.getNode(2).set(0, 1, 0);
+        model.getNode(3).set(0, 0, 1);
+        const uint faces[4][3]{{0, 2, 1}, {0, 1, 3}, {0, 3, 2}, {1, 2, 3}};
+        for (const auto &face : faces)
+        {
+            RElement element(R_ELEMENT_TRI1);
+            for (uint i = 0; i < 3; ++i) element.setNodeId(i, face[i]);
+            model.addElement(element, true, 0);
+        }
+        session->addModel(model);
+        session->setModelSelected(0, true);
+        const double oldConstraint = session->getModel(0).getMeshInput().getVolumeConstraint();
+        constexpr double newConstraint = 0.075;
+        const QString epoch = session->getModelCommandHost()->sessionEpoch();
+        const auto makeJob = [&](const auto &stamp) {
+            auto copy = std::make_unique<Model>(session->getModel(0));
+            auto options = copy->getMeshInput();
+            options.setQualityMesh(true);
+            options.setVolumeConstraint(newConstraint);
+            copy->setMeshInput(options);
+            return new MeshGenerator(std::move(copy), stamp, epoch);
+        };
+
+        auto *staleJob = makeJob(session->modelCommandStamp(0));
+        session->invalidateModelCommands(0);
+        const auto current = session->modelCommandStamp(0);
+        QVERIFY(!waitForJob(staleJob));
+        QCOMPARE(session->modelCommandStamp(0), current);
+        QCOMPARE(session->getModel(0).getMeshInput().getVolumeConstraint(), oldConstraint);
+        QCOMPARE(session->getModel(0).getNVolumes(), 0u);
+        QCOMPARE(session->getModel(0).getUndoStackSize(), 0u);
+
+        auto *cancelled = makeJob(current);
+        cancelled->cancel();
+        QVERIFY(!waitForJob(cancelled));
+        QCOMPARE(session->modelCommandStamp(0), current);
+        QCOMPARE(session->getModel(0).getUndoStackSize(), 0u);
+
+        QVERIFY(waitForJob(makeJob(current)));
+        QCOMPARE(session->getModel(0).getMeshInput().getVolumeConstraint(), newConstraint);
+        QVERIFY(session->getModel(0).getNVolumes() > 0u);
+        QCOMPARE(session->getModel(0).getUndoStackSize(), 1u);
+        auto *actions = app->getActionList();
+        actions->processAvailability();
+        auto *undo = actions->getAction(Action::ACTION_GEOMETRY_UNDO);
+        QVERIFY(undo && undo->isEnabled());
+        undo->trigger();
+        QCOMPARE(session->getModel(0).getMeshInput().getVolumeConstraint(), oldConstraint);
+        QCOMPARE(session->getModel(0).getNVolumes(), 0u);
+    }
+
+    void removingLastAnalysisTaskCanBeCancelledAndUndone()
+    {
+        auto *app = Application::instance();
+        auto *session = app->getSession();
+        session->addModel(modalFixture());
+        session->setModelSelected(0, true);
+        const auto original = session->modelCommandStamp(0);
+        const auto removeTask = [&](bool apply) {
+            ProblemTaskDialog dialog(0, app->getMainWindow());
+            auto *editor = dialog.findChild<ProblemTaskTree *>();
+            auto *tree = editor ? editor->findChild<QTreeWidget *>() : nullptr;
+            QVERIFY(tree && tree->topLevelItemCount() == 1);
+            auto *task = tree->topLevelItem(0)->child(0);
+            QVERIFY(task);
+            auto *buttons = dialog.findChild<QDialogButtonBox *>();
+            QVERIFY(buttons);
+            const auto applyButtons = buttons->buttons();
+            auto applyButton = std::find_if(applyButtons.cbegin(), applyButtons.cend(),
+                                           [buttons](auto *button) { return buttons->buttonRole(button) == QDialogButtonBox::AcceptRole; });
+            QVERIFY(applyButton != applyButtons.cend());
+            QVERIFY(!(*applyButton)->isEnabled());
+            QTimer::singleShot(0, &dialog, [&] {
+                tree->setCurrentItem(task);
+                QMetaObject::invokeMethod(editor, "onDeleteButtonClicked", Qt::DirectConnection);
+                if (apply && (*applyButton)->isEnabled())
+                    (*applyButton)->click();
+                else
+                    dialog.reject();
+            });
+            QCOMPARE(dialog.exec(), apply ? int(QDialog::Accepted) : int(QDialog::Rejected));
+        };
+        removeTask(false);
+        QCOMPARE(session->modelCommandStamp(0), original);
+        QVERIFY(!session->isUndoAvailable());
+        removeTask(true);
+        QCOMPARE(session->getModel(0).getProblemTaskTree().getProblemTypeMask(), R_PROBLEM_NONE);
+        QCOMPARE(session->getModel(0).getUndoStackSize(), 1u);
+        auto *undo = app->getActionList()->getAction(Action::ACTION_GEOMETRY_UNDO);
+        QVERIFY(undo && undo->isEnabled());
+        undo->trigger();
+        QCOMPARE(session->getModel(0).getProblemTaskTree().getProblemTypeMask(), R_PROBLEM_STRESS_MODAL);
+    }
+
+    void timeSteppingHidesInactiveFieldsWithoutDroppingSettings()
+    {
+        auto *session = Application::instance()->getSession();
+        Model model;
+        model.setName(QStringLiteral("Transient setup"));
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        model.getTimeSolver().setEnabled(false);
+        model.getTimeSolver().setInputNTimeSteps(4);
+        session->addModel(model);
+        session->setModelSelected(0, true);
+        auto *window = Application::instance()->getMainWindow();
+        auto *tree = window->findChild<ProblemTree *>();
+        QVERIFY(tree);
+        auto *toggle = activeProblemChild<QCheckBox>(tree, "enableTimeStepping");
+        auto *fields = activeProblemChild<QWidget>(tree, "timeSteppingFields");
+        QVERIFY(toggle && fields);
+        QVERIFY(fields->isHidden());
+        toggle->click();
+        QVERIFY(!fields->isHidden());
+        QVERIFY(session->getModel(0).getTimeSolver().getEnabled());
+        toggle->click();
+        QVERIFY(fields->isHidden());
+        QVERIFY(!session->getModel(0).getTimeSolver().getEnabled());
+        QCOMPARE(session->getModel(0).getTimeSolver().getInputNTimeSteps(), 4u);
+    }
+
+    void reportRequiresAtLeastOneFormatAndItsDestination()
+    {
+        auto *session = Application::instance()->getSession();
+        session->addModel(modalFixture());
+        ReportDialog dialog(0);
+        auto *buttonBox = dialog.findChild<QDialogButtonBox *>();
+        QVERIFY(buttonBox);
+        QPushButton *create = nullptr;
+        for (auto *button : buttonBox->buttons())
+            if (buttonBox->buttonRole(button) == QDialogButtonBox::AcceptRole)
+                create = qobject_cast<QPushButton *>(button);
+        QVERIFY(create);
+        QList<QGroupBox *> formats;
+        for (auto *box : dialog.findChildren<QGroupBox *>())
+            if (box->isCheckable()) formats.append(box);
+        QCOMPARE(formats.size(), 4);
+        for (auto *box : formats) box->setChecked(false);
+        QVERIFY(!create->isEnabled());
+        auto *format = formats.first();
+        auto *chooser = format->findChild<RFileChooserButton *>();
+        QVERIFY(chooser && chooser->isHidden());
+        const QString destination = chooser->getFileName();
+        QVERIFY(!destination.isEmpty());
+        format->setChecked(true);
+        QVERIFY(create->isEnabled() && !chooser->isHidden());
+        chooser->setFileName(QString());
+        QVERIFY(!create->isEnabled());
+        chooser->setFileName(destination);
+        QVERIFY(create->isEnabled());
+    }
+
     void solverStartShowsSetupErrorsBeforeChoosingPath()
     {
         auto *session = Application::instance()->getSession();
@@ -374,6 +622,161 @@ private slots:
         QCOMPARE(dialog.result(), QDialog::Accepted);
     }
 
+    void nativePiezoTimeSettingsNavigateToCanonicalEditor()
+    {
+        auto *session = Application::instance()->getSession();
+        Model empty;
+        const auto preview = RPiezoExperimentService::preview(empty,
+            RPiezoExperimentService::exampleRecipe(empty, "planarBeam"));
+        QVERIFY2(preview.valid, qPrintable(preview.message));
+        Model native;
+        static_cast<RModel &>(native) = preview.candidate;
+        session->addModel(native);
+        session->setModelSelected(0, true);
+        auto *window = Application::instance()->getMainWindow();
+        auto *tree = window->findChild<ProblemTree *>();
+        QVERIFY(tree);
+        const auto hasLegacyEditor = [tree] {
+            for (int row = 0; row < tree->topLevelItemCount(); ++row)
+                if (qobject_cast<TimeSolverSetupWidget *>(tree->itemWidget(tree->topLevelItem(row), 0)))
+                    return true;
+            return false;
+        };
+        auto *summary = activeProblemChild<QLabel>(tree, "nativePiezoTimeSummary");
+        auto *open = activeProblemChild<QPushButton>(tree, "openPiezoControl");
+        QVERIFY(summary); QVERIFY(open);
+        QVERIFY(summary->text().contains("100 FE steps"));
+        QVERIFY(summary->text().contains("0.001"));
+        QVERIFY(!hasLegacyEditor());
+        auto *dock = window->findChild<QDockWidget *>("controlDock");
+        QVERIFY(dock);
+        const auto state = window->saveState();
+        const auto restore = qScopeGuard([&] { window->restoreState(state); });
+        dock->hide();
+        const auto stamp = session->modelCommandStamp(0);
+        open->click();
+        QVERIFY(!dock->isHidden());
+        auto *pages = window->findChild<QTabWidget *>("workflowPages");
+        QVERIFY(pages);
+        QCOMPARE(pages->currentWidget()->objectName(), QString("piezoWorkbench"));
+        QCOMPARE(session->modelCommandStamp(0), stamp);
+        QCOMPARE(session->getSelectedModelIDs(), QList<uint>{0});
+        session->clear();
+        auto legacy = modalFixture();
+        legacy.getProblemTaskTree().setProblemType(R_PROBLEM_STRESS);
+        session->addModel(legacy);
+        session->setModelSelected(0, true);
+        QVERIFY(hasLegacyEditor());
+        QVERIFY(!activeProblemChild<QPushButton>(tree, "openPiezoControl"));
+    }
+
+    void monitoringPickedCoordinates_data()
+    {
+        QTest::addColumn<int>("pickKind");
+        QTest::addColumn<bool>("invalidateOnClick");
+        QTest::newRow("empty") << 0 << false;
+        QTest::newRow("foreign-model") << 1 << false;
+        QTest::newRow("unsupported-hole") << 2 << false;
+        QTest::newRow("valid-origin") << 3 << false;
+        QTest::newRow("valid-element-center") << 4 << false;
+        QTest::newRow("stale-node") << 5 << false;
+        QTest::newRow("stale-element") << 6 << false;
+        QTest::newRow("cut-node-native-index") << 7 << false;
+        QTest::newRow("cut-element-native-index") << 8 << false;
+        QTest::newRow("iso-node-native-index") << 9 << false;
+        QTest::newRow("iso-element-native-index") << 10 << false;
+        QTest::newRow("click-time-cut-node") << 7 << true;
+        QTest::newRow("click-time-cut-element") << 8 << true;
+        QTest::newRow("click-time-iso-node") << 9 << true;
+        QTest::newRow("click-time-iso-element") << 10 << true;
+        QTest::newRow("click-time-empty") << 0 << true;
+        QTest::newRow("click-time-foreign-model") << 1 << true;
+        QTest::newRow("click-time-unsupported-hole") << 2 << true;
+    }
+
+    void monitoringPickedCoordinates()
+    {
+        QFETCH(int, pickKind);
+        QFETCH(bool, invalidateOnClick);
+        auto *session = Application::instance()->getSession();
+        auto model = modalFixture();
+        for (int row = 0; row < 3; ++row)
+            model.getMonitoringPointManager().push_back(
+                RMonitoringPoint(R_VARIABLE_DISPLACEMENT, RR3Vector(11.0 + row, 21.0 + row, 31.0 + row)));
+        session->addModel(model);
+        session->addModel(modalFixture(QStringLiteral("Foreign monitoring pick")));
+        auto &picks = session->getPickList();
+        picks.clear();
+        const SessionEntityID target(0, R_ENTITY_GROUP_LINE, 0);
+        const PickItem origin(target, 0, 0, 0, 0);
+        auto addTestPick = [&]() {
+            switch (pickKind)
+            {
+                case 1: picks.addItem(PickItem(SessionEntityID(1, R_ENTITY_GROUP_LINE, 0), 0, 0, 1, 1)); break;
+                case 2: picks.addItem(PickItem(SessionEntityID(0, R_ENTITY_GROUP_NONE, 0), 0, 0)); break;
+                case 3: picks.addItem(origin); break;
+                case 4: picks.addItem(PickItem(target, 0, 0)); break;
+                case 5: picks.addItem(PickItem(target, 0, 0, 99, 99)); break;
+                case 6: picks.addItem(PickItem(target, 99, 99)); break;
+                // Interpolated local IDs deliberately overlap valid native IDs.
+                case 7: picks.addItem(PickItem(SessionEntityID(0, R_ENTITY_GROUP_CUT, 0), 0, 0, 1, 1)); break;
+                case 8: picks.addItem(PickItem(SessionEntityID(0, R_ENTITY_GROUP_CUT, 0), 0, 0)); break;
+                case 9: picks.addItem(PickItem(SessionEntityID(0, R_ENTITY_GROUP_ISO, 0), 0, 0, 1, 1)); break;
+                case 10: picks.addItem(PickItem(SessionEntityID(0, R_ENTITY_GROUP_ISO, 0), 0, 0)); break;
+                default: break;
+            }
+        };
+        if (invalidateOnClick) picks.addItem(origin);
+        else addTestPick();
+
+        MonitoringPointsDialog dialog(0);
+        auto *table = dialog.findChild<QTableWidget *>(QStringLiteral("monitoringPointsTable"));
+        auto *button = dialog.findChild<QPushButton *>(QStringLiteral("usePickedCoordinatesButton"));
+        QVERIFY(table);
+        QVERIFY(button);
+        QVERIFY(!button->isEnabled());
+        // Selecting individual cells must still update all coordinates of each selected row.
+        table->item(0, 2)->setSelected(true);
+        table->item(2, 3)->setSelected(true);
+        const bool valid = pickKind == 3 || pickKind == 4;
+        QCOMPARE(button->isEnabled(), invalidateOnClick || valid);
+        if (invalidateOnClick)
+        {
+            // Leave the enabled state stale to exercise validation in the click handler itself.
+            const QSignalBlocker blocker(&picks);
+            picks.clear();
+            addTestPick();
+            QVERIFY(button->isEnabled());
+            button->click();
+            QVERIFY(!button->isEnabled());
+        }
+        else if (valid)
+        {
+            button->click();
+        }
+        else
+        {
+            // Invoke even for disabled buttons: invalid picks must be harmless in the handler too.
+            QVERIFY(QMetaObject::invokeMethod(&dialog, "onUsePickedClicked", Qt::DirectConnection));
+        }
+        for (int row = 0; row < 3; ++row)
+            for (int column = 1; column < 4; ++column)
+            {
+                const bool changed = valid && row != 1;
+                const double expected = changed ? (pickKind == 4 && column == 1 ? 0.5 : 0.0)
+                                                : 1.0 + 10.0 * column + row;
+                QCOMPARE(QLocale().toDouble(table->item(row, column)->text()), expected);
+            }
+
+        // Pick changes refresh availability even when the selected cells stay unchanged.
+        picks.clear();
+        QVERIFY(!button->isEnabled());
+        picks.addItem(origin);
+        QVERIFY(button->isEnabled());
+        table->clearSelection();
+        QVERIFY(!button->isEnabled());
+    }
+
     void cleanup()
     {
         auto *session = Application::instance()->getSession();
@@ -462,6 +865,222 @@ private slots:
         QVERIFY(otherWorkspace.isValid());
         QVERIFY(!session->openProject(otherWorkspace.path(), &error));
         QCOMPARE(session->projectWorkspace(), QFileInfo(workspace.path()).canonicalFilePath());
+    }
+
+    void projectBrowserReopensVerifiedSourceAndRecoversRelocatedSnapshot()
+    {
+        QTemporaryDir workspace;
+        QTemporaryDir relocated;
+        QTemporaryDir sources;
+        QVERIFY(workspace.isValid() && relocated.isValid() && sources.isValid());
+        auto *session = Application::instance()->getSession();
+        QVERIFY(openProject(session, workspace.path()));
+        const QString source = nativeModelPath(sources.path(), QStringLiteral("registered"));
+        QVERIFY(createSourceModel(source));
+        Model original;
+        ModelIO::open(original, source);
+        session->addModel(original);
+        const auto context = session->documentProjectContext(0);
+        const QString id = context.value("persistentDocumentId").toString();
+        const QString projectId = session->getProjectCatalog()->projectId();
+        QVERIFY(!id.isEmpty());
+        const auto registered = [session, &id] {
+            for (const auto &value : session->getProjectCatalog()->query().value("documents").toArray())
+                if (value.toObject().value("persistentDocumentId").toString() == id) return value.toObject();
+            return QJsonObject{};
+        };
+        QString error;
+        const auto snapshot = session->createDocumentSnapshot(0, &error);
+        QVERIFY2(!snapshot.isEmpty(), qPrintable(error));
+        const QJsonObject saved = registered();
+
+        session->clear();
+        auto stale = saved;
+        stale["savedArtifactHash"] = QString(64, QLatin1Char('0'));
+        QVERIFY(!session->openProjectDocument(projectId, id, false, &error, stale));
+        QCOMPARE(session->getNModels(), 0u);
+        auto otherCatalog = RProjectCatalog::open(workspace.path(), &error);
+        QVERIFY2(otherCatalog, qPrintable(error));
+        auto lease = otherCatalog->acquireDocumentInstance(id, {QUuid::createUuid().toString(QUuid::WithoutBraces),
+            QUuid::createUuid().toString(QUuid::WithoutBraces), 0}, &error);
+        QVERIFY2(lease, qPrintable(error));
+        QVERIFY(!session->openProjectDocument(projectId, id, false, &error, saved));
+        QCOMPARE(session->getNModels(), 0u);
+        lease.reset();
+        QVERIFY2(session->openProjectDocument(projectId, id, false, &error, saved), qPrintable(error));
+        QCOMPARE(session->getNModels(), 1u);
+        QCOMPARE(session->documentProjectContext(0).value("persistentDocumentId").toString(), id);
+        const auto reopenedStamp = session->modelCommandStamp(0);
+        QVERIFY2(session->openProjectDocument(projectId, id, false, &error), qPrintable(error));
+        QCOMPARE(session->getNModels(), 1u);
+        QCOMPARE(session->modelCommandStamp(0), reopenedStamp);
+        session->getModel(0).getProblemSetup().getModalSetup().setNIterations(29);
+        session->setProblemChanged(0);
+        const auto editedSnapshot = session->createDocumentSnapshot(0, &error);
+        QVERIFY2(!editedSnapshot.isEmpty(), qPrintable(error));
+        const QString snapshotRelativePath = editedSnapshot.value("relativePath").toString();
+        const auto dirty = registered();
+        QVERIFY(dirty.value("dirty").toBool());
+        session->clear();
+
+        {
+            QLockFile lock(workspace.filePath(".project.lock"));
+            QVERIFY(lock.tryLock());
+            QSignalSpy added(session, &Session::modelAdded);
+            QVERIFY(!session->openProjectDocument(projectId, id, true, &error, dirty));
+            QCOMPARE(session->getNModels(), 0u);
+            QCOMPARE(added.size(), 0);
+        }
+        QVERIFY2(session->openProjectDocument(projectId, id, false, &error, dirty), qPrintable(error));
+        QCOMPARE(session->getModel(0).getProblemSetup().getModalSetup().getNIterations(), 12u);
+        QVERIFY(session->getModel(0).getFileName().isEmpty());
+        QCOMPARE(session->documentProjectContext(0).value("originDocumentId").toString(), id);
+        QCOMPARE(registered(), dirty);
+        session->clear();
+
+        Model changed = modalFixture(QStringLiteral("Different saved bytes"));
+        ModelIO::save(changed, source, true);
+        QVERIFY(!session->openProjectDocument(projectId, id, false, &error));
+        QVERIFY(error.contains("changed on disk"));
+        QCOMPARE(session->getNModels(), 0u);
+
+        const QString relocatedSnapshot = QDir(relocated.path()).filePath(snapshotRelativePath);
+        QVERIFY(QDir().mkpath(QFileInfo(relocatedSnapshot).absolutePath()));
+        QVERIFY(QFile::copy(QDir(workspace.path()).filePath(snapshotRelativePath), relocatedSnapshot));
+        QVERIFY(QFile::copy(workspace.filePath("project.json"), relocated.filePath("project.json")));
+        QVERIFY(QFile::remove(source));
+        QVERIFY(openProject(session, relocated.path()));
+        QVERIFY(!session->openProjectDocument(projectId, id, false, &error));
+        QVERIFY(error.contains("missing"));
+        stale = dirty;
+        stale["modelSha256"] = QString(64, QLatin1Char('0'));
+        QVERIFY(!session->openProjectDocument(projectId, id, true, &error, stale));
+        QCOMPARE(session->getNModels(), 0u);
+        QVERIFY2(session->openProjectDocument(projectId, id, true, &error, dirty), qPrintable(error));
+        QCOMPARE(session->getNModels(), 1u);
+        QVERIFY(session->getModel(0).getFileName().isEmpty());
+        QVERIFY(!session->getModel(0).getLoadedSourceBinding());
+        QCOMPARE(session->getModel(0).getProblemSetup().getModalSetup().getNIterations(), 29u);
+        const auto copy = session->documentProjectContext(0);
+        QVERIFY(copy.value("persistentDocumentId").toString() != id);
+        QCOMPARE(copy.value("originDocumentId").toString(), id);
+        session->clear();
+
+        QFile tampered(relocatedSnapshot);
+        QVERIFY(tampered.open(QIODevice::Append));
+        QCOMPARE(tampered.write("tampered"), 8);
+        tampered.close();
+        QVERIFY(!session->openProjectDocument(projectId, id, true, &error, dirty));
+        QCOMPARE(session->getNModels(), 0u);
+    }
+
+    void drawnGeometryKeepsSelectionAndSavesAfterUndoRedo()
+    {
+        QTemporaryDir workspace;
+        auto *session = Application::instance()->getSession();
+        QVERIFY(openProject(session, workspace.path()));
+        Model empty;
+        empty.setName(QStringLiteral("Draw and save"));
+        empty.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        session->addModel(empty);
+        QVERIFY(session->isModelSelected(0));
+        auto *draw = session->getDrawEngine();
+        draw->addObject(new DrawEngineLine);
+        draw->processObjects({0}, true);
+        QVERIFY(session->isModelSelected(0));
+        auto &model = session->getModel(0);
+        QCOMPARE(model.getNNodes(), 2u);
+        QCOMPARE(model.getNLines(), 1u);
+        const uint firstNode = model.getNodePhysicalId(0);
+        const uint firstElement = model.getElementPhysicalId(0);
+        const uint firstGroup = model.getLine(0).getPhysicalId();
+        draw->addObject(new DrawEngineLine);
+        draw->processObjects({0}, true);
+        QCOMPARE(model.getNNodes(), 2u);
+        QCOMPARE(model.getNElements(), 2u);
+        QCOMPARE(model.getNLines(), 2u);
+        QCOMPARE(model.getNodePhysicalId(0), firstNode);
+        QVERIFY(model.getElementPhysicalId(1) > firstElement);
+        QVERIFY(model.getLine(1).getPhysicalId() > firstGroup);
+        const uint secondElement = model.getElementPhysicalId(1);
+        model.undo(0);
+        QCOMPARE(model.getNElements(), 1u);
+        model.redo(0);
+        QCOMPARE(model.getElementPhysicalId(1), secondElement);
+        const auto path = workspace.filePath(QStringLiteral("drawn.rbm"));
+        ModelIO::save(model, path, false);
+        Model reopened;
+        ModelIO::open(reopened, path);
+        QCOMPARE(reopened.getNodePhysicalId(0), firstNode);
+        QCOMPARE(reopened.getElementPhysicalId(1), secondElement);
+        QCOMPARE(reopened.getLine(0).getPhysicalId(), firstGroup);
+    }
+
+    void disabledWeightAndMissingEnvironmentRemainExplicitAcrossSelection()
+    {
+        QTemporaryDir workspace;
+        auto *session = Application::instance()->getSession();
+        QVERIFY(openProject(session, workspace.path()));
+        auto first = modalFixture();
+        first.setNLines(1);
+        first.getLine(0).add(0);
+        first.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        RBoundaryCondition weight(R_BOUNDARY_CONDITION_WEIGHT);
+        weight.getComponent(0).add(0, 500.0);
+        weight.getComponent(0).setEnabled(false);
+        first.getLine(0).addBoundaryCondition(weight);
+        first.getLine(0).addEnvironmentCondition(REnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION));
+        auto second = first;
+        second.setName(QStringLiteral("Missing environment fixture"));
+        second.getLine(0).removeEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION);
+        session->addModel(first);
+        session->addModel(second);
+        session->setModelSelected(0, false);
+        session->setModelSelected(1, false);
+        session->setEntitySelected(0, R_ENTITY_GROUP_LINE, 0, true);
+        BCTree boundary;
+        boundary.onBcSelected(R_BOUNDARY_CONDITION_WEIGHT, true);
+        QCOMPARE(boundary.topLevelItem(0)->checkState(0), Qt::Unchecked);
+        QVERIFY(!boundary.itemWidget(boundary.topLevelItem(0), 1)->isEnabled());
+        boundary.topLevelItem(0)->setCheckState(0, Qt::Checked);
+        QVERIFY(session->getModel(0).getLine(0).getBoundaryCondition(R_BOUNDARY_CONDITION_WEIGHT)
+                    .getComponent(0).getEnabled());
+        QVERIFY(!session->getModel(1).getLine(0).getBoundaryCondition(R_BOUNDARY_CONDITION_WEIGHT)
+                    .getComponent(0).getEnabled());
+        QTRY_VERIFY(boundary.itemWidget(boundary.topLevelItem(0), 1)->isEnabled());
+
+        auto *window = Application::instance()->getMainWindow();
+        auto *manager = window->findChild<ECManagerTree *>();
+        auto *editor = window->findChild<ECTree *>();
+        auto *tree = window->findChild<ModelTree *>();
+        QVERIFY(manager && editor && tree);
+        const auto firstRows = tree->findItems(first.getName(), Qt::MatchExactly, 0);
+        const auto secondRows = tree->findItems(second.getName(), Qt::MatchExactly, 0);
+        QCOMPARE(firstRows.size(), 1);
+        QCOMPARE(secondRows.size(), 1);
+        tree->setCurrentItem(firstRows.first(), 0, QItemSelectionModel::ClearAndSelect);
+        QTreeWidgetItem *gravity = nullptr;
+        for (int i = 0; i < manager->topLevelItemCount(); ++i)
+        {
+            auto *item = manager->topLevelItem(i);
+            if (item->data(0, Qt::UserRole).toInt() == R_ENVIRONMENT_CONDITION_G_ACCELERATION)
+                gravity = item;
+        }
+        QVERIFY(gravity);
+        manager->setCurrentItem(gravity);
+        QCOMPARE(editor->topLevelItemCount(), 3);
+        const auto beforeFirst = session->modelCommandStamp(0);
+        const auto beforeSecond = session->modelCommandStamp(1);
+        tree->setCurrentItem(secondRows.first(), 0, QItemSelectionModel::Select);
+        QCOMPARE(editor->topLevelItemCount(), 1);
+        QVERIFY(!editor->itemWidget(editor->topLevelItem(0), 1));
+        tree->setCurrentItem(secondRows.first(), 0, QItemSelectionModel::ClearAndSelect);
+        QCOMPARE(editor->topLevelItemCount(), 1);
+        QVERIFY(!session->getModel(1).getLine(0).hasEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION));
+        tree->setCurrentItem(firstRows.first(), 0, QItemSelectionModel::ClearAndSelect);
+        QCOMPARE(editor->topLevelItemCount(), 3);
+        QCOMPARE(session->modelCommandStamp(0), beforeFirst);
+        QCOMPARE(session->modelCommandStamp(1), beforeSecond);
     }
 
     void managerConditionControlsOnlyInvalidateAcceptedChanges()
@@ -1569,7 +2188,15 @@ private slots:
         QCOMPARE(pendingContext.value(QStringLiteral("sourceRevision")).toString(), sourceRevisionBeforeDraft);
         QCOMPARE(pendingContext.value(QStringLiteral("unsaved")).toObject()
                      .value(QStringLiteral("dirty")).toBool(), false);
-        QVERIFY(!QJsonDocument(pendingContext).toJson(QJsonDocument::Compact).contains("1e-"));
+        // Match the complete draft string, not a fragment that can occur in a
+        // randomly generated document/session UUID or temporary directory.
+        const QByteArray encodedContext = QJsonDocument(pendingContext).toJson(QJsonDocument::Compact);
+        QVERIFY(!encodedContext.contains("\"1e-\""));
+        QJsonObject identityCollision = pendingContext;
+        identityCollision.insert(QStringLiteral("documentId"), QStringLiteral("00000000-0000-001e-0000-000000000000"));
+        QVERIFY(!QJsonDocument(identityCollision).toJson(QJsonDocument::Compact).contains("\"1e-\""));
+        identityCollision.insert(QStringLiteral("unexpectedRawDraft"), QStringLiteral("1e-"));
+        QVERIFY(QJsonDocument(identityCollision).toJson(QJsonDocument::Compact).contains("\"1e-\""));
         QTRY_VERIFY_WITH_TIMEOUT(session->documentProjectContext(0)
                                      .value(QStringLiteral("persistence")).toObject()
                                      .value(QStringLiteral("status")).toString()

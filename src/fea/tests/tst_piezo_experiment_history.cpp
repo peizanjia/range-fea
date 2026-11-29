@@ -43,7 +43,69 @@ private slots:
     void generatedIdentityAndBarriers();
     void failedCommitRetainsStacks();
     void axialWholeOperationHistory();
+    void resultAssociationHistory_data();
+    void resultAssociationHistory();
 };
+
+void TestPiezoExperimentHistory::resultAssociationHistory_data()
+{
+    QTest::addColumn<bool>("initiallyCurrent");
+    QTest::addColumn<bool>("editedStale");
+    QTest::newRow("current-stale") << true << true;
+    QTest::newRow("unverified-stale") << false << true;
+    QTest::newRow("unverified-unverified") << false << false;
+}
+
+void TestPiezoExperimentHistory::resultAssociationHistory()
+{
+    QFETCH(bool, initiallyCurrent);
+    QFETCH(bool, editedStale);
+    auto candidate = fixture();
+    const uint variable = candidate.addVariable(RVariable(R_VARIABLE_DISPLACEMENT));
+    candidate.getVariable(variable).resize(1,candidate.getNNodes());
+    candidate.getVariable(variable).setValue(0,0,1.25);
+    RModel baseline(candidate);
+    baseline.getProblemSetup().setStructuralPiezoLayeredSetup({});
+    Model live;
+    static_cast<RModel &>(live) = baseline;
+    if (initiallyCurrent) live.markResultsCurrent();
+    QVERIFY(!live.hasStaleResults());
+    QCOMPARE(live.hasUnverifiedResults(),!initiallyCurrent);
+    const auto before = fingerprint(live), after = fingerprint(candidate);
+    QString error;
+    QVERIFY2(live.commitPiezoExperimentWithHistory(candidate,before,after,10,"Result association",&error),qPrintable(error));
+    if (editedStale) live.markResultInputsChanged();
+    QCOMPARE(live.hasStaleResults(),editedStale);
+    QCOMPARE(live.hasUnverifiedResults(),!editedStale);
+
+    const auto undoIdentity = live.piezoExperimentHistoryIdentity(true);
+    QVERIFY(!live.applyPiezoExperimentHistory(true,undoIdentity,before,&error,
+        [](const RModel &) { return false; }));
+    QCOMPARE(fingerprint(live),after);
+    QCOMPARE(live.hasStaleResults(),editedStale);
+    QCOMPARE(live.hasUnverifiedResults(),!editedStale);
+    live.undo(0);
+    QCOMPARE(fingerprint(live),before);
+    QCOMPARE(live.getNVariables(),1u);
+    QCOMPARE(live.getVariable(0).getValue(0,0),1.25);
+    QVERIFY(!live.hasStaleResults());
+    QCOMPARE(live.hasUnverifiedResults(),!initiallyCurrent);
+
+    const auto redoIdentity = live.piezoExperimentHistoryIdentity(false);
+    QVERIFY(!live.applyPiezoExperimentHistory(false,redoIdentity,after,&error,
+        [](const RModel &) { return false; }));
+    QCOMPARE(fingerprint(live),before);
+    QVERIFY(!live.hasStaleResults());
+    QCOMPARE(live.hasUnverifiedResults(),!initiallyCurrent);
+    live.redo(0);
+    QCOMPARE(fingerprint(live),after);
+    QCOMPARE(live.getNVariables(),1u);
+    QCOMPARE(live.hasStaleResults(),editedStale);
+    QCOMPARE(live.hasUnverifiedResults(),!editedStale);
+    live.undo(0);
+    QVERIFY(!live.hasStaleResults());
+    QCOMPARE(live.hasUnverifiedResults(),!initiallyCurrent);
+}
 
 void TestPiezoExperimentHistory::axialWholeOperationHistory()
 {

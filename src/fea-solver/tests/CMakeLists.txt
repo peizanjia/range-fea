@@ -198,7 +198,7 @@ qt_add_executable(tst_piezo_native_backend_bridge
 target_include_directories(tst_piezo_native_backend_bridge PRIVATE ../src)
 target_link_libraries(tst_piezo_native_backend_bridge PRIVATE range-application-lib Qt6::Test)
 target_compile_definitions(tst_piezo_native_backend_bridge PRIVATE
-    RANGE_PIEZO_BACKEND_PYTHON="${RANGE_PRIVATE_PYTHON_DIRECTORY_CMAKE}/python.exe"
+    RANGE_PIEZO_BACKEND_PYTHON="${RANGE_PIEZO_BACKEND_PYTHON_CMAKE}"
     RANGE_PIEZO_BACKEND_MODULE_ROOT="${CMAKE_SOURCE_DIR}/range-workflow/python")
 add_test(NAME tst_piezo_native_backend_bridge COMMAND tst_piezo_native_backend_bridge
     -o "${CMAKE_CURRENT_BINARY_DIR}/piezo-backend-bridge-detail.txt,txt" -o -,txt)

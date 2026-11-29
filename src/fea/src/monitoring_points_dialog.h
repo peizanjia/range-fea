@@ -38,8 +38,8 @@ class MonitoringPointsDialog : public QDialog
         //! Return list of selected rows.
         QList<int> findSelectedRows() const;
 
-        //! Find picked coordinates.
-        RR3Vector findPickedPosition() const;
+        //! Find supported picked coordinates, returning false when no matching pick exists.
+        bool findPickedPosition(RR3Vector &position) const;
 
     protected slots:
 

@@ -420,7 +420,13 @@ try {
     }
     $parentPath = [IO.Path]::GetDirectoryName($OutputPath)
     if (-not [IO.Directory]::Exists($parentPath)) { [void][IO.Directory]::CreateDirectory($parentPath) }
-    [IO.File]::WriteAllText($OutputPath, (($receipt | ConvertTo-Json -Depth 20) + "`n"), (New-Object Text.UTF8Encoding($false)))
+    function Write-V43FinalReceiptNoOverwrite([string]$Path, [string]$Json) {
+        $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Json)
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        try { $stream.Write($bytes, 0, $bytes.Length) }
+        finally { $stream.Dispose() }
+    }
+    Write-V43FinalReceiptNoOverwrite $OutputPath (($receipt | ConvertTo-Json -Depth 20) + "`n")
     Write-Output ("PASS root_seal candidateGate={0} syntheticCases={1} finalizerRuntime={2} goPermitted=false output={3}" -f
         $candidateGateStatus, $syntheticCases.Count, $finalizerRuntime.runtimeReceiptStatus, $OutputPath)
 }

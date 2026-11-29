@@ -57,6 +57,8 @@ class SolverManager : public RJobManager
         QHash<QString,QString> nativeJobRecordPaths;
         QHash<QString,QString> nativeJobRecordHashes;
         QHash<QString,QJsonObject> nativeJobDiagnostics;
+        //! Process-local report association captured only after successful source publication.
+        QHash<QString,QPair<QString,quint64>> reportAppliedSourceStamps;
 
     public:
 
@@ -88,6 +90,10 @@ class SolverManager : public RJobManager
 
         //! Return one native task record, or found=false when the task ID is unknown.
         QJsonObject jobQuery(const QString &jobId) const;
+
+        //! Read-only report lookup for the current document revision or an exact registered result.
+        //! Missing diagnostics stay missing; never searches another run or legacy temporary files.
+        QJsonObject reportArtifacts(uint modelID) const;
 
         //! Resolve a captured job/artifact locator through the native job registry,
         //! then independently reopen and verify the result. The caller supplies

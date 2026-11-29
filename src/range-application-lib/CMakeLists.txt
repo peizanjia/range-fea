@@ -39,6 +39,12 @@ if(RANGE_ENABLE_AGENT)
     target_sources(range-application-lib PRIVATE
         src/rtrusted_holdout_pack_verifier.cpp include/rtrusted_holdout_pack_verifier.h)
     target_link_libraries(range-application-lib PRIVATE OpenSSL::Crypto)
+    if(NOT WIN32)
+        # Reuse the already-required Crypto library for full per-request SHA-256.
+        # Builds without this dependency retain the Qt implementation; no guard
+        # is cached or omitted, and Windows lifetime pins remain unchanged.
+        target_compile_definitions(range-application-lib PRIVATE RANGE_PIEZO_HAVE_OPENSSL_SHA256=1)
+    endif()
     if(RANGE_BUILD_TESTS)
         qt_add_executable(tst_trusted_holdout_pack_verifier tests/tst_trusted_holdout_pack_verifier.cpp)
         set_target_properties(tst_trusted_holdout_pack_verifier PROPERTIES WIN32_EXECUTABLE FALSE MACOSX_BUNDLE FALSE)
@@ -56,6 +62,7 @@ if(RANGE_ENABLE_AGENT)
         endif()
     endif()
 endif()
+target_sources(range-application-lib PRIVATE src/rpiezo_agent_contract.cpp include/rpiezo_agent_contract.h)
 target_sources(range-application-lib PRIVATE src/rpiezo_experiment_service.cpp include/rpiezo_experiment_service.h
     src/rpiezo_solid_recipe.cpp include/rpiezo_solid_recipe.h)
 target_sources(range-application-lib PRIVATE src/piezo_native_backend_bridge.cpp include/piezo_native_backend_bridge.h)
@@ -71,7 +78,7 @@ target_sources(range-application-lib PRIVATE src/piezo_accepted_trace.cpp includ
 target_sources(range-application-lib PRIVATE src/native_checkpoint_recovery.cpp include/native_checkpoint_recovery.h)
 target_sources(range-application-lib PRIVATE src/piezo_certification_batch_cache.cpp include/piezo_certification_batch_cache.h)
 target_compile_definitions(range-application-lib PRIVATE
-    RANGE_PIEZO_BACKEND_PYTHON="${RANGE_PRIVATE_PYTHON_DIRECTORY_CMAKE}/python.exe"
+    RANGE_PIEZO_BACKEND_PYTHON="${RANGE_PIEZO_BACKEND_PYTHON_CMAKE}"
     RANGE_PIEZO_BACKEND_MODULE_ROOT="${CMAKE_SOURCE_DIR}/range-workflow/python")
 target_link_libraries(range-application-lib PUBLIC range-model-lib range-solver-lib Qt6::Core)
 
@@ -93,11 +100,11 @@ install(FILES ${RANGE_INSTALL_DOCUMENTATION_ROOT}/NATIVE_MODEL_OPERATIONS.md DES
 
   if(RANGE_BUILD_TESTS)
     target_compile_definitions(range-application-lib PRIVATE RANGE_APPLICATION_TEST_HOOKS=1)
-    foreach(_axial_test IN ITEMS tst_piezo_solid_experiment tst_piezo_axial_backend_bridge tst_piezo_axial_experiment_service tst_piezo_result_series tst_piezo_numeric_transport tst_piezo_delivery_examples tst_piezo_pzt_prestress tst_piezo_local_directions tst_piezo_spectrum tst_piezo_accepted_trace tst_piezo_certification_batch_cache)
+    foreach(_axial_test IN ITEMS tst_piezo_solid_experiment tst_piezo_axial_backend_bridge tst_piezo_axial_experiment_service tst_piezo_result_series tst_piezo_numeric_transport tst_piezo_delivery_examples tst_piezo_pzt_prestress tst_piezo_axial_trace_verifier tst_piezo_local_directions tst_piezo_spectrum tst_piezo_accepted_trace tst_piezo_certification_batch_cache)
         qt_add_executable(${_axial_test} tests/${_axial_test}.cpp)
         target_link_libraries(${_axial_test} PRIVATE range-application-lib Qt6::Test)
         target_compile_definitions(${_axial_test} PRIVATE
-            RANGE_PIEZO_BACKEND_PYTHON="${RANGE_PRIVATE_PYTHON_DIRECTORY_CMAKE}/python.exe"
+            RANGE_PIEZO_BACKEND_PYTHON="${RANGE_PIEZO_BACKEND_PYTHON_CMAKE}"
             RANGE_PIEZO_BACKEND_MODULE_ROOT="${CMAKE_SOURCE_DIR}/range-workflow/python")
         add_test(NAME ${_axial_test} COMMAND ${_axial_test} -o "${CMAKE_CURRENT_BINARY_DIR}/${_axial_test}-detail.txt,txt" -o -,txt)
         set_tests_properties(${_axial_test} PROPERTIES TIMEOUT 300)

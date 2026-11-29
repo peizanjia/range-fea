@@ -32,6 +32,12 @@ MeshCommandWidget::MeshCommandWidget(QWidget *parent) : QWidget(parent)
         "Acceptance creates a new document with fresh mesh IDs and no solver task. "
         "Explicit static rebinding is required before FE."),this);
     scope->setWordWrap(true); layout->addWidget(scope);
+#ifndef Q_OS_WIN
+    auto *availability = new QLabel(tr("Candidate generation requires the contained Windows worker. "
+        "On this platform, use Geometry → Volume → Generate tetrahedral mesh to mesh the current model in place."), this);
+    availability->setWordWrap(true);
+    layout->addWidget(availability);
+#endif
     source = new QLabel(tr("Select one available project document; resolve numeric drafts first."),this);
     source->setObjectName("meshSource"); source->setWordWrap(true);
     source->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(source);
@@ -175,7 +181,14 @@ void MeshCommandWidget::previewGeneration()
         {{"unit","m"},{"volumeUnit","m^3"},{"maxVolume",volume},{"radiusEdgeRatio",ratio}});
     showResponse(response);
     if (response.value("valid").toBool())
-    { generationPreview = response.value("result").toObject(); generateApprove->setEnabled(true); }
+    {
+        generationPreview = response.value("result").toObject();
+#ifdef Q_OS_WIN
+        generateApprove->setEnabled(true);
+#else
+        status->setText(tr("Source preview is valid. Candidate generation is unavailable on this platform."));
+#endif
+    }
 }
 void MeshCommandWidget::approveGeneration()
 {

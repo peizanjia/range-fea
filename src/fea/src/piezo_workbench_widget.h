@@ -62,6 +62,7 @@ signals:
 
 private:
     friend class TestPiezoWorkbenchWidget;
+    friend class WorkflowWidget;
     QPointer<Session> session;
     QJsonObject recipe, savedRecipe, loadedDocument, approvedPreview, previewDocument;
     QJsonObject computedModes, computedModesInput;
@@ -75,6 +76,8 @@ private:
     QStringList acceptedSeriesPaths, acceptedSeriesHashes, acceptedSelectionPaths;
     QJsonArray acceptedSeriesFileStamps;
     QString submittedRunJobId, acceptedNativeJobId;
+    QJsonObject waitingNativeResultSource;
+    QString nativeResultNotice;
     QHash<QString,QJsonObject> appliedNativeResults;
     QFileSystemWatcher *acceptedNativeWatcher = nullptr;
     QStringList acceptedNativeWatchFiles, acceptedNativeWatchDirectories;
@@ -153,6 +156,8 @@ private:
     void addExternalProgramEditor(QVBoxLayout *layout,const QStringList &path,const QString &role);
     void addExternalExcitationEditors(QVBoxLayout *layout);
     void inspectExternalConnection(const QStringList &path,bool test);
+    bool externalConnectionRequestIsCurrent(quint64 generation, const QJsonObject &document,
+                                            const QJsonObject &draft) const;
     bool externalSourcesCurrent() const;
     bool externalSourcesMetadataCurrent() const;
     bool reloadExternalForceFunction(int index, const QStringList &dependencyPaths);
@@ -162,10 +167,12 @@ private:
     void populateResultQuantities();
     void renderAcceptedSeries(bool verifyRecordFiles = false);
     void clearAcceptedSeries(const QString &reason);
+    void reportUnsuccessfulNativeJob(const QJsonObject &job);
     void clearAcceptedNativeWatch();
     bool captureAcceptedNativeWatch(const QJsonObject &job, QString *reason);
     bool acceptedNativeWatchCurrent() const;
-    bool acceptedSeriesCurrent(bool verifyRecordFiles = false, bool externalSourcesKnownCurrent = false) const;
+    bool acceptedSeriesCurrent(bool verifyRecordFiles = false, bool externalSourcesKnownCurrent = false,
+                               bool *sourceTemporarilyUnavailable = nullptr) const;
     void synchronizeTemplate(const QJsonObject &previousTemplate);
     void rebindAxialPorts(const QJsonArray &previousMembers, const QJsonArray &defaults = {});
     bool discoverAcceptedTrace(const QStringList &paths, const QString &sourceFingerprint,

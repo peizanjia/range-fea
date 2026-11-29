@@ -482,6 +482,7 @@ class ExternalIOClient:
         self._closed = threading.Event()
         self._lock = threading.Lock()
         self._dispose_lock = threading.Lock()
+        self._disposed = False
         self._responses = queue.Queue(maxsize=2)
         self._failure = None
         self._process = self._socket = None
@@ -690,33 +691,48 @@ class ExternalIOClient:
         if not self._dispose_lock.acquire(blocking=False):
             return
         try:
+            if self._disposed:
+                return
+            failures = []
+
+            def cleanup(action):
+                try:
+                    action()
+                except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                    failures.append(exc)
+
             if self._socket:
                 try:
                     self._socket.shutdown(socket.SHUT_RDWR)
                 except OSError:
-                    pass
-                self._socket.close()
+                    pass  # A peer that already closed needs no shutdown.
+                cleanup(self._socket.close)
             if self._process:
-                if isinstance(self._process, _WindowsOwnedProcess):
-                    self._process.close_job()
-                    # Job closure already requests tree termination. A second
-                    # TerminateProcess can report ACCESS_DENIED while that
-                    # asynchronous termination is pending.
-                    self._process.wait(timeout=.6)
-                elif self._process.poll() is None:
-                    self._process.terminate()
-                    try:
-                        self._process.wait(timeout=.3)
-                    except subprocess.TimeoutExpired:
-                        self._process.kill()
-                        self._process.wait(timeout=.3)
+                def stop_process():
+                    if isinstance(self._process, _WindowsOwnedProcess):
+                        self._process.close_job()
+                        # Job closure already requests tree termination. A second
+                        # TerminateProcess can report ACCESS_DENIED while that
+                        # asynchronous termination is pending.
+                        self._process.wait(timeout=.6)
+                    elif self._process.poll() is None:
+                        self._process.terminate()
+                        try:
+                            self._process.wait(timeout=.3)
+                        except subprocess.TimeoutExpired:
+                            self._process.kill()
+                            self._process.wait(timeout=.3)
+
+                cleanup(stop_process)
+                # A failed termination/wait must not strand pipe descriptors or
+                # Windows handles. Each owned resource gets a cleanup attempt.
                 for stream in (self._process.stdin, self._process.stdout, self._process.stderr):
-                    try:
-                        stream.close()
-                    except (OSError, ValueError):
-                        pass
+                    cleanup(stream.close)
                 if isinstance(self._process, _WindowsOwnedProcess):
-                    self._process.close_handles()
+                    cleanup(self._process.close_handles)
+            self._disposed = True
+            if failures:
+                raise ExternalIOError("external transport cleanup failed") from failures[0]
         finally:
             self._dispose_lock.release()
 

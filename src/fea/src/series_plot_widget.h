@@ -40,6 +40,10 @@ public:
         QString yLabel;
         QString yUnit;
         QVector<Trace> traces;
+        //! The trace represents a recorded log snapshot.
+        bool parsedSnapshot = false;
+        //! Use nonnegative integer ticks for recorded iterations or sample indices.
+        bool indexAxis = false;
     };
 
     //! Visible axis bounds in the dataset's raw x/y units.

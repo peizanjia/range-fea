@@ -51,7 +51,6 @@ class ProblemTree : public QTreeWidget
         void onTimeSolverChanged(const RTimeSolver &timeSolver);
 
         //! Modal setup has changed.
-        void onModalSetupChanged(const RModalSetup &modalSetup);
 
         //! Acoustic setup has changed.
         void onAcousticSetupChanged(const RAcousticSetup &acousticSetup);

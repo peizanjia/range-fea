@@ -89,9 +89,10 @@ function Assert-V43SamplerArgumentPlan($Plan, [string]$CandidateManifestSha256, 
     if (-not (Test-V43SamplerFullyQualifiedPath $ExpectedSamplerScript)) { throw 'Expected sampler script must be fully qualified.' }
     $expectedProgramFull = [IO.Path]::GetFullPath($ExpectedProgram)
     $expectedScriptFull = [IO.Path]::GetFullPath($ExpectedSamplerScript)
-    if ($null -eq $Plan -or $Plan.candidateManifestSha256 -cne $CandidateManifestSha256.ToLowerInvariant() -or
-        $Plan.candidateManifestIdentitySha256 -cne $CandidateManifestIdentitySha256.ToLowerInvariant() -or
-        -not (Test-V43SamplerFullyQualifiedPath ([string]$Plan.program)) -or
+    if ($null -eq $Plan -or
+        $Plan.candidateManifestSha256 -isnot [string] -or $Plan.candidateManifestSha256 -cne $CandidateManifestSha256.ToLowerInvariant() -or
+        $Plan.candidateManifestIdentitySha256 -isnot [string] -or $Plan.candidateManifestIdentitySha256 -cne $CandidateManifestIdentitySha256.ToLowerInvariant() -or
+        $Plan.program -isnot [string] -or -not (Test-V43SamplerFullyQualifiedPath $Plan.program) -or
         [IO.Path]::GetFullPath([string]$Plan.program) -cne $expectedProgramFull -or
         -not [IO.File]::Exists($expectedProgramFull) -or
         $Plan.goPermitted -isnot [bool] -or $Plan.goPermitted -ne $false -or
@@ -116,7 +117,7 @@ function Assert-V43SamplerArgumentPlan($Plan, [string]$CandidateManifestSha256, 
     if ($i -ge $a.Count -or $a[$i++] -cne '--min-seconds' -or $i -ge $a.Count -or $a[$i] -notmatch '^[0-9]+(?:\.[0-9]+)?$' -or [double]::Parse($a[$i], [Globalization.CultureInfo]::InvariantCulture) -lt 0.5) { throw 'Sampler minimum-duration arguments are malformed.' }; $i++
     if ($i -ne $a.Count) { throw 'Sampler argument vector contains trailing values.' }
     $quoted = @($a | ForEach-Object { Quote-V43SamplerArgument $_ })
-    if ($Plan.commandLine -cne [string]::Join(' ', $quoted)) { throw 'Sampler command line differs from its exact argument vector.' }
+    if ($Plan.commandLine -isnot [string] -or $Plan.commandLine -cne [string]::Join(' ', $quoted)) { throw 'Sampler command line differs from its exact argument vector.' }
     $actions = $Plan.productActions
     foreach ($name in @('guiLaunched','savePerformed','runPerformed','confirmPerformed')) {
         if ($actions.$name -isnot [bool] -or $actions.$name -ne $false) { throw "Sampler plan permits or mis-types product action $name." }

@@ -78,7 +78,7 @@ int MoveNodeDialog::exec()
     }
 
     Application::instance()->getSession()->setEndDrawMoveNodes();
-    Application::instance()->getSession()->setModelChanged(this->modelID);
+    Application::instance()->getSession()->setModelInputsChanged(this->modelID);
 
     return retVal;
 }

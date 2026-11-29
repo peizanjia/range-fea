@@ -25,6 +25,18 @@ bool sha256(const QString &s)
     if(s.size()!=64) return false;
     return std::all_of(s.begin(),s.end(),[](QChar c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');});
 }
+// Overflowed finite inputs must fail closed. In particular, inf/inf is NaN,
+// and std::max(previous, NaN) otherwise silently preserves a passing residual.
+double normalizedResidual(double residual, double scale)
+{
+    if (!std::isfinite(residual) || !std::isfinite(scale) || scale < 0.0)
+        return std::numeric_limits<double>::infinity();
+    if (scale == 0.0)
+        return residual == 0.0 ? 0.0 : std::numeric_limits<double>::infinity();
+    const double value = std::abs(residual) / scale;
+    return std::isfinite(value) ? value : std::numeric_limits<double>::infinity();
+}
+
 // Independent dense elimination, deliberately not a production solver call.
 bool solve(Mat a, Vec b, Vec &x)
 {
@@ -442,13 +454,15 @@ QJsonObject RTrustedVerificationService::verify(const QJsonObject &problemSpec, 
         const bool good=selected<uint(analysis["modes"].toInt())&&std::isfinite(actual)&&actual>0&&std::isfinite(error)&&error<=effectiveFrequency;
         metric("frequency",good?"pass":"fail","Selected mode compared with fixed-free continuum axial/Euler-Bernoulli/torsional spectrum in Hz.",{{"mode",int(selected)+1},{"actualHz",actual},{"referenceHz",reference},{"relativeError",error}});
         double norm=0,maximumResidual=0,maximumScale=0;
+        bool finiteEquations=true;
         const auto &q=states.first();const double omega2=4*pi*pi*actual*actual;
         for(int i:system.free) {
             norm=std::max(norm,std::abs(q[i]));double residual=0,scale=0;
             for(size_t j=0;j<q.size();++j) {const double elastic=system.k[i][j]*q[j],inertial=omega2*system.m[i][j]*q[j];residual+=elastic-inertial;scale+=std::abs(elastic)+std::abs(inertial);}
+            finiteEquations &= std::isfinite(residual)&&std::isfinite(scale);
             maximumResidual=std::max(maximumResidual,std::abs(residual));maximumScale=std::max(maximumScale,scale);
         }
-        const double eigenError=maximumScale==0?std::numeric_limits<double>::infinity():maximumResidual/maximumScale;
+        const double eigenError=!finiteEquations||maximumScale==0?std::numeric_limits<double>::infinity():normalizedResidual(maximumResidual,maximumScale);
         metric("modeShape",norm>0&&std::isfinite(norm)?"pass":"fail","Selected eigenvector must be finite and nonzero on an unconstrained DOF.");
         metric("modalResidual",norm>0&&std::isfinite(eigenError)&&eigenError<=1e-6?"pass":"fail","Independent consistent-mass K*phi - omega^2*M*phi residual.",{{"normalizedResidual",std::isfinite(eigenError)?QJsonValue(eigenError):QJsonValue()}});
         if (includeConvergenceMeasurements) {
@@ -490,16 +504,24 @@ QJsonObject RTrustedVerificationService::verify(const QJsonObject &problemSpec, 
         }
         metric("displacement",std::isfinite(error)&&error<=effectiveDisplacement?"pass":"fail","Every nodal translation compared with SI closed-form axial/point-loaded cantilever solution.",{{"maximumRelativeError",std::isfinite(error)?QJsonValue(error):QJsonValue()},{"effectiveRelativeLimit",effectiveDisplacement}});
         const auto f=forceAt(system,s,0,revision);const auto &q=states.first();Vec reaction(q.size(),0.0);
-        double maximumResidual=0,maximumScale=0,strain=0,work=0;
+        double residual=0,strain=0,work=0;
         for(size_t i=0;i<q.size();++i) {
             double elastic=0,scale=std::abs(f[i]);
             for(size_t j=0;j<q.size();++j) {elastic+=system.k[i][j]*q[j];scale+=std::abs(system.k[i][j]*q[j]);}
             strain+=0.5*q[i]*elastic;work+=0.5*q[i]*f[i];
             if(std::find(system.free.begin(),system.free.end(),int(i))==system.free.end()) reaction[i]=elastic-f[i];
-            else {maximumResidual=std::max(maximumResidual,std::abs(elastic-f[i]));maximumScale=std::max(maximumScale,scale);}
+            else {
+                // Certify each equation against its own force/moment scale.
+                // A large axial force must not mask an incorrect weak-axis
+                // rotation; taking separate maxima also mixes N and N*m.
+                const double rowResidual=std::abs(elastic-f[i]);
+                double rowError=std::numeric_limits<double>::infinity();
+                if(std::isfinite(rowResidual)&&std::isfinite(scale))
+                    rowError=scale==0.0?(rowResidual==0.0?0.0:std::numeric_limits<double>::infinity()):rowResidual/scale;
+                residual=std::max(residual,rowError);
+            }
         }
-        const double residual=maximumScale==0?(maximumResidual==0?0:std::numeric_limits<double>::infinity()):maximumResidual/maximumScale;
-        metric("staticResidual",std::isfinite(residual)&&residual<=1e-6?"pass":"fail","Independent K*u=f residual on every unconstrained DOF.",{{"normalizedResidual",std::isfinite(residual)?QJsonValue(residual):QJsonValue()}});
+        metric("staticResidual",std::isfinite(residual)&&residual<=1e-6?"pass":"fail","Independent K*u=f residual on every unconstrained DOF, normalized by that equation's |f_i| + sum_j |K_ij*u_j|.",{{"normalizedResidual",std::isfinite(residual)?QJsonValue(residual):QJsonValue()}});
         QJsonArray supportReactionValues;
         bool finiteSupportReactions=true;
         const QStringList reactionComponents{QStringLiteral("ux"),QStringLiteral("uy"),QStringLiteral("uz"),
@@ -676,7 +698,7 @@ QJsonObject RTrustedVerificationService::verify(const QJsonObject &problemSpec, 
                 const double inertial=system.m[i][j]*accelerations[step][j],damping=system.c[i][j]*velocities[step][j],elastic=system.k[i][j]*states[step][j];
                 residual+=inertial+damping+elastic;scale+=std::abs(inertial)+std::abs(damping)+std::abs(elastic);
             }
-            balance=std::max(balance,scale==0?(residual==0?0:std::numeric_limits<double>::infinity()):std::abs(residual)/scale);
+            balance=std::max(balance,normalizedResidual(residual,scale));
         }
     }
     Vec previousQ=initialQ,previousV=initialV,previousA(system.k.size(),0),initialRhs=reduced(forceAt(system,s,0,revision),system.free),freeA;
@@ -693,14 +715,14 @@ QJsonObject RTrustedVerificationService::verify(const QJsonObject &problemSpec, 
             const double expectedQ=dt/2*(v[i]+previousV[i]),expectedV=dt/2*(a[i]+previousA[i]);
             for(const auto &pair:{std::make_pair(dq,expectedQ),std::make_pair(dv,expectedV)}) {
                 const double scale=std::max(std::abs(pair.first),std::abs(pair.second));
-                kinematic=std::max(kinematic,scale==0?0:std::abs(pair.first-pair.second)/scale);
+                kinematic=std::max(kinematic,normalizedResidual(pair.first-pair.second,scale));
             }
             externalWork+=0.5*(previousForce[i]+f[i])*dq;
             for(int j:system.free) dissipation+=dt*0.25*(v[i]+previousV[i])*system.c[i][j]*(v[j]+previousV[j]);
         }
         const double currentEnergy=energy(q,v),scale=std::abs(initialEnergy)+std::abs(currentEnergy)+std::abs(externalWork)+std::abs(dissipation);
         const double residual=currentEnergy-initialEnergy-externalWork+dissipation;
-        energyError=std::max(energyError,scale==0?(residual==0?0:std::numeric_limits<double>::infinity()):std::abs(residual)/scale);
+        energyError=std::max(energyError,normalizedResidual(residual,scale));
         previousQ=q;previousV=v;previousA=a;previousForce=f;
     }
     metric("kinematicConsistency",std::isfinite(kinematic)&&kinematic<=1e-6?"pass":"fail","Every consecutive accepted state must satisfy average-acceleration Newmark displacement and velocity identities, starting from the declared initial state.",{{"maximumRelativeResidual",std::isfinite(kinematic)?QJsonValue(kinematic):QJsonValue()}});

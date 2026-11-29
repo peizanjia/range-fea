@@ -9,6 +9,7 @@
 #include <QLineEdit>
 #include <QCryptographicHash>
 #include <QPushButton>
+#include <QPlainTextEdit>
 #include <QDockWidget>
 #include <QMainWindow>
 #include <QSpinBox>
@@ -126,6 +127,67 @@ private slots:
         const auto &directSetup=direct.candidate.getProblemSetup().getStructuralPiezoLayeredSetup();const RStructuralPiezoLayeredModelAdapter compiled(direct.candidate,directSetup);
         const auto &compiledData=compiled.data();for(size_t i=0;i<compiledData.freeDofs;++i)for(size_t j=i+1;j<compiledData.freeDofs;++j)QCOMPARE(compiledData.stiffness[i*compiledData.freeDofs+j],compiledData.stiffness[j*compiledData.freeDofs+i]);
         widget.previewExperiment();QVERIFY2(widget.hasCurrentPreview(),qPrintable(status(widget)));widget.applyPreview();QVERIFY2(session->getModel(0).getProblemSetup().getStructuralPiezoLayeredSetup().enabled,qPrintable(status(widget)));QCOMPARE(widget.draftRecipe().value("family").toString(),QString("solid3D"));
+    }
+    void invalidExternalInitialStateCannotReuseThePreviousObject() {
+        static QTemporaryDir workspace;auto *session=Application::instance()->getSession();QString error;
+        QVERIFY2(session->openProject(workspace.path(),&error),qPrintable(error));session->addModel(beam());session->setModelSelected(0,true);
+        PiezoWorkbenchWidget widget;widget.setSession(session);permitLegacyReplacement(widget);
+        widget.configureController("external","sensor_only");
+        QTRY_VERIFY(widget.findChild<QPlainTextEdit*>("controllerExternalInitialState"));
+        auto *editor=widget.findChild<QPlainTextEdit*>("controllerExternalInitialState");
+        const QStringList path{"controller","external","initialState"};
+        editor->setPlainText("{\"integral\":2}");
+        QCOMPARE(widget.valueAt(path).toObject(),(QJsonObject{{"integral",2}}));
+        const auto valid=widget.draftRecipe();
+        widget.savedRecipe=valid;widget.updateRunAvailability();
+        const auto sourceStamp=session->modelCommandStamp(0);
+        QSignalSpy submitted(&widget,&PiezoWorkbenchWidget::runSubmitted);
+        for(const auto &text:QStringList{"{", "[]", "null", "42"}){
+            editor->setPlainText(text);
+            QVERIFY(widget.valueAt(path).isNull());
+            QVERIFY(widget.draftRecipe()!=valid);
+            QVERIFY(!widget.findChild<QPushButton*>("piezoRun")->isEnabled());
+            widget.previewRun();QVERIFY(!widget.hasCurrentPreview());
+            widget.previewExperiment();QVERIFY(!widget.hasCurrentPreview());
+            QVERIFY(status(widget).contains("Null or non-finite"));
+            widget.applyPreview();QCOMPARE(submitted.size(),0);
+            QCOMPARE(session->modelCommandStamp(0),sourceStamp);
+        }
+        widget.buildEditors();
+        editor=widget.findChild<QPlainTextEdit*>("controllerExternalInitialState");QVERIFY(editor);
+        QCOMPARE(editor->toPlainText(),QString("null"));QVERIFY(widget.valueAt(path).isNull());
+        editor->setPlainText("{\"integral\":2}");
+        QCOMPARE(widget.draftRecipe(),valid);
+        QCOMPARE(widget.valueAt(path).toObject(),(QJsonObject{{"integral",2}}));
+    }
+    void externalConnectionRepliesAreBoundToDocumentAndWholeDraft() {
+        static QTemporaryDir workspace;auto *session=Application::instance()->getSession();QString error;
+        QVERIFY2(session->openProject(workspace.path(),&error),qPrintable(error));session->addModel(beam());session->addModel(beam());session->setModelSelected(1,false);session->setModelSelected(0,true);
+        PiezoWorkbenchWidget widget;widget.setSession(session);
+        const auto generation=widget.contextGeneration;const auto document=widget.loadedDocument,draft=widget.recipe;
+        QVERIFY(widget.externalConnectionRequestIsCurrent(generation,document,draft));
+        QVERIFY(!widget.externalConnectionRequestIsCurrent(generation+1,document,draft));
+        widget.setValue({"steps"},draft.value("steps").toInt()+1);
+        QVERIFY(!widget.externalConnectionRequestIsCurrent(generation,document,draft));
+        widget.setValue({"steps"},draft.value("steps"));
+        QVERIFY(widget.externalConnectionRequestIsCurrent(generation,document,draft));
+        session->setModelSelected(0,false);session->setModelSelected(1,true);
+        QVERIFY(!widget.externalConnectionRequestIsCurrent(generation,document,draft));
+        widget.refreshContext();QCOMPARE(widget.recipe,draft);
+        QVERIFY(!widget.externalConnectionRequestIsCurrent(generation,document,draft));
+        const auto secondDocument=widget.loadedDocument;
+        const auto secondGeneration=widget.contextGeneration;
+        QVERIFY(widget.externalConnectionRequestIsCurrent(secondGeneration,secondDocument,draft));
+        widget.configureController("external","sensor_only");QCoreApplication::processEvents();
+        const auto externalDraft=widget.recipe;const auto connection=widget.valueAt({"controller","external","connection"});
+        QVERIFY(widget.externalConnectionRequestIsCurrent(secondGeneration,secondDocument,externalDraft));
+        widget.setValue({"controller","external","seed"},1);
+        QCOMPARE(widget.valueAt({"controller","external","connection"}),connection);
+        QVERIFY(!widget.externalConnectionRequestIsCurrent(secondGeneration,secondDocument,externalDraft));
+        widget.setValue({"controller","external","seed"},externalDraft.value("controller").toObject().value("external").toObject().value("seed"));
+        QVERIFY(widget.externalConnectionRequestIsCurrent(secondGeneration,secondDocument,externalDraft));
+        widget.setValue({"controller","external","initialState"},QJsonObject{{"integral",5}});
+        QVERIFY(!widget.externalConnectionRequestIsCurrent(secondGeneration,secondDocument,externalDraft));
     }
     void externalConnectionFreezeHandshakeAndStaleFiles(){
         static QTemporaryDir workspace;auto *session=Application::instance()->getSession();QString error;QVERIFY2(session->openProject(workspace.path(),&error),qPrintable(error));session->addModel(beam());session->setModelSelected(0,true);PiezoWorkbenchWidget widget;widget.setSession(session);permitLegacyReplacement(widget);widget.configureController("external","sensor_only");QTRY_VERIFY(widget.findChild<QPushButton*>("controllerExternalFreeze"));
@@ -445,7 +507,9 @@ private slots:
         QFETCH(bool,axial);
         static QTemporaryDir workspace;auto *session=Application::instance()->getSession();QString error;
         QVERIFY2(session->openProject(workspace.path(),&error),qPrintable(error));session->addModel(axial?rods():beam());session->setModelSelected(0,true);
-        PiezoWorkbenchWidget widget;widget.setSession(session);permitLegacyReplacement(widget);widget.findChild<QSpinBox*>("piezoSteps")->setValue(2);
+        WorkflowWidget workflow;workflow.setSession(session);
+        auto *embeddedPiezo=workflow.findChild<PiezoWorkbenchWidget*>();QVERIFY(embeddedPiezo);auto &widget=*embeddedPiezo;
+        permitLegacyReplacement(widget);widget.findChild<QSpinBox*>("piezoSteps")->setValue(2);
         widget.previewExperiment();QVERIFY2(widget.hasCurrentPreview(),qPrintable(status(widget)));widget.applyPreview();
         const auto stamp=session->modelCommandStamp(0);const auto undo=session->getModel(0).getUndoStackSize();
         auto &manager=SolverManager::getInstance();const int before=manager.jobsQuery()["total"].toInt();
@@ -467,7 +531,7 @@ private slots:
         const double savedDt=savedRecipe.value("dt").toDouble();
         const int savedSteps=savedRecipe.value("steps").toInt();
         QCOMPARE(valueFor(savedSetupRow),QString("%1 FE steps; dt %2 s; total duration %3 s")
-            .arg(savedSteps).arg(QString::number(savedDt,'g',17),QString::number(savedDt*savedSteps,'g',17)));
+            .arg(savedSteps).arg(QString::number(savedDt,'g',12),QString::number(savedDt*savedSteps,'g',12)));
         QCOMPARE(valueFor(savedControllerRow),savedRecipe.value("controller").toObject().value("kind").toString());
         QStringList displayed;for(int row=0;row<previewTable->rowCount();++row)displayed.append(previewTable->item(row,1)->text());
         for(const auto &warning:validation["warnings"].toArray())QVERIFY(displayed.contains(warning.isString()?warning.toString():warning.toObject()["message"].toString()));
@@ -480,9 +544,29 @@ private slots:
         const auto jobs=manager.jobsQuery();QCOMPARE(jobs["total"].toInt(),before+1);
         QCOMPARE(session->modelCommandStamp(0),stamp);QCOMPARE(session->getModel(0).getUndoStackSize(),undo);
         const auto records=jobs["jobs"].toArray();QVERIFY(!records.isEmpty());const QString jobId=records.last().toObject()["jobId"].toString();
-        QVERIFY(!jobId.isEmpty());manager.cancelJob(jobId,&error);QTRY_VERIFY_WITH_TIMEOUT(!manager.hasLiveModelTasks(),30000);
-        QCOMPARE(submitted.first().at(0).toString(),jobId);QVERIFY(!widget.bindCompletedNativeJob(jobId)); // Cancelled runs never bind a partial artifact.
+        QVERIFY(!jobId.isEmpty());QCOMPARE(submitted.first().at(0).toString(),jobId);
+        QVERIFY(workflow.pendingPiezoResultJobs.contains(jobId));
+        const auto coverage=[&widget]{return widget.findChild<QLabel*>("piezoResultCoverage")->text();};
+        const auto waiting=coverage();QVERIFY(waiting.contains("Waiting"));
+        const auto jobSource=records.last().toObject()["sourceRuntimeStamp"].toObject();
+        widget.reportUnsuccessfulNativeJob({{"jobId",jobId+"-older"},{"sourceRuntimeStamp",jobSource},{"state","failed"}});
+        QCOMPARE(coverage(),waiting);
+        auto staleSource=jobSource;staleSource["revision"]=QString::number(stamp.second+1);
+        widget.reportUnsuccessfulNativeJob({{"jobId",jobId},{"sourceRuntimeStamp",staleSource},{"state","interrupted"}});
+        QCOMPARE(coverage(),waiting);
+
+        QVERIFY2(manager.cancelJob(jobId,&error),qPrintable(error));
+        QTRY_COMPARE_WITH_TIMEOUT(manager.jobQuery(jobId)["state"].toString(),QString("cancelled"),30000);
+        const auto cancelled=manager.jobQuery(jobId);QCOMPARE(cancelled["state"].toString(),QString("cancelled"));
+        workflow.refreshNativeJobs();
+        QVERIFY(!workflow.pendingPiezoResultJobs.contains(jobId));
+        QVERIFY(coverage().contains(jobId));QVERIFY(coverage().contains("cancelled"));
+        QVERIFY(widget.findChild<SeriesPlotWidget*>("piezoAcceptedPlot")->dataset().traces.isEmpty());
+        QVERIFY(!widget.bindCompletedNativeJob(jobId)); // Cancelled runs never bind a partial artifact.
         QVERIFY(status(widget).contains("completed successful result"));
+        widget.clearAcceptedSeries(QStringLiteral("Newer accepted-record selection"));
+        widget.reportUnsuccessfulNativeJob(cancelled);
+        QCOMPARE(coverage(),QStringLiteral("Newer accepted-record selection"));
         widget.applyPreview();QCOMPARE(manager.jobsQuery()["total"].toInt(),before+1);
     }
     void selectionRecoveryShowsModelTreeWithoutChangingGlobalSelection() {
@@ -921,7 +1005,10 @@ private slots:
             auto *fieldItem=fieldForms[i]->itemAt(0,QFormLayout::FieldRole);QVERIFY(fieldItem);QCOMPARE(fieldItem->widget(),static_cast<QWidget*>(fieldChoices[i]));
             auto *label=qobject_cast<QLabel*>(fieldForms[i]->labelForField(fieldChoices[i]));QVERIFY(label);QCOMPARE(label->buddy(),static_cast<QWidget*>(fieldChoices[i]));QCOMPARE(fieldChoices[i]->accessibleName(),label->text());}
         window->setCurrentIndex(window->findData("rectangular"));mean->setChecked(false);view->setCurrentIndex(view->findData("amplitude"));QVERIFY(!window->isHidden());QVERIFY(!windowLabel->isHidden());QVERIFY(!mean->isHidden());
-        auto *focusPlot=widget.findChild<SeriesPlotWidget*>("piezoAcceptedPlot");QVERIFY(focusPlot);auto *hold=focusPlot->findChild<QCheckBox*>("seriesPlotHold");auto *fit=focusPlot->findChild<QPushButton*>("seriesPlotFit");auto *exportButton=focusPlot->findChild<QPushButton*>("seriesPlotExport");QVERIFY(hold);QVERIFY(fit);QVERIFY(exportButton);
+        auto *focusPlot=widget.findChild<SeriesPlotWidget*>("piezoAcceptedPlot");QVERIFY(focusPlot);auto *hold=focusPlot->findChild<QCheckBox*>("seriesPlotHold");auto *fit=focusPlot->findChild<QPushButton*>("seriesPlotFit");QVERIFY(hold);QVERIFY(fit);
+        auto *plotExport=focusPlot->findChild<QPushButton*>("seriesPlotExport");QVERIFY(plotExport);QVERIFY(plotExport->isHidden());
+        auto *exportButton=focusPlot->findChild<QPushButton*>("piezoExportAcceptedCsv");QVERIFY(exportButton);QVERIFY(!exportButton->isHidden());
+        QCOMPARE(widget.findChildren<QPushButton*>("piezoExportAcceptedCsv").size(),1);QVERIFY(!exportButton->isEnabled());
         // Non-focusable layout wrappers belong to the Qt chain but are skipped by Tab.
         const auto nextTabPolicy=[](QWidget *from){auto *next=from->nextInFocusChain();for(int i=0;i<1000&&next!=from;++i,next=next->nextInFocusChain())if(next->focusPolicy()&Qt::TabFocus)return next;return static_cast<QWidget*>(nullptr);};
         QCOMPARE(nextTabPolicy(open),static_cast<QWidget*>(port));QCOMPARE(nextTabPolicy(port),static_cast<QWidget*>(quantity));QCOMPARE(nextTabPolicy(quantity),static_cast<QWidget*>(reference));
@@ -1042,10 +1129,10 @@ private slots:
         const auto trace=plot->dataset().traces.first();const auto channel=std::find_if(read.dataset->channels.begin(),read.dataset->channels.end(),[&](const auto &s){return s.channelId==trace.id;});QVERIFY(channel!=read.dataset->channels.end());const auto &column=read.dataset->columns[channel-read.dataset->channels.begin()];QCOMPARE(trace.points.size(),6);QCOMPARE(trace.artifactSha256,read.dataset->artifactSha256);QCOMPARE(trace.sourceId,read.dataset->sourceFingerprint);for(int i=0;i<6;++i){QCOMPARE(trace.points[i],QPointF(read.dataset->times[i],column[i]));QCOMPARE(trace.originalOrdinals[i],quint64(i));}
         // Exercise actual keyboard traversal once the certified controls are enabled.
         // refreshContext rebuilt these controls when the saved model was reopened.
-        open=widget.findChild<QPushButton*>("piezoShowAcceptedSeries");hold=plot->findChild<QCheckBox*>("seriesPlotHold");fit=plot->findChild<QPushButton*>("seriesPlotFit");exportButton=plot->findChild<QPushButton*>("seriesPlotExport");QVERIFY(open);QVERIFY(hold);QVERIFY(fit);QVERIFY(exportButton);
+        open=widget.findChild<QPushButton*>("piezoShowAcceptedSeries");hold=plot->findChild<QCheckBox*>("seriesPlotHold");fit=plot->findChild<QPushButton*>("seriesPlotFit");exportButton=plot->findChild<QPushButton*>("piezoExportAcceptedCsv");QVERIFY(open);QVERIFY(hold);QVERIFY(fit);QVERIFY(exportButton);
         view->setCurrentIndex(view->findData("amplitude"));outer.activateWindow();open->setFocus(Qt::OtherFocusReason);QTRY_COMPARE(QApplication::focusWidget(),static_cast<QWidget*>(open));
-        QVERIFY(!exportButton->isEnabled());const QVector<QWidget*> keyboardTargets{port,quantity,reference,view,window,mean,hold,fit};
-        for(auto *target:keyboardTargets){QVERIFY2(target->isEnabled(),qPrintable(target->objectName()));QVERIFY2(target->isVisible(),qPrintable(target->objectName()));QTest::keyClick(QApplication::focusWidget(),Qt::Key_Tab);QTRY_COMPARE(QApplication::focusWidget(),target);}QTest::keyClick(fit,Qt::Key_Tab);QTRY_VERIFY(QApplication::focusWidget()&&QApplication::focusWidget()!=exportButton&&QApplication::focusWidget()!=fit);
+        const QVector<QWidget*> keyboardTargets{port,quantity,reference,view,window,mean,hold,fit,exportButton};
+        for(auto *target:keyboardTargets){QVERIFY2(target->isEnabled(),qPrintable(target->objectName()));QVERIFY2(target->isVisible(),qPrintable(target->objectName()));QTest::keyClick(QApplication::focusWidget(),Qt::Key_Tab);QTRY_COMPARE(QApplication::focusWidget(),target);}
         view->setCurrentIndex(view->findData("time"));
         QVERIFY(std::any_of(column.begin(),column.end(),[](double x){return x!=0.;}));view->setCurrentIndex(view->findData("amplitude"));const auto spectrum=PiezoSpectrum::calculate(*read.dataset,trace.id,{});QVERIFY2(spectrum.valid,qPrintable(spectrum.message));QCOMPARE(plot->dataset().traces.first().points.size(),4);for(int k=0;k<4;++k)QCOMPARE(plot->dataset().traces.first().points[k],QPointF(spectrum.spectrum.frequenciesHz[k],spectrum.spectrum.amplitude[k]));view->setCurrentIndex(view->findData("psd"));QCOMPARE(plot->dataset().yUnit,spectrum.spectrum.psdUnit);
         const auto csv=artifacts.filePath("compact.csv");QVERIFY2(widget.exportAcceptedTimeSeriesFromTrace(proof,csv),qPrintable(status(widget)));QFile exported(csv);QVERIFY(exported.open(QIODevice::ReadOnly));const auto bytes=exported.readAll();QVERIFY(bytes.contains("range.piezo-accepted-trace-timeseries/v1"));QVERIFY(bytes.contains(read.dataset->sourceFingerprint.toUtf8()));QVERIFY(bytes.contains(trace.id.toUtf8()));QCOMPARE(session->modelCommandStamp(0),stamp);        const auto csvMetadata=QJsonDocument::fromJson(bytes.split('\n').first().mid(2)).object();QCOMPARE(csvMetadata.value("modelFamily").toString(),family);

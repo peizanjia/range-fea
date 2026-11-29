@@ -19,7 +19,7 @@ RModel chain(){return Service::templateCandidate(RModel{},topology());}
 QJsonObject example(const RModel &m,const QJsonArray &selection={}){return Service::exampleRecipe(m,"axialRod",selection);}
 bool near(double x,double y){return std::abs(x-y)<=2e-10*std::max({1e-30,std::abs(x),std::abs(y)});}
 QJsonArray six(const std::array<double,3> &v){return {v[0],v[1],v[2],0.,0.,0.};}
-QJsonObject external(uint node){return {{"sourcePath","C:/range-tests/external_force.py"},{"functionName","force"},{"sourceSha256",QString(64,'a')},{"dependencyFiles",QJsonArray{}},{"environment",QJsonObject{{"pythonVersion","3.12.10"},{"numpyVersion","2.2.6"},{"scipyVersion","1.15.3"}}},{"channels",QJsonArray{QJsonObject{{"channelId",QString("node:%1:X").arg(node)},{"unit","N"}}}},{"missingPolicy","error"},{"cacheExactTime",true}};}
+QJsonObject external(uint node,const QString &sourcePath){return {{"sourcePath",sourcePath},{"functionName","force"},{"sourceSha256",QString(64,'a')},{"dependencyFiles",QJsonArray{}},{"environment",QJsonObject{{"pythonVersion","3.12.10"},{"numpyVersion","2.2.6"},{"scipyVersion","1.15.3"}}},{"channels",QJsonArray{QJsonObject{{"channelId",QString("node:%1:X").arg(node)},{"unit","N"}}}},{"missingPolicy","error"},{"cacheExactTime",true}};}
 RModel network(){
     RModel m;for(const auto &n:{RNode(1,1,1),RNode(0,0,0),RNode(2,0,0),RNode(0,2,0),RNode(0,0,2)})m.addNode(n);
     for(uint i=1;i<5;++i){RElement e(R_ELEMENT_TRUSS1);e.setNodeId(0,0);e.setNodeId(1,i);m.addElement(e,true,0);}m.getLine(0).setCrossArea(.001);return m;
@@ -116,7 +116,8 @@ void TestPiezoAxialExperimentService::materialGroupConflict(){
     catch(const RError &e){QFAIL(qPrintable(e.getMessage()));}catch(const std::exception &e){QFAIL(e.what());}
 }
 void TestPiezoAxialExperimentService::externalDeclarationShape(){
-    auto m=chain();auto r=example(m);auto e=r["excitation"].toObject();auto f=external(m.getNodePhysicalId(4));e["externalFunctions"]=QJsonArray{f};r["excitation"]=e;auto p=Service::preview(m,r);QVERIFY2(p.valid,qPrintable(p.message));QCOMPARE(Service::recipeFromModel(p.candidate)["excitation"].toObject(),e);
+    QTemporaryDir directory;QVERIFY(directory.isValid());
+    auto m=chain();auto r=example(m);auto e=r["excitation"].toObject();auto f=external(m.getNodePhysicalId(4),directory.filePath("external_force.py"));e["externalFunctions"]=QJsonArray{f};r["excitation"]=e;auto p=Service::preview(m,r);QVERIFY2(p.valid,qPrintable(p.message));QCOMPARE(Service::recipeFromModel(p.candidate)["excitation"].toObject(),e);
     for(int mutation=0;mutation<4;++mutation){auto invalid=f;if(mutation==0)invalid["unknown"]=1;if(mutation==1){auto env=f["environment"].toObject();env["unknown"]=1;invalid["environment"]=env;}if(mutation==2){auto channels=f["channels"].toArray();channels.append(channels[0]);invalid["channels"]=channels;}if(mutation==3)invalid["cacheExactTime"]="true";auto changed=e;changed["externalFunctions"]=QJsonArray{invalid};auto bad=r;bad["excitation"]=changed;QVERIFY(!Service::preview(m,bad).valid);}
 }
 void TestPiezoAxialExperimentService::persistence_data(){QTest::addColumn<bool>("binary");QTest::newRow("RAM")<<false;QTest::newRow("RBM")<<true;}

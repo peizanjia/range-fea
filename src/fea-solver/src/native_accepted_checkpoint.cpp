@@ -871,14 +871,16 @@ public:
         }
         store.invokePhase(Phase::AfterLatestReadBack);
         store.invokePhase(Phase::BeforeMarkerRemove);
-        if (readFile(latestPath,64*1024) != this->state->newPointerBytes)
-            fail(QStringLiteral("Latest checkpoint pointer changed after read-back verification."));
         if(this->state->trace)store.verifyStagedTrace(*this->state);
         else {
             const auto finalVerified = store.readPointer(QStringLiteral("latest.json"),false);
             if (finalVerified.modelPath != this->state->verifiedReceipt->modelPath || finalVerified.envelope != this->state->verifiedReceipt->envelope)
                 fail(QStringLiteral("Checkpoint state changed after the latest read-back hook."));
         }
+        // Both verification paths can invoke caller-supplied certifiers. Check
+        // the actual authority pointer after those callbacks, not before them.
+        if (readFile(latestPath,64*1024) != this->state->newPointerBytes)
+            fail(QStringLiteral("Latest checkpoint pointer changed after read-back verification."));
         if (this->state->latest.exists)
         {
             if (readFile(lastValidPath,64*1024) != this->state->latest.bytes)
@@ -1541,6 +1543,11 @@ NativeAcceptedCheckpointStore::VerifiedCheckpoint NativeAcceptedCheckpointStore:
 
 void NativeAcceptedCheckpointStore::verifyStagedTrace(const PublicationState &s) const
 {
+    // Certify the frozen candidate before the final filesystem read-back. A
+    // certifier may perform backend I/O; it must not be the last operation after
+    // we have checked the trace/envelope that will become recovery authority.
+    if(!sameView(s.expected,this->traceOptions.certifyPayload(s.verifiedReceipt->acceptedRuntime)))
+        fail(QStringLiteral("Staged trace accepted payload or actual source changed."));
     requireNoSymlinkComponents(this->directory);
     this->verifyModelPins();if(s.fullModelDue){if(!s.nextFullModelPin)fail(QStringLiteral("Staged full MODEL pin is missing."));s.nextFullModelPin->verify();}
     const auto pointer=parseObject(s.newPointerBytes,QStringLiteral("Staged trace pointer"),64*1024);
@@ -1557,8 +1564,8 @@ void NativeAcceptedCheckpointStore::verifyStagedTrace(const PublicationState &s)
         fail(QStringLiteral("Staged trace has a changed path, partial successor or uncommitted tail."));
     const auto header=PiezoAcceptedTrace::readHeader(trace);if(header.headerSha32!=this->traceHeader.headerSha32)fail(QStringLiteral("Staged trace header changed."));
     const auto record=PiezoAcceptedTrace::readRecord(trace,header,s.oldTraceCursor,s.newTraceCursor.byteEnd);
-    if(!sameCursor(record.cursor,s.newTraceCursor) || record.payload!=s.verifiedReceipt->acceptedRuntime ||
-       !sameView(s.expected,this->traceOptions.certifyPayload(record.payload)))fail(QStringLiteral("Staged trace accepted payload or actual source changed."));
+    if(!sameCursor(record.cursor,s.newTraceCursor) || record.payload!=s.verifiedReceipt->acceptedRuntime)
+        fail(QStringLiteral("Staged trace accepted payload or actual source changed."));
     this->verifyModelPins();if(s.nextFullModelPin)s.nextFullModelPin->verify();
 }
 

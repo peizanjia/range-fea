@@ -465,4 +465,6 @@ void ProblemTaskTree::onAddProblemButtonClicked()
         RProblemTaskItem taskItem(problemTypes[i]);
         this->addTaskItemToWidget(item,taskItem);
     }
+    if (!problemTypes.empty())
+        emit this->changed();
 }

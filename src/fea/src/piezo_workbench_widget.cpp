@@ -129,7 +129,7 @@ class ScientificDoubleSpinBox final : public QDoubleSpinBox {
 public:
     explicit ScientificDoubleSpinBox(QWidget *parent) : QDoubleSpinBox(parent) {setDecimals(323);}
 protected:
-    QString textFromValue(double value) const override {return QString::number(value,'g',17);}
+    QString textFromValue(double value) const override {return QLocale::c().toString(value,'g',QLocale::FloatingPointShortest);}
     double valueFromText(const QString &text) const override {
         bool ok=false;const double parsed=QLocale::c().toDouble(text.trimmed(),&ok);
         return ok&&std::isfinite(parsed)?parsed:value();
@@ -194,10 +194,21 @@ QJsonArray diagonal(int rows, int columns, double value = 0) {
     QJsonArray a; for(int i=0;i<rows;++i) { auto row=zeros(columns); if(i<columns) row[i]=value; a.append(row); } return a;
 }
 QLabel *note(const QString &text, QWidget *parent) { auto *l=new QLabel(text,parent); l->setWordWrap(true); return l; }
+void fitTableRows(QTableWidget *grid) {
+    const int visibleRows = std::clamp(grid->rowCount(), 1, 8);
+    const int height = grid->horizontalHeader()->sizeHint().height()
+        + visibleRows * grid->verticalHeader()->defaultSectionSize()
+        + grid->horizontalScrollBar()->sizeHint().height() + 2 * grid->frameWidth();
+    grid->setFixedHeight(height);
+}
 QTableWidget *table(const QStringList &columns, QWidget *parent, const QString &name) {
     auto *t=new QTableWidget(0,columns.size(),parent); t->setObjectName(name);
     t->setHorizontalHeaderLabels(columns); t->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    t->setMinimumHeight(130); return t;
+    const auto resize = [t] { fitTableRows(t); };
+    QObject::connect(t->model(), &QAbstractItemModel::rowsInserted, t, resize);
+    QObject::connect(t->model(), &QAbstractItemModel::rowsRemoved, t, resize);
+    fitTableRows(t);
+    return t;
 }
 int previewContentHeight(const QTableWidget *preview) {
     int height=preview->horizontalHeader()->height()+2*preview->frameWidth();
@@ -331,10 +342,8 @@ QJsonArray feedbackCatalog(const QJsonObject &recipe) {
     return outputs;
 }
 QJsonObject modalInputRecipe(QJsonObject recipe) {
-    recipe["controller"]=QJsonObject{{"kind","none"}};
-    recipe["damping"]=QJsonObject{{"kind","none"}};
-    auto design=recipe.value("design").toObject();design.remove("modeIndices");recipe["design"]=design;
-    recipe["replaceLegacyConditions"]=true;return recipe;
+    recipe["replaceLegacyConditions"]=true;
+    return RPiezoExperimentService::modalInspectionRecipe(std::move(recipe));
 }
 QJsonObject templateRecipe(const RModel &source,const QJsonObject &t) {
     const bool plate=t.value("kind")==QJsonValue("flatPlate");
@@ -507,7 +516,9 @@ PiezoWorkbenchWidget::PiezoWorkbenchWidget(QWidget *parent) : QWidget(parent) {
     status->setObjectName("piezoStatus"); layout->addWidget(status);
     auto *previewPanel=new QWidget(this);previewPanel->setObjectName("piezoPreviewPanel");
     auto *previewLayout=new QVBoxLayout(previewPanel);previewLayout->setContentsMargins(0,0,0,0);
-    changes=table({tr("Effect"),tr("Preview")},previewPanel,"piezoChanges");
+    changes=new QTableWidget(0, 2, previewPanel);
+    changes->setObjectName("piezoChanges");
+    changes->setHorizontalHeaderLabels({tr("Effect"),tr("Preview")});
     changes->setAccessibleName(tr("Experiment preview summary"));
     changes->setAccessibleDescription(tr("Review the complete experiment effects here before confirming once."));
     changes->horizontalHeader()->setSectionResizeMode(0,QHeaderView::ResizeToContents);
@@ -563,7 +574,12 @@ PiezoWorkbenchWidget::PiezoWorkbenchWidget(QWidget *parent) : QWidget(parent) {
         // The periodic path uses cached QFileInfo stamps and native-result watches.
         // Full content hashes remain at explicit preview/apply/bind/export boundaries.
         const bool externalMetadataCurrent=externalSourcesMetadataCurrent();
-        if((acceptedSeries||acceptedNumericSeries)&&(!externalMetadataCurrent||!acceptedSeriesCurrent(false,true)))clearAcceptedSeries(tr("Selected experiment or accepted record files changed. Select and certify the records again."));
+        // A modal picker can temporarily block a live Host read. Explicit
+        // export still revalidates the source and files after the picker closes.
+        bool sourceBusy = false;
+        if ((acceptedSeries || acceptedNumericSeries)
+            && (!externalMetadataCurrent || !acceptedSeriesCurrent(false, true, &sourceBusy)) && !sourceBusy)
+            clearAcceptedSeries(tr("Selected experiment or accepted record files changed. Select and certify the records again."));
         if(!approvedPreview.isEmpty()&&(!externalMetadataCurrent||!hasCurrentPreviewCurrent(false,true))) invalidatePreview(tr("Source or workspace changed. Preview again."));
         if(!externalMetadataCurrent) {
             if(!computedModes.isEmpty()){computedModes={};computedModesInput={};queueEditorRebuild();}
@@ -664,7 +680,9 @@ void PiezoWorkbenchWidget::updateRunAvailability() {
     if(!session)unavailable=tr("No source session.");else if(loadedDocument.isEmpty())unavailable=tr("Source document context is unavailable.");else if(savedRecipe.isEmpty())unavailable=tr("The actual source has no loadable saved experiment.");else if(recipe!=savedRecipe)unavailable=tr("The displayed draft differs from the authoritative saved experiment.");else if(!externalSourcesMetadataCurrent())unavailable=tr("External force source files changed or have not been certified.");else if(!forceDirectionsValid())unavailable=tr("A force direction is invalid for the source frame.");else if(!validNumbers)unavailable=tr("A numeric matrix entry is invalid.");
     const bool saved=unavailable.isEmpty();runButton->setProperty("unavailableReason",unavailable);
     runButton->setEnabled(saved);
-    for(const auto &name:{"piezoExportMatrices","piezoExportAcceptedCsv","piezoShowAcceptedSeries"})if(auto *button=findChild<QPushButton*>(name))button->setEnabled(saved);
+    for(const auto &name:{"piezoExportMatrices","piezoShowAcceptedSeries"})if(auto *button=findChild<QPushButton*>(name))button->setEnabled(saved);
+    if(auto *button=findChild<QPushButton*>("piezoExportAcceptedCsv"))
+        button->setEnabled(saved&&(!acceptedSelectionPaths.isEmpty()||!acceptedTraceProof.tracePath.isEmpty()));
 }
 void PiezoWorkbenchWidget::refreshContext() {
     const auto document=currentDocument();
@@ -686,6 +704,15 @@ void PiezoWorkbenchWidget::refreshContext() {
        ||document.value("documentRevision")!=loadedDocument.value("documentRevision"))
         loadDocument(document);
     else loadedDocument=document;
+    if (recipe.isEmpty())
+    {
+        source->setText(tr("Current model: %1 | No compatible piezo recipe")
+                            .arg(document.value("modelName").toString()));
+        status->setText(tr("Use an empty document for a piezo template, or select a compatible native mesh."));
+        previewButton->setEnabled(false);
+        updateRunAvailability();
+        return;
+    }
     source->setText(tr("Current model: %1 | revision %2 | %3")
         .arg(document.value("modelName").toString()).arg(document.value("documentRevision").toDouble(),0,'f',0)
         .arg(recipe.value("family").toString()=="axialRod"?tr("axial rod / cable"):recipe.value("family").toString()=="flatPlate"?tr("flat layered plate"):recipe.value("family").toString()=="solid3D"?tr("3D solid with piezo volumes"):tr("planar layered beam")));
@@ -869,14 +896,15 @@ QComboBox *PiezoWorkbenchWidget::nodeEditor(const QStringList &path,QWidget *par
     connect(combo,&QComboBox::currentIndexChanged,this,[this,path,combo]{setValue(path,combo->currentData().toDouble());});return combo;
 }
 QTableWidget *PiezoWorkbenchWidget::matrixEditor(const QStringList &path,int rows,int columns,bool flat,QWidget *parent,const QString &name) {
-    auto *grid=new QTableWidget(rows,columns,parent);grid->setObjectName(piezoEditorObjectName(path,name));grid->setAccessibleName(piezoEditorAccessibleName(path));grid->setMinimumHeight(140);grid->setMaximumHeight(300);
+    auto *grid=new QTableWidget(rows,columns,parent);grid->setObjectName(piezoEditorObjectName(path,name));grid->setAccessibleName(piezoEditorAccessibleName(path));
     QStringList rowLabels,columnLabels;for(int i=0;i<rows;++i)rowLabels.append(QString::number(i+1));for(int i=0;i<columns;++i)columnLabels.append(QString::number(i+1));
     grid->setVerticalHeaderLabels(rowLabels);grid->setHorizontalHeaderLabels(columnLabels);
     grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    fitTableRows(grid);
     const auto values=valueAt(path).toArray();
     for(int r=0;r<rows;++r)for(int c=0;c<columns;++c){
         const double v=flat?values.at(r*columns+c).toDouble():values.at(r).toArray().at(c).toDouble();
-        grid->setItem(r,c,new QTableWidgetItem(QString::number(v,'g',17)));
+        grid->setItem(r,c,new QTableWidgetItem(QLocale::c().toString(v,'g',QLocale::FloatingPointShortest)));
     }
     connect(grid,&QTableWidget::cellChanged,this,[this,path,grid,flat,columns](int r,int c){
         clearAcceptedSeries(tr("Numeric matrix draft changed. Confirm the experiment before selecting accepted records again."));
@@ -922,6 +950,7 @@ void PiezoWorkbenchWidget::buildEditors(int activePage,int previousScrollX,int p
     rebuilding=true;
     resultPort=nullptr;resultQuantity=nullptr;resultReference=nullptr;resultView=nullptr;resultWindow=nullptr;resultRemoveMean=nullptr;resultCoverage=nullptr;resultPlot=nullptr;
     while(tabs->count()){auto *page=tabs->widget(0);tabs->removeTab(0);delete page;}
+    tabs->setVisible(!recipe.isEmpty());
     if(recipe.isEmpty()){rebuilding=false;return;}
     nodeCatalog={};
     if(session&&session->getSelectedModelIDs().size()==1){
@@ -1223,10 +1252,12 @@ void PiezoWorkbenchWidget::buildEditors(int activePage,int previousScrollX,int p
     auto *dt=numberEditor({"dt"},this,"piezoTimeStep",1e-12,1e6);grid->addRow(tr("FE time step (s)"),dt);
     connect(dt,&QDoubleSpinBox::valueChanged,this,[this](double t){auto c=recipe.value("controller").toObject();if(c.value("kind")==QJsonValue("discrete_state_space"))setValue({"controller","samplingPeriod"},t*c.value("controlEveryFESteps").toInt(1));});
     auto *steps=new QSpinBox(this);steps->setObjectName("piezoSteps");steps->setRange(1,1000000);steps->setValue(recipe.value("steps").toInt());connect(steps,&QSpinBox::valueChanged,this,[this](int n){setValue({"steps"},n);});grid->addRow(tr("FE steps"),steps);excitation->addLayout(grid);
-    addExcitationEditor(excitation);addExternalExcitationEditors(excitation);addNodeFields(excitation,"backgroundForces",tr("Background forces (N / N m)"));addNodeFields(excitation,"initialDisplacements",tr("Initial displacement (m / rad)"));addNodeFields(excitation,"initialVelocities",tr("Initial velocity (m/s / rad/s)"));addWorkpointEditor(excitation);
+    addExcitationEditor(excitation);addExternalExcitationEditors(excitation);
+    if(recipe.value("family")==QJsonValue("planarBeam"))
+        excitation->addWidget(note(tr("Beam node fields use global X / Y / Z components. Translations lie in the local EX–EZ plane; rotations follow local EY. Inspect the local axes on Source / devices / materials before entering initial states or loads."),this));
+    addNodeFields(excitation,"backgroundForces",tr("Background forces (N / N m)"));addNodeFields(excitation,"initialDisplacements",tr("Initial displacement (m / rad)"));addNodeFields(excitation,"initialVelocities",tr("Initial velocity (m/s / rad/s)"));addWorkpointEditor(excitation);
     excitation->addWidget(note(tr("Zero excitation is the default. Endpoint force evaluation and physical damping remain separate from held controller commands. Results are supplied by the actual native solver job and the existing result viewer; restart is invalidated by experiment edits."),this));excitation->addStretch();
     auto *results=page(tr("Accepted results"));
-    auto *csvExport=new QPushButton(tr("Export accepted records to CSV…"),this);csvExport->setObjectName("piezoExportAcceptedCsv");csvExport->setToolTip(tr("Export selected accepted native records to CSV…"));csvExport->setAccessibleName(csvExport->toolTip());csvExport->setEnabled(!savedRecipe.isEmpty()&&recipe==savedRecipe);connect(csvExport,&QPushButton::clicked,this,&PiezoWorkbenchWidget::exportAcceptedTimeSeries);results->addWidget(csvExport);
     addAcceptedResultEditor(results);
     // Long field labels and named-port items must not impose their combined
     // natural widths on the scroll content and hence on the real canvas.
@@ -1605,8 +1636,19 @@ void PiezoWorkbenchWidget::addExternalProgramEditor(QVBoxLayout *layout,const QS
     const auto algorithm=config.value("algorithm").toObject();textField(tr("Algorithm ID"),{"algorithm","id"},algorithm.value("id").toString());textField(tr("Algorithm version"),{"algorithm","version"},algorithm.value("version").toString());
     auto *timeout=new ScientificDoubleSpinBox(group);timeout->setRange(.01,50.);timeout->setValue(config.value("requestTimeout").toDouble(5.));form->addRow(tr("Response timeout (s)"),timeout);connect(timeout,&QDoubleSpinBox::valueChanged,this,[this,connectionPath](double t){setValue(connectionPath+QStringList{"requestTimeout"},t);});v->addLayout(form);
     auto *dependencies=new QPushButton(tr("Choose algorithm / weights / dependency files…"),group);v->addWidget(dependencies);connect(dependencies,&QPushButton::clicked,this,[this,connectionPath]{auto paths=QFileDialog::getOpenFileNames(this,tr("Declare all external algorithm dependencies"));if(paths.isEmpty())return;setValue(connectionPath+QStringList{"dependencies"},QJsonArray::fromStringList(paths));});
-    auto *initial=new QPlainTextEdit(group);initial->setObjectName(role+"ExternalInitialState");initial->setMaximumHeight(65);initial->setPlainText(QString::fromUtf8(QJsonDocument(valueAt(path+QStringList{"initialState"}).toObject()).toJson(QJsonDocument::Compact)));v->addWidget(note(tr("Initial algorithm state (JSON object)"),group));v->addWidget(initial);
-    connect(initial,&QPlainTextEdit::textChanged,this,[this,path,initial]{QJsonParseError error;const auto doc=QJsonDocument::fromJson(initial->toPlainText().toUtf8(),&error);if(error.error!=QJsonParseError::NoError||!doc.isObject()){invalidatePreview(tr("External initial state must be a valid JSON object."));return;}setValue(path+QStringList{"initialState"},doc.object());});
+    auto *initial=new QPlainTextEdit(group);initial->setObjectName(role+"ExternalInitialState");initial->setMaximumHeight(65);
+    const auto initialState=valueAt(path+QStringList{"initialState"});
+    initial->setPlainText(initialState.isNull()?QStringLiteral("null"):QString::fromUtf8(QJsonDocument(initialState.toObject()).toJson(QJsonDocument::Compact)));
+    v->addWidget(note(tr("Initial algorithm state (JSON object)"),group));v->addWidget(initial);
+    connect(initial,&QPlainTextEdit::textChanged,this,[this,path,initial]{
+        QJsonParseError error;const auto doc=QJsonDocument::fromJson(initial->toPlainText().toUtf8(),&error);
+        if(error.error!=QJsonParseError::NoError||!doc.isObject()){
+            // Invalid displayed input must not leave the previous state runnable.
+            setValue(path+QStringList{"initialState"},QJsonValue(QJsonValue::Null));
+            invalidatePreview(tr("External initial state must be a valid JSON object."));return;
+        }
+        setValue(path+QStringList{"initialState"},doc.object());
+    });
     auto *reload=new QPushButton(tr("Reload files and freeze external program identity"),group),*test=new QPushButton(tr("Test connection (handshake only)"),group);reload->setObjectName(role+"ExternalFreeze");test->setObjectName(role+"ExternalTest");v->addWidget(reload);v->addWidget(test);connect(reload,&QPushButton::clicked,this,[this,path]{inspectExternalConnection(path,false);});connect(test,&QPushButton::clicked,this,[this,path]{inspectExternalConnection(path,true);});
     const auto frozen=config.value("expectedIdentity").toObject();v->addWidget(note(frozen.isEmpty()?tr("Choose the program, arguments and dependencies, then freeze its identity before preview."):tr("Frozen identity: %1; %2 files. Program or dependency changes require reload and whole preview.").arg(frozen.value("identityTrust").toString()).arg(frozen.value("files").toArray().size()),group));layout->addWidget(group);
 }
@@ -1625,7 +1667,20 @@ void PiezoWorkbenchWidget::addExternalExcitationEditors(QVBoxLayout *layout) {
     auto *add=new QPushButton(tr("Add external excitation program / TCP connection"),this);add->setObjectName("piezoAddExternalProgram");layout->addWidget(add);connect(add,&QPushButton::clicked,this,[this]{if(nodeCatalog.isEmpty())return;auto sources=recipe.value("excitation").toObject().value("externalSources").toArray();sources.append(QJsonObject{{"connection",QJsonObject{{"transport","stdio"},{"executable",""},{"args",QJsonArray{}},{"algorithm",QJsonObject{{"id","user-external"},{"version","1"}}},{"requestTimeout",5.},{"handshakeTimeout",30.}}},{"channelIds",QJsonArray{forceChannelId(nodeCatalog.last().toObject().value("id").toDouble(),defaultForceDirection())}},{"sampleEveryFESteps",1},{"initialState",QJsonObject{}},{"seed",0}});setValue({"excitation","externalSources"},sources);queueEditorRebuild();});
 }
 
+bool PiezoWorkbenchWidget::externalConnectionRequestIsCurrent(quint64 generation,
+    const QJsonObject &document,const QJsonObject &draft) const {
+    if(generation!=contextGeneration||recipe!=draft||document.isEmpty())return false;
+    const auto current=currentDocument();if(current.isEmpty())return false;
+    for(const auto &key:{"documentId","sessionEpoch","documentRevision","project","draft"})
+        if(document.value(key)!=loadedDocument.value(key)||document.value(key)!=current.value(key))return false;
+    return true;
+}
+
 void PiezoWorkbenchWidget::inspectExternalConnection(const QStringList &path,bool test) {
+    const auto generation=contextGeneration;const auto document=loadedDocument,draft=recipe;
+    if(!externalConnectionRequestIsCurrent(generation,document,draft)){
+        status->setText(tr("Source or draft changed. Refresh before inspecting the external connection."));return;
+    }
     const auto connectionPath=path+QStringList{"connection"};const auto connection=valueAt(connectionPath).toObject();auto input=connection;
     std::vector<std::pair<QStringList,QString>> initialStateTargets;
     if(!test)input.remove("expectedIdentity");
@@ -1680,12 +1735,12 @@ void PiezoWorkbenchWidget::inspectExternalConnection(const QStringList &path,boo
         input=QJsonObject{{"connection",connection},{"ports",ports},{"seed",seed}};
     }catch(const std::exception &error){status->setText(QString::fromUtf8(error.what()));return;}
     const auto runtime=PiezoNumericTransport::defaultRuntime();auto file=std::make_shared<QTemporaryFile>();if(!file->open()){status->setText(tr("Cannot create external connection test input."));return;}file->write(QJsonDocument(input).toJson(QJsonDocument::Compact));file->flush();
-    auto *process=new QProcess(this);process->setProgram(runtime.first);process->setArguments({"-I","-B",QDir(runtime.second).filePath("range_workflow/piezo_external_io.py"),test?"--test":"--inspect",file->fileName()});auto output=std::make_shared<QByteArray>();const auto generation=contextGeneration;
+    auto *process=new QProcess(this);process->setProgram(runtime.first);process->setArguments({"-I","-B",QDir(runtime.second).filePath("range_workflow/piezo_external_io.py"),test?"--test":"--inspect",file->fileName()});auto output=std::make_shared<QByteArray>();
     auto *timer=new QTimer(process);timer->setSingleShot(true);timer->setInterval(55000);connect(timer,&QTimer::timeout,process,&QProcess::kill);connect(this,&QObject::destroyed,process,[process]{process->kill();});
     connect(process,&QProcess::readyReadStandardOutput,this,[process,output]{*output+=process->readAllStandardOutput();if(output->size()>2*1024*1024)process->kill();});
-    connect(process,&QProcess::errorOccurred,this,[this,process](QProcess::ProcessError error){if(error==QProcess::FailedToStart){status->setText(tr("External connection helper could not start: %1").arg(process->errorString()));process->deleteLater();}});
-    connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this,path,connectionPath,connection,test,generation,process,output,file,initialStateTargets](int code,QProcess::ExitStatus exit){
-        *output+=process->readAllStandardOutput();const auto result=QJsonDocument::fromJson(*output).object();if(generation==contextGeneration&&valueAt(connectionPath).toObject()==connection){if(exit!=QProcess::NormalExit||code||!result.value("ok").toBool())status->setText(tr("External connection failed: %1").arg(result.value("error").toString(QString::fromUtf8(process->readAllStandardError().right(4096)))));else if(test){const auto initial=result.value("handshake").toObject().value("initialState").toObject();for(const auto &target:initialStateTargets){const auto state=initial.value(target.second);if(!state.isObject())continue;auto owner=valueAt(target.first).toObject();owner["initialState"]=state;setValue(target.first,owner);}if(!initialStateTargets.empty())queueEditorRebuild();status->setText(tr("Combined external roles passed handshake and exact port-map validation. Initial states loaded; algorithms were not advanced."));}else{auto normalized=result.value("connection").toObject();normalized["expectedIdentity"]=result.value("identity");setValue(connectionPath,normalized);queueEditorRebuild();status->setText(tr("External program identity frozen. Preview and confirm the complete experiment."));}}process->deleteLater();
+    connect(process,&QProcess::errorOccurred,this,[this,process,generation,document,draft](QProcess::ProcessError error){if(error==QProcess::FailedToStart){if(externalConnectionRequestIsCurrent(generation,document,draft))status->setText(tr("External connection helper could not start: %1").arg(process->errorString()));process->deleteLater();}});
+    connect(process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this,path,connectionPath,test,generation,document,draft,process,output,file,initialStateTargets](int code,QProcess::ExitStatus exit){
+        *output+=process->readAllStandardOutput();const auto result=QJsonDocument::fromJson(*output).object();if(externalConnectionRequestIsCurrent(generation,document,draft)){if(exit!=QProcess::NormalExit||code||!result.value("ok").toBool())status->setText(tr("External connection failed: %1").arg(result.value("error").toString(QString::fromUtf8(process->readAllStandardError().right(4096)))));else if(test){const auto initial=result.value("handshake").toObject().value("initialState").toObject();for(const auto &target:initialStateTargets){const auto state=initial.value(target.second);if(!state.isObject())continue;auto owner=valueAt(target.first).toObject();owner["initialState"]=state;setValue(target.first,owner);}if(!initialStateTargets.empty())queueEditorRebuild();status->setText(tr("Combined external roles passed handshake and exact port-map validation. Initial states loaded; algorithms were not advanced."));}else{auto normalized=result.value("connection").toObject();normalized["expectedIdentity"]=result.value("identity");setValue(connectionPath,normalized);queueEditorRebuild();status->setText(tr("External program identity frozen. Preview and confirm the complete experiment."));}}process->deleteLater();
     });status->setText(test?tr("Testing external handshake…"):tr("Inspecting external program files…"));process->start();timer->start();
 }
 
@@ -1777,7 +1832,10 @@ bool PiezoWorkbenchWidget::exportMatrixPackageTo(const QString &path) {
     status->setText(tr("Exported certified operators and FE / ROM design from the current bound experiment (SI units and coordinate mappings included)."));return true;
 }
 void PiezoWorkbenchWidget::exportAcceptedTimeSeries() {
-    if(!acceptedSeriesCurrent()||acceptedSelectionPaths.isEmpty()){
+    if(acceptedSelectionPaths.isEmpty()&&acceptedTraceProof.tracePath.isEmpty()){
+        status->setText(tr("Open or wait for certified accepted results before exporting them."));return;
+    }
+    if(!acceptedSeriesCurrent()){
         clearAcceptedSeries(tr("Open or wait for certified accepted results before exporting them."));return;
     }
     const auto path=QFileDialog::getSaveFileName(this,tr("Export certified accepted samples"),QDir(exportDirectory()).filePath("piezo-accepted.csv"),tr("Accepted samples (*.csv)"));
@@ -1850,7 +1908,7 @@ bool PiezoWorkbenchWidget::exportAcceptedTimeSeriesTo(const QStringList &paths,c
     catch(...){status->setText(tr("Selected native records failed source qualification."));return false;}
 }
 bool PiezoWorkbenchWidget::exportCurrentAcceptedTimeSeriesTo(const QString &path) {
-    if(!acceptedSeriesCurrent(true)||acceptedSelectionPaths.isEmpty()){
+    if(!acceptedSeriesCurrent(true)||(acceptedSelectionPaths.isEmpty()&&acceptedTraceProof.tracePath.isEmpty())){
         clearAcceptedSeries(tr("Accepted results changed. Open or wait for certified results before exporting them."));return false;
     }
     if(!acceptedNativeJobId.isEmpty()){
@@ -1860,9 +1918,12 @@ bool PiezoWorkbenchWidget::exportCurrentAcceptedTimeSeriesTo(const QString &path
             clearAcceptedSeries(reason);status->setText(reason);return false;
         }
     }
+    if(acceptedSelectionPaths.isEmpty()) return exportAcceptedTimeSeriesFromTrace(acceptedTraceProof,path);
     return exportAcceptedTimeSeriesTo(acceptedSelectionPaths,path);
 }
 void PiezoWorkbenchWidget::clearAcceptedSeries(const QString &reason) {
+    waitingNativeResultSource = {};
+    nativeResultNotice.clear();
     clearAcceptedNativeWatch();
     acceptedSeries.reset();acceptedNumericSeries.reset();acceptedTraceProof={};acceptedSeriesDocument={};acceptedSeriesPaths.clear();acceptedSeriesHashes.clear();acceptedSeriesFileStamps={};acceptedSelectionPaths.clear();acceptedNativeJobId.clear();
     for(auto *choice:{resultPort,resultQuantity})if(choice){const QSignalBlocker blocker(choice);choice->clear();choice->setEnabled(false);}
@@ -1871,6 +1932,7 @@ void PiezoWorkbenchWidget::clearAcceptedSeries(const QString &reason) {
     if(resultWindow)resultWindow->setEnabled(false);
     if(resultRemoveMean)resultRemoveMean->setEnabled(false);
     if(resultCoverage)resultCoverage->setText(reason);
+    if(auto *button=findChild<QPushButton*>("piezoExportAcceptedCsv"))button->setEnabled(false);
     if(resultPlot){resultPlot->setDisplayHeld(false);resultPlot->setFullExportAvailable(false);resultPlot->setDataset({});}
 }
 void PiezoWorkbenchWidget::clearAcceptedNativeWatch() {
@@ -1991,10 +2053,12 @@ bool PiezoWorkbenchWidget::acceptedNativeWatchCurrent() const {
     }
     return true;
 }
-bool PiezoWorkbenchWidget::acceptedSeriesCurrent(bool verifyRecordFiles,bool externalSourcesKnownCurrent) const {
+bool PiezoWorkbenchWidget::acceptedSeriesCurrent(bool verifyRecordFiles, bool externalSourcesKnownCurrent,
+                                               bool *sourceTemporarilyUnavailable) const {
+    if (sourceTemporarilyUnavailable) *sourceTemporarilyUnavailable = false;
     if((!acceptedSeries&&!acceptedNumericSeries)||recipe!=savedRecipe||
        (!externalSourcesKnownCurrent&&!externalSourcesMetadataCurrent()))return false;
-    const auto document=currentDocument();if(document.isEmpty())return false;
+    const auto document=currentDocument(sourceTemporarilyUnavailable);if(document.isEmpty())return false;
     for(const auto &key:{"documentId","sessionEpoch","documentRevision","project","draft"})if(document.value(key)!=acceptedSeriesDocument.value(key))return false;
     if(!acceptedNativeWatchCurrent())return false;
     if(acceptedSeriesPaths.size()!=acceptedSeriesFileStamps.size())return false;
@@ -2091,8 +2155,23 @@ void PiezoWorkbenchWidget::addAcceptedResultEditor(QVBoxLayout *layout) {
     resultRemoveMean=new QCheckBox(tr("Remove mean before spectrum"),group);resultRemoveMean->setObjectName("piezoResultRemoveMean");resultRemoveMean->setChecked(resultRemoveMeanValue);resultRemoveMean->setAccessibleName(resultRemoveMean->text());spectralForm->addRow(resultRemoveMean);
     updateSpectralResultRows(spectralForm,resultView,resultWindow,resultRemoveMean);v->addLayout(spectralForm);
 
-    resultPlot=new SeriesPlotWidget(group);resultPlot->setObjectName("piezoAcceptedPlot");resultPlot->setMinimumHeight(280);connect(resultPlot,&SeriesPlotWidget::datasetPainted,this,&PiezoWorkbenchWidget::acceptedDatasetPainted);v->addWidget(resultPlot);
-    resultCoverage=note(tr("Select a native result to open its complete committed compact FE history automatically, or select legacy accepted RAM/RBM records from the current saved experiment."),group);resultCoverage->setObjectName("piezoResultCoverage");v->addWidget(resultCoverage);
+    resultPlot=new SeriesPlotWidget(group);resultPlot->setObjectName("piezoAcceptedPlot");resultPlot->setMinimumHeight(280);connect(resultPlot,&SeriesPlotWidget::datasetPainted,this,&PiezoWorkbenchWidget::acceptedDatasetPainted);
+    auto *csvExport = new QPushButton(tr("Export CSV…"), resultPlot);
+    csvExport->setObjectName("piezoExportAcceptedCsv");
+    csvExport->setToolTip(tr("Export selected accepted native records to CSV…"));
+    csvExport->setAccessibleName(csvExport->toolTip());
+    csvExport->setEnabled(!savedRecipe.isEmpty() && recipe == savedRecipe &&
+                          (!acceptedSelectionPaths.isEmpty() || !acceptedTraceProof.tracePath.isEmpty()));
+    connect(csvExport, &QPushButton::clicked, this, &PiezoWorkbenchWidget::exportAcceptedTimeSeries);
+    auto *plotExport = resultPlot->findChild<QPushButton*>("seriesPlotExport");
+    auto *replacedItem = plotExport ? resultPlot->layout()->replaceWidget(plotExport, csvExport) : nullptr;
+    if (plotExport) plotExport->hide();
+    if (replacedItem) delete replacedItem;
+    else v->addWidget(csvExport);
+    v->addWidget(resultPlot);
+    resultCoverage=note(nativeResultNotice.isEmpty()
+        ? tr("Select a native result to open its complete committed compact FE history automatically, or select legacy accepted RAM/RBM records from the current saved experiment.")
+        : nativeResultNotice,group);resultCoverage->setObjectName("piezoResultCoverage");v->addWidget(resultCoverage);
     resultPort->setEnabled(false);resultQuantity->setEnabled(false);resultReference->setEnabled(false);resultView->setEnabled(false);resultWindow->setEnabled(false);resultRemoveMean->setEnabled(false);
     auto *modeFilter=new ResponsiveResultFieldGrid(fields,fieldGrid,fieldWidgets[0],fieldWidgets[1],fieldWidgets[2],fieldWidgets[3],wideThreshold);modeFilter->setObjectName("piezoResultFieldGridModeFilter");
     connect(resultPort,&QComboBox::currentIndexChanged,this,[this]{populateResultQuantities();});
@@ -2105,7 +2184,7 @@ void PiezoWorkbenchWidget::addAcceptedResultEditor(QVBoxLayout *layout) {
     QWidget::setTabOrder(resultView,resultWindow);QWidget::setTabOrder(resultWindow,resultRemoveMean);
     if(auto *hold=resultPlot->findChild<QCheckBox*>("seriesPlotHold"))QWidget::setTabOrder(resultRemoveMean,hold);
     if(auto *hold=resultPlot->findChild<QCheckBox*>("seriesPlotHold"))if(auto *fit=resultPlot->findChild<QPushButton*>("seriesPlotFit"))QWidget::setTabOrder(hold,fit);
-    if(auto *fit=resultPlot->findChild<QPushButton*>("seriesPlotFit"))if(auto *exportButton=resultPlot->findChild<QPushButton*>("seriesPlotExport"))QWidget::setTabOrder(fit,exportButton);
+    if(auto *fit=resultPlot->findChild<QPushButton*>("seriesPlotFit"))QWidget::setTabOrder(fit,csvExport);
     if(acceptedSeries||acceptedNumericSeries){
         const QSignalBlocker blocker(resultPort);for(const auto &p:acceptedReadouts())resultPort->addItem(tr("%1 | %2 | %3").arg(p.portId,readoutModeName(p.mode),p.unit),p.portId);
         resultPort->setToolTip(resultPort->currentText());
@@ -2271,9 +2350,31 @@ bool PiezoWorkbenchWidget::showAcceptedTimeSeriesFrom(const QStringList &paths,b
             resultPort->setEnabled(resultPort->count()>0);resultReference->setEnabled(resultPort->count()>0);populateResultQuantities();
         }
         emitProfileStage("ui_populate",stageTimer,acceptedNumericSeries?acceptedNumericSeries->times.size():(acceptedSeries?acceptedSeries->frames.size():0),files);
+        updateRunAvailability();
         if((!acceptedSeries&&!acceptedNumericSeries)||(resultPlot&&resultPlot->dataset().traces.isEmpty()))return false;status->setText(tr("Certified selected accepted records displayed with actual port names, units and source provenance."));return true;
     }catch(const std::exception &e){clearAcceptedSeries(QString::fromUtf8(e.what()));status->setText(QString::fromUtf8(e.what()));return false;}
     catch(...){clearAcceptedSeries(tr("Accepted records failed native source qualification."));status->setText(tr("Accepted records failed native source qualification."));return false;}
+}
+void PiezoWorkbenchWidget::reportUnsuccessfulNativeJob(const QJsonObject &job) {
+    if (waitingNativeResultSource.isEmpty() || submittedRunJobId.isEmpty() ||
+        job.value("jobId").toString() != submittedRunJobId ||
+        job.value("sourceRuntimeStamp").toObject() != waitingNativeResultSource || !session) return;
+
+    const auto selected = session->getSelectedModelIDs();
+    if (selected.size() != 1) return;
+    const auto stamp = session->modelCommandStamp(selected.first());
+    if (waitingNativeResultSource.value("documentId").toString() != stamp.first ||
+        waitingNativeResultSource.value("revision").toString() != QString::number(stamp.second) ||
+        waitingNativeResultSource.value("sessionEpoch").toString() != session->getModelCommandHost()->sessionEpoch()) return;
+
+    const auto state = job.value("state").toString();
+    if (state == "failed") nativeResultNotice = tr("Native job %1 failed.").arg(submittedRunJobId);
+    else if (state == "cancelled") nativeResultNotice = tr("Native job %1 was cancelled.").arg(submittedRunJobId);
+    else if (state == "interrupted") nativeResultNotice = tr("Native job %1 was interrupted.").arg(submittedRunJobId);
+    else return;
+
+    waitingNativeResultSource = {};
+    if (resultCoverage) resultCoverage->setText(nativeResultNotice);
 }
 bool PiezoWorkbenchWidget::bindCompletedNativeJob(const QString &jobId,bool *retryable) {
     if(retryable)*retryable=false;
@@ -2303,7 +2404,7 @@ bool PiezoWorkbenchWidget::bindCompletedNativeJob(const QString &jobId,bool *ret
         if(reason.isEmpty())reason=tr("The registered result changed while its display monitor was being installed.");
         clearAcceptedSeries(reason);status->setText(reason);return false;
     }
-    status->setText(tr("Automatically bound certified accepted results from native job %1.").arg(jobId.left(8)));
+    status->setText(tr("Automatically bound certified accepted results from native job %1.").arg(jobId));
     return true;
 }
 bool PiezoWorkbenchWidget::showAcceptedTimeSeriesFromTrace(const PiezoResultSeries::TraceProof &proof) {
@@ -2316,6 +2417,7 @@ bool PiezoWorkbenchWidget::showAcceptedTimeSeriesFromTrace(const PiezoResultSeri
         acceptedNumericSeries=read.dataset;acceptedTraceProof=proof;acceptedSeriesDocument=after;acceptedSeriesPaths=files;acceptedSeriesHashes=hashes;acceptedSeriesFileStamps=stamps;
         performanceEvent("records_certified",acceptedPerformanceIdentity());
         if(resultPort){const QSignalBlocker blocker(resultPort);for(const auto &p:acceptedReadouts())resultPort->addItem(tr("%1 | %2 | %3").arg(p.portId,readoutModeName(p.mode),p.unit),p.portId);resultPort->setToolTip(resultPort->currentText());resultPort->setEnabled(resultPort->count()>0);resultReference->setEnabled(resultPort->count()>0);populateResultQuantities();}
+        updateRunAvailability();
         return acceptedNumericSeries&&resultPlot&&!resultPlot->dataset().traces.isEmpty();
     }catch(const std::exception &error){clearAcceptedSeries(QString::fromUtf8(error.what()));status->setText(QString::fromUtf8(error.what()));return false;}catch(...){clearAcceptedSeries(tr("Accepted history failed native qualification."));return false;}
 }
@@ -2729,7 +2831,7 @@ void PiezoWorkbenchWidget::showPreview(const QJsonObject &result) {
         if(savedSteps.isDouble()&&savedDt.isDouble()&&std::isfinite(stepsNumber)&&stepsNumber>0&&std::floor(stepsNumber)==stepsNumber&&
            std::isfinite(dt)&&dt>0&&std::isfinite(duration)){
             add(tr("Saved FE setup"),tr("%1 FE steps; dt %2 s; total duration %3 s")
-                .arg(QString::number(static_cast<qulonglong>(stepsNumber)),QString::number(dt,'g',17),QString::number(duration,'g',17)));
+                .arg(QString::number(static_cast<qulonglong>(stepsNumber)),QString::number(dt,'g',12),QString::number(duration,'g',12)));
         }else add(tr("Saved FE setup"),tr("Unavailable in the authoritative saved experiment."));
         const QString controllerKind=savedRecipe.value("controller").toObject().value("kind").toString();
         add(tr("Saved controller"),controllerKind.isEmpty()?tr("Unavailable in the authoritative saved experiment."):controllerKind);
@@ -2846,7 +2948,19 @@ void PiezoWorkbenchWidget::applyPreview() {
         tr("Complete experiment accepted. History: %1").arg(result.value("history").toString()));
         if(command=="analysis.run"){
             submittedRunJobId=result.value("jobId").toString();
-            clearAcceptedSeries(tr("Run confirmed. Waiting for its registered native result to complete."));
+            const auto waiting = tr("Run confirmed. Waiting for its registered native result to complete.");
+            clearAcceptedSeries(waiting);
+            nativeResultNotice = waiting;
+            waitingNativeResultSource = {{"documentId", result.value("sourceDocumentId")},
+                                         {"revision", result.value("sourceRevision")},
+                                         {"sessionEpoch", result.value("sourceSessionEpoch")}};
+            if (resultCoverage)
+                for (int index = 0; index < tabs->count(); ++index)
+                    if (tabs->widget(index)->isAncestorOf(resultCoverage))
+                    {
+                        tabs->setCurrentIndex(index);
+                        break;
+                    }
             emit runSubmitted(submittedRunJobId);
         }else{
             // A generated mesh gives a previously empty document new entity groups.

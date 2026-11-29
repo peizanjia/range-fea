@@ -3,6 +3,10 @@
 
 #include <stdexcept>
 #include <utility>
+#ifdef Q_OS_LINUX
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <rbl_application_state.h>
 #include <rbl_logger.h>
@@ -35,12 +39,27 @@ CommandProcessor::CommandProcessor(const QString &taskServer,
 
 bool CommandProcessor::start(void)
 {
+#ifdef Q_OS_LINUX
+    if (this->taskServer.startsWith(QStringLiteral("rf-abstract-")))
+        this->localSocket->setSocketOptions(QLocalSocket::AbstractNamespaceOption);
+#endif
     this->localSocket->connectToServer(taskServer);
     if (!this->localSocket->waitForConnected())
     {
         RLogger::error("Failed to connect to: %s\n",taskServer.toUtf8().constData());
         return false;
     }
+#ifdef Q_OS_LINUX
+    ucred peer{};
+    socklen_t size = sizeof(peer);
+    if (getsockopt(int(this->localSocket->socketDescriptor()), SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0
+        || size != sizeof(peer) || peer.uid != geteuid())
+    {
+        this->localSocket->abort();
+        RLogger::error("Task command server does not belong to the current user.\n");
+        return false;
+    }
+#endif
     RLogger::info("Connected to: %s\n",this->localSocket->serverName().toUtf8().constData());
     QObject::connect(this->localSocket, &QLocalSocket::readyRead,
                      this, &CommandProcessor::readSocket);

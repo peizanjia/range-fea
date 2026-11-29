@@ -4,6 +4,7 @@ import json
 import io as streams
 import os
 from pathlib import Path
+from unittest.mock import patch
 import socket
 import sys
 import subprocess
@@ -438,6 +439,95 @@ class ExternalIOTest(unittest.TestCase):
                 if server.poll() is None:
                     server.kill()
                 server.communicate(timeout=3)
+
+
+class ExternalIODisposalTest(unittest.TestCase):
+    """No provider launch: inject failures into owned transport cleanup."""
+
+    def make_client(self):
+        return client({"transport": "tcp", "host": "127.0.0.1", "port": 12345,
+                       "algorithm": ALGORITHM})
+
+    def test_windows_wait_failure_closes_streams_and_handles_once(self):
+        class OwnedProcess:
+            def __init__(self, failure):
+                self.stdin, self.stdout, self.stderr = (streams.BytesIO() for _ in range(3))
+                self.failure = failure
+                self.job_closes = self.handle_closes = self.waits = 0
+
+            def close_job(self):
+                self.job_closes += 1
+
+            def wait(self, timeout):
+                self.waits += 1
+                if self.failure:
+                    raise self.failure
+
+            def close_handles(self):
+                self.handle_closes += 1
+
+        for failure in (None, subprocess.TimeoutExpired("owned-provider", .6), OSError("wait failed")):
+            with self.subTest(failure=failure), patch.object(io, "_WindowsOwnedProcess", OwnedProcess):
+                c = self.make_client()
+                process = c._process = OwnedProcess(failure)
+                if failure is None:
+                    c._dispose()
+                else:
+                    with self.assertRaisesRegex(io.ExternalIOError, "cleanup failed"):
+                        c._dispose()
+                self.assertTrue(c._closed.is_set())
+                self.assertTrue(all(s.closed for s in (process.stdin, process.stdout, process.stderr)))
+                self.assertEqual((process.job_closes, process.waits, process.handle_closes), (1, 1, 1))
+                c._dispose()  # close/protocol-error paths may dispose twice.
+                c.close()
+                self.assertEqual((process.job_closes, process.waits, process.handle_closes), (1, 1, 1))
+
+    def test_process_termination_failure_still_closes_all_streams(self):
+        class Process:
+            def __init__(self):
+                self.stdin, self.stdout, self.stderr = (streams.BytesIO() for _ in range(3))
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                raise OSError("termination failed")
+
+        c = self.make_client()
+        process = c._process = Process()
+        with self.assertRaisesRegex(io.ExternalIOError, "cleanup failed"):
+            c._dispose()
+        self.assertTrue(all(s.closed for s in (process.stdin, process.stdout, process.stderr)))
+        c._dispose()
+
+    def test_stream_close_failure_does_not_skip_other_streams_or_handles(self):
+        class BrokenStream(streams.BytesIO):
+            def close(self):
+                super().close()
+                raise OSError("stream close failed")
+
+        class OwnedProcess:
+            def __init__(self):
+                self.stdin, self.stdout, self.stderr = BrokenStream(), streams.BytesIO(), streams.BytesIO()
+                self.handles_closed = False
+
+            def close_job(self):
+                pass
+
+            def wait(self, timeout):
+                return 0
+
+            def close_handles(self):
+                self.handles_closed = True
+
+        with patch.object(io, "_WindowsOwnedProcess", OwnedProcess):
+            c = self.make_client()
+            process = c._process = OwnedProcess()
+            with self.assertRaisesRegex(io.ExternalIOError, "cleanup failed"):
+                c._dispose()
+            self.assertTrue(all(s.closed for s in (process.stdin, process.stdout, process.stderr)))
+            self.assertTrue(process.handles_closed)
+            c._dispose()
 
 
 if __name__ == "__main__":

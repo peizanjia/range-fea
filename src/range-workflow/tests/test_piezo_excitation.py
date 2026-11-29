@@ -216,6 +216,22 @@ class ExcitationTest(unittest.TestCase):
         with self.assertRaises(pe.ExcitationError):
             self.compile(term)
 
+    def test_table_large_finite_time_span_preserves_linear_interpolation(self):
+        # A finite binary64 time pair can have a nonfinite subtraction. This is
+        # pure table algebra and does not require the scientific runtime loader.
+        term = {"kind": "table", "times": [-1e308, 1e308], "values": [2., 6.],
+                "interpolation": "linear", "outOfRange": "error"}
+        table = pe._term(term)
+        for time, expected in ((-1e308, 2.), (-5e307, 3.), (0., 4.), (5e307, 5.), (1e308, 6.)):
+            with self.subTest(time=time):
+                self.assertEqual(table(time), expected)
+        for time in (-1.5e308, 1.5e308):
+            with self.assertRaisesRegex(pe.ExcitationError, "outside force table"):
+                table(time)
+        for times in ([1e308, -1e308], [-1e308, math.inf], [-1e308, -1e308]):
+            with self.subTest(times=times), self.assertRaises(pe.ExcitationError):
+                pe._term({**term, "times": times})
+
     def test_expression_goldens_and_endpoint_ramp_not_held(self):
         p = self.compile({"kind": "expression", "expression": "2*t + sin(pi/2) + cos(0) + exp(0) + sqrt(4) + t**2 - t**-1"})
         self.assertEqual(self.force(p, 2), 12.5)

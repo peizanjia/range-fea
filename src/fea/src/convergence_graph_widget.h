@@ -2,35 +2,35 @@
 #define CONVERGENCE_GRAPH_WIDGET_H
 
 #include <QWidget>
-#include <QComboBox>
 
 #include "convergence_graph_object.h"
+
+class QComboBox;
+class QLabel;
+class QPushButton;
+class SeriesPlotWidget;
 
 class ConvergenceGraphWidget : public QWidget
 {
     Q_OBJECT
 
-    protected:
+public:
+    explicit ConvergenceGraphWidget(const QString &convergenceFileName, QWidget *parent = nullptr);
 
-        //! Data column combo box.
-        QComboBox *dataColumnCombo;
-        //! Graph object.
-        ConvergenceGraphObject *graphObject;
+private:
+    ConvergenceGraphObject source;
+    QString sourceId;
+    QStringList columnNames;
+    QComboBox *dataColumnCombo;
+    QComboBox *scaleCombo;
+    SeriesPlotWidget *plot;
+    QLabel *statusLabel;
+    QPushButton *samplesButton;
 
-    public:
-
-        //! Constructor.
-        explicit ConvergenceGraphWidget(const QString &convergenceFileName, QWidget *parent = nullptr);
-
-    signals:
-
-    public slots:
-
-        //! Data column combo current index changed.
-        void onCurrentIndexChanged(int index);
-        //! Clear button was clicked.
-        void onClearButtonClicked();
-
+    void refreshSource();
+    void selectDefaultScale();
+    void updatePlot();
+    void showSamples();
 };
 
 #endif // CONVERGENCE_GRAPH_WIDGET_H

@@ -39,6 +39,7 @@ public:
     QJsonObject currentPreview() const { return preview; }
 
 public slots:
+    void showPiezoControl();
     void previewCommand(const QString &command, const QJsonObject &arguments);
     void applyPreview();
     void refreshJobs();
@@ -64,6 +65,7 @@ private:
     NativeResultsWidget *documentNativeResults;
     QComboBox *nativeMode;
     QComboBox *nativeJobChoice;
+    QPushButton *nativeCancelButton;
     QPushButton *nativeRecoveryButton, *nativeRecoveryApply;
     QLabel *nativeRecoveryStatus;
     QString nativeRecoveryPreviewId, nativeRecoveryJobId;
@@ -126,6 +128,8 @@ private:
     void updateSourceChoiceLabel(const QString &sourceId);
     void updateSelectedSourceStatus();
     void refreshNativeJobs();
+    void updateNativeJobActions();
+    void cancelSelectedNativeJob();
     void checkNativeRecovery();
     void applyNativeRecovery();
     bool previewSourceIsCurrent() const;

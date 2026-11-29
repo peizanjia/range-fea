@@ -1822,7 +1822,11 @@ bool RTrustedExperimentService::proposeAuthorizedMeshRefinement(
         if (current < 1 || !std::isfinite(minimum) || !std::isfinite(maximum)
             || std::floor(minimum) != minimum || std::floor(maximum) != maximum
             || current < minimum || current >= maximum) return false;
-        const int next = qMin(int(maximum), qMax(current + 1, current * 2));
+        // Authorization bounds are finite doubles, not necessarily representable
+        // as int. Clamp in double before narrowing; widen the doubling as well.
+        const double nextValue = std::min(maximum, std::max(double(current) + 1.0, double(current) * 2.0));
+        if (nextValue > double(std::numeric_limits<int>::max())) return false;
+        const int next = int(nextValue);
         if (next <= current) return false;
         QJsonObject refinedGeometry = geometry;
         refinedGeometry.insert(QStringLiteral("segments"), next);

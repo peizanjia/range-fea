@@ -1,8 +1,9 @@
-#include <QGroupBox>
+#include <QCheckBox>
 #include <QGridLayout>
 #include <QLabel>
 #include <QComboBox>
 #include <QSpinBox>
+#include <QVBoxLayout>
 
 #include <rml_variable.h>
 
@@ -13,22 +14,24 @@ TimeSolverSetupWidget::TimeSolverSetupWidget(const RTimeSolver &timeSolver, QWid
     : QWidget(parent)
     , timeSolver(timeSolver)
 {
-    QHBoxLayout *mainLayout = new QHBoxLayout;
-    this->setLayout(mainLayout);
-
-    QGroupBox *groupBox = new QGroupBox(tr("Time-solver (stress: legacy first-order)"));
-    groupBox->setToolTip(tr("For stress analysis without StructuralDynamicsSetup, this time solver "
+    auto *mainLayout = new QVBoxLayout(this);
+    auto *enableTimeStepping = new QCheckBox(tr("Time stepping"));
+    enableTimeStepping->setObjectName(QStringLiteral("enableTimeStepping"));
+    enableTimeStepping->setToolTip(tr("For stress analysis without StructuralDynamicsSetup, this time solver "
                             "uses first-order relaxation. Configure StructuralDynamicsSetup via "
                             "the model API before running the CLI for second-order structural dynamics. "
                             "Other analyses use their own time-integration methods."));
-    groupBox->setCheckable(true);
-    groupBox->setChecked(this->timeSolver.getEnabled());
-    mainLayout->addWidget(groupBox);
-
-    QObject::connect(groupBox,&QGroupBox::toggled,this,&TimeSolverSetupWidget::onTimeSolverEnabledChanged);
-
-    QGridLayout *groupLayout = new QGridLayout;
-    groupBox->setLayout(groupLayout);
+    enableTimeStepping->setChecked(this->timeSolver.getEnabled());
+    mainLayout->addWidget(enableTimeStepping);
+    auto *timeFields = new QWidget;
+    timeFields->setObjectName(QStringLiteral("timeSteppingFields"));
+    auto *groupLayout = new QGridLayout(timeFields);
+    groupLayout->setContentsMargins(0, 0, 0, 0);
+    groupLayout->setColumnStretch(1, 1);
+    mainLayout->addWidget(timeFields);
+    timeFields->setVisible(enableTimeStepping->isChecked());
+    connect(enableTimeStepping, &QCheckBox::toggled, timeFields, &QWidget::setVisible);
+    connect(enableTimeStepping, &QCheckBox::toggled, this, &TimeSolverSetupWidget::onTimeSolverEnabledChanged);
 
     int groupLayoutRow = 0;
 
@@ -39,6 +42,7 @@ TimeSolverSetupWidget::TimeSolverSetupWidget(const RTimeSolver &timeSolver, QWid
                                  "interpret this setting differently."));
 
     QLabel *labelTimeApprox = new QLabel(tr("Approximation"));
+    labelTimeApprox->setWordWrap(true);
     labelTimeApprox->setToolTip(toolTipTimeApprox);
     groupLayout->addWidget(labelTimeApprox,groupLayoutRow,0);
 
@@ -47,6 +51,8 @@ TimeSolverSetupWidget::TimeSolverSetupWidget(const RTimeSolver &timeSolver, QWid
     comboTimeApprox->addItem(RTimeSolver::getTimeMarchApproximationName(R_TIME_MARCH_BACKWARD));
     comboTimeApprox->addItem(RTimeSolver::getTimeMarchApproximationName(R_TIME_MARCH_FORWARD));
     comboTimeApprox->setCurrentIndex(this->timeSolver.getTimeMarchApproximation());
+    comboTimeApprox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    comboTimeApprox->setMinimumContentsLength(9);
     comboTimeApprox->setToolTip(toolTipTimeApprox);
     groupLayout->addWidget(comboTimeApprox,groupLayoutRow++,1,1,2);
 
@@ -93,7 +99,7 @@ TimeSolverSetupWidget::TimeSolverSetupWidget(const RTimeSolver &timeSolver, QWid
     // Time-step size
     QString toolTipTimeStepSize(tr("Time-step size in seconds."));
 
-    QLabel *labelTimeStepSize = new QLabel(tr("Time-step size"));
+    QLabel *labelTimeStepSize = new QLabel(tr("Step size"));
     labelTimeStepSize->setToolTip(toolTipTimeStepSize);
     groupLayout->addWidget(labelTimeStepSize,groupLayoutRow,0);
 
@@ -110,7 +116,7 @@ TimeSolverSetupWidget::TimeSolverSetupWidget(const RTimeSolver &timeSolver, QWid
     // Number of time-steps
     QString toolTipNTimeSteps(tr("Number of time-steps to solve."));
 
-    QLabel *labelNTimeSteps = new QLabel(tr("Number of time-steps"));
+    QLabel *labelNTimeSteps = new QLabel(tr("Steps"));
     labelNTimeSteps->setToolTip(toolTipNTimeSteps);
     groupLayout->addWidget(labelNTimeSteps,groupLayoutRow,0);
 
@@ -126,7 +132,7 @@ TimeSolverSetupWidget::TimeSolverSetupWidget(const RTimeSolver &timeSolver, QWid
     // Write output frequency
     QString toolTipOutputFrequency(tr("Number of time-steps to be computed for results to be written into a file."));
 
-    QLabel *labelOutputFrequency = new QLabel(tr("Output frequency"));
+    QLabel *labelOutputFrequency = new QLabel(tr("Save interval"));
     labelOutputFrequency->setToolTip(toolTipOutputFrequency);
     groupLayout->addWidget(labelOutputFrequency,groupLayoutRow,0);
 

@@ -1,4 +1,7 @@
+#include "../../range-application-lib/tests/pzt_prestress_fixture.h"
 #include <QtTest>
+#include <algorithm>
+#include <cmath>
 #include <QElapsedTimer>
 #include <QCryptographicHash>
 #include <QDir>
@@ -11,6 +14,7 @@
 #include <QSet>
 #include <QStringList>
 #include <QSignalBlocker>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUuid>
@@ -21,6 +25,10 @@
 #include <rml_time_solver.h>
 #include <rmodel_command_service.h>
 #include <rtrusted_experiment_service.h>
+#include <rpiezo_agent_contract.h>
+#include <rpiezo_experiment_service.h>
+#include <rstructural_piezo_element_operators.h>
+#include <rbl_error.h>
 
 #include "agent_task_runner.h"
 #include "application.h"
@@ -1325,6 +1333,61 @@ private slots:
         session->clear();
     }
 
+    void experimentObservationReentryCannotPublishEvidenceForAnotherTask_data()
+    {
+        QTest::addColumn<QString>("reentry");
+        QTest::newRow("unchanged-task-publishes-both") << QString("none");
+        QTest::newRow("stop-after-first-observation") << QString("cancel");
+        QTest::newRow("new-task-after-first-observation") << QString("steer");
+    }
+
+    void experimentObservationReentryCannotPublishEvidenceForAnotherTask()
+    {
+        QFETCH(QString, reentry);
+        auto *host = Application::instance()->getSession()->getModelCommandHost();
+        WorkflowProcess workflow;
+        AgentTaskRunner runner(host, &workflow);
+        QSignalSpy observed(&runner, &AgentTaskRunner::experimentObserved);
+        QSignalSpy evidence(&runner, &AgentTaskRunner::experimentEvidenceObserved);
+        runner.startTask(QStringLiteral("Observe the current experiment."));
+        const QString originalTaskId = runner.taskId();
+        const QString callId = QStringLiteral("observation-call");
+        runner.currentCall = {{QStringLiteral("id"), callId},
+                              {QStringLiteral("name"), QStringLiteral("experiment_query")}};
+        connect(&runner, &AgentTaskRunner::experimentObserved, &runner,
+            [&](const QString &, const QString &, const QJsonObject &) {
+                if (reentry == "cancel") runner.cancel();
+                if (reentry == "steer") runner.submitMessage(QStringLiteral("Start a different task."));
+            }, Qt::DirectConnection);
+        const QJsonObject summary{{QStringLiteral("experimentId"), QStringLiteral("fixture-experiment")},
+                                  {QStringLiteral("state"), QStringLiteral("needs_confirmation")}};
+        // Signal-boundary fixture only; no solver, Provider or accepted experiment is created.
+        const bool current = runner.publishExperimentObservation(callId, QStringLiteral("fixture-experiment"), summary);
+        QCOMPARE(observed.size(), 1);
+        QCOMPARE(observed.first().at(0).toString(), originalTaskId);
+        if (reentry == "none")
+        {
+            QVERIFY(current);
+            QCOMPARE(evidence.size(), 1);
+            QCOMPARE(evidence.first().at(0).toString(), originalTaskId);
+            QCOMPARE(evidence.first().at(1).toString(), callId);
+            QCOMPARE(evidence.first().at(3).toJsonObject(), summary);
+        }
+        else
+        {
+            QVERIFY(!current);
+            QCOMPARE(evidence.size(), 0);
+            if (reentry == "steer")
+            {
+                QVERIFY(runner.isActive());
+                QVERIFY(runner.taskId() != originalTaskId);
+                QVERIFY(runner.currentCall.isEmpty());
+            }
+            else QVERIFY(!runner.isActive());
+        }
+        runner.cancel();
+    }
+
     void experimentRunNeedsManualApprovalAndWaitReturnsNeedsConfirmationFacts()
     {
         static QTemporaryDir workspace;
@@ -2396,6 +2459,51 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(workflow.isStopped(), 10000);
     }
 
+    void encodedNativeResultChannelValidation_data()
+    {
+        QTest::addColumn<QString>("channelId");
+        QTest::addColumn<bool>("accepted");
+        QTest::newRow("ordinary-node") << QString("node:123:displacement:X") << true;
+        QTest::newRow("named-space") << QString("piezo:port:sense%20one:readout:absolute") << true;
+        QTest::newRow("named-utf8") << QString("piezo:port:%E4%BC%A0%E6%84%9F:charge:delta") << true;
+        QTest::newRow("unreserved-tilde") << QString("piezo:port:sense~1:voltage:absolute") << true;
+        QTest::newRow("action-encoded-separator") << QString("piezo:action:drive%3Aone:applied") << true;
+        QTest::newRow("electrical-work") << QString("piezo:electricalWork") << true;
+        QTest::newRow("not-canonical-unreserved") << QString("piezo:port:%41:readout:absolute") << false;
+        QTest::newRow("not-canonical-hex") << QString("piezo:port:one%2ftwo:readout:absolute") << false;
+        QTest::newRow("invalid-utf8") << QString("piezo:port:%FF:readout:absolute") << false;
+        QTest::newRow("malformed-escape") << QString("piezo:port:one%:readout:absolute") << false;
+        QTest::newRow("raw-path") << QString("piezo:port:one/two:readout:absolute") << false;
+        QTest::newRow("raw-newline") << QString("piezo:port:one:readout:absolute\n") << false;
+        QTest::newRow("unknown-quantity") << QString("piezo:port:one:fiction:absolute") << false;
+        QTest::newRow("unknown-axis") << QString("piezo:port:one:readout:fiction") << false;
+        QTest::newRow("empty-name") << QString("piezo:port::readout:absolute") << false;
+        QTest::newRow("over-bound") << (QString("piezo:port:") + QString(128, 'a') + ":readout:absolute") << false;
+    }
+
+    void encodedNativeResultChannelValidation()
+    {
+        QFETCH(QString, channelId);
+        QFETCH(bool, accepted);
+        WorkflowProcess workflow;
+        AgentTaskRunner runner(Application::instance()->getSession()->getModelCommandHost(), &workflow);
+        for (const QString &toolName : {QStringLiteral("native_result_query"), QStringLiteral("workflow_native_result")})
+        {
+            const auto makeTurn = [&](const QJsonObject &args) {
+                return parseProviderBody(providerBody({}, {providerCall("channel-query", toolName, args)}));
+            };
+            QJsonObject args{{"jobId", "opaque-job"}, {"artifactId", "artifact-opaque"},
+                             {"operation", "series"}, {"channelId", channelId}};
+            QString error;
+            QCOMPARE(runner.validateTurn(makeTurn(args), &error), accepted);
+            if (!accepted) QVERIFY(!error.isEmpty());
+            args.insert("jobId", "job%20name");
+            QVERIFY(!runner.validateTurn(makeTurn(args), &error));
+            args.insert("jobId", "opaque-job");args.insert("manifestPath", "/private/result.json");
+            QVERIFY(!runner.validateTurn(makeTurn(args), &error));
+        }
+    }
+
     void nativeResultAndSourceToolsRejectPathsNonfiniteAndRegistration()
     {
         auto *host = Application::instance()->getSession()->getModelCommandHost();
@@ -2514,6 +2622,496 @@ private slots:
         const QJsonObject wrong = QJsonDocument::fromJson(toolResultContent(messages, QStringLiteral("wrong-artifact")).toUtf8()).object();
         QCOMPARE(wrong.value(QStringLiteral("code")).toString(), QStringLiteral("ARTIFACT_ID_MISMATCH"));
         runner.cancel();
+    }
+
+    void nativeWaitClassifiesTerminalPendingAndUnknownWithoutInference()
+    {
+        const QJsonObject source{{"documentId","document-wait"},{"sessionEpoch","epoch-wait"},{"revision","7"}};
+        const QString id="12345678901234567";
+        for(const auto &state:{QString("queued"),QString("running"),QString("cancelling"),QString("succeeded"),QString("failed"),QString("cancelled"),QString("interrupted"),QString("invented")}) {
+            const QJsonObject response{{"status","ok"},{"result",QJsonObject{{"job",QJsonObject{{"jobId",id},{"hostSource",source},{"state",state}}}}}};
+            const auto waiting=AgentTaskRunner::nativeWaitObservation(response,source,id,false);
+            const auto expired=AgentTaskRunner::nativeWaitObservation(response,source,id,true);
+            if(QStringList{"queued","running","cancelling"}.contains(state)){QVERIFY(waiting.isEmpty());QCOMPARE(expired["status"].toString(),QString("pending"));QCOMPARE(expired["code"].toString(),QString("NATIVE_JOB_WAIT_TIMEOUT"));}
+            else if(state=="invented"){QCOMPARE(waiting["code"].toString(),QString("NATIVE_JOB_STATE_UNSUPPORTED"));}
+            else {QCOMPARE(waiting["waitStatus"].toString(),QString("terminal"));QCOMPARE(expired["result"],response["result"]);}
+            auto wrong=source;wrong["revision"]="8";QCOMPARE(AgentTaskRunner::nativeWaitObservation(response,wrong,id,false)["code"].toString(),QString("NATIVE_JOB_SOURCE_CHANGED"));
+        }
+        const QJsonObject conflict{{"status","rejected"},{"code","JOB_REGISTRY_CONFLICT"}};
+        QCOMPARE(AgentTaskRunner::nativeWaitObservation(conflict,source,id,true),conflict);
+    }
+    void nativeWaitOldTimerCannotAdvanceSteeredOrStoppedTask()
+    {
+        auto *host=Application::instance()->getSession()->getModelCommandHost();WorkflowProcess workflow;
+        AgentTaskRunner runner(host,&workflow);QSignalSpy turns(&runner,&AgentTaskRunner::turnRequested);
+        runner.startTask("Original native wait.");const auto generation=runner.taskGeneration;
+        runner.awaitedNativeJob="12345678901234567";runner.awaitedNativeCallId="old-wait";runner.currentCall=QJsonObject{{"id","old-wait"}};
+        QTimer::singleShot(0,&runner,[&runner,generation]{runner.queryOwnedNativeJob("12345678901234567","old-wait",generation);});
+        runner.submitMessage("Steer to a new read-only explanation.");QTRY_COMPARE_WITH_TIMEOUT(turns.size(),2,3000);
+        QTest::qWait(300);QCOMPARE(turns.size(),2);QVERIFY(runner.isActive());
+        runner.cancel();const auto count=turns.size();runner.queryOwnedNativeJob("12345678901234567","old-wait",runner.taskGeneration);
+        QTest::qWait(300);QCOMPARE(turns.size(),count);QVERIFY(!runner.isActive());
+    }
+
+    void piezoToolsAreBoundedAndPreserveEvaluationArms()
+    {
+        const auto write=functionNames(AgentTaskRunner::toolDefinitions());
+        const auto read=functionNames(AgentTaskRunner::toolDefinitions(AgentTaskRunner::AccessPolicy::ReadOnly));
+        QVERIFY(write.contains("piezo_experiment_query"));QVERIFY(write.contains("piezo_design_inspect"));QVERIFY(write.contains("native_job_wait"));
+        QVERIFY(read.contains("piezo_experiment_query"));QVERIFY(!read.contains("piezo_design_inspect"));QVERIFY(!read.contains("native_job_wait"));
+        for(const auto arm:{AgentTaskRunner::EvaluationArm::DirectNl,AgentTaskRunner::EvaluationArm::ToolsFeedback,AgentTaskRunner::EvaluationArm::FullTrusted}) {
+            const auto names=functionNames(AgentTaskRunner::toolDefinitions(AgentTaskRunner::AccessPolicy::ReadWrite,arm));
+            QVERIFY(!names.contains("piezo_experiment_query"));QVERIFY(!names.contains("piezo_design_inspect"));QVERIFY(!names.contains("native_job_wait"));
+        }
+        for(const auto &value:AgentTaskRunner::toolDefinitions()) {
+            const auto fn=value.toObject()["function"].toObject();if(fn["name"]!=QJsonValue("document_propose"))continue;
+            const auto props=fn["parameters"].toObject()["properties"].toObject();
+            QVERIFY(props["command"].toObject()["enum"].toArray().contains("piezo.configure-experiment"));
+            QCOMPARE(props["arguments"].toObject()["anyOf"].toArray()[1].toObject(),RPiezoAgentContract::recipeSchema());
+        }
+    }
+    void piezoQueryDesignAndManualWholeApproval_data()
+    {
+        QTest::addColumn<QString>("family");for(const auto *name:{"axialRod","planarBeam","flatPlate"})QTest::newRow(name)<<QString::fromLatin1(name);
+    }
+    void piezoQueryDesignAndManualWholeApproval()
+    {
+        QFETCH(QString,family);static QTemporaryDir workspace;QVERIFY(workspace.isValid());
+        auto *session=Application::instance()->getSession();auto *host=session->getModelCommandHost();QString error;
+        QVERIFY2(session->openProject(workspace.path(),&error),qPrintable(error));Model empty;empty.setName("Agent piezo template");
+        empty.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));session->addModel(empty);const uint modelId=session->getNModels()-1;session->setModelSelected(modelId,true);
+        WorkflowProcess workflow;AgentTaskRunner runner(host,&workflow);QSignalSpy turns(&runner,&AgentTaskRunner::turnRequested);
+        QSignalSpy ready(&runner,&AgentTaskRunner::proposalReady);QSignalSpy applied(&runner,&AgentTaskRunner::actionCompleted);
+        runner.startTask("Configure the specified piezo experiment after a complete preview.",true);
+        auto stamp=session->modelCommandStamp(modelId);
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("read-piezo","piezo_experiment_query",
+            {{"documentId",stamp.first},{"documentRevision",double(stamp.second)},{"mode","example"},{"family",family}})})));
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),2,3000);
+        const auto query=QJsonDocument::fromJson(toolResultContent(turns.last()[1].toJsonArray(),"read-piezo").toUtf8()).object();
+        QCOMPARE(query["status"].toString(),QString("ok"));auto recipe=query["result"].toObject()["recipe"].toObject();QVERIFY(!recipe.isEmpty());
+        QCOMPARE(query["result"].toObject()["recipeOrigin"].toString(),QString("editable-example-not-applied"));
+        recipe["replaceLegacyConditions"]=true;recipe["dt"]=1e-6;recipe["steps"]=4;
+        const auto before=RModelCommandService::stateFingerprint(session->getModel(modelId));
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("inspect-piezo","piezo_design_inspect",
+            {{"documentId",stamp.first},{"documentRevision",double(stamp.second)},{"recipe",recipe}})})));
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),3,30000);
+        const auto inspect=QJsonDocument::fromJson(toolResultContent(turns.last()[1].toJsonArray(),"inspect-piezo").toUtf8()).object();
+        QVERIFY2(inspect["status"]==QJsonValue("ok"),qPrintable(QJsonDocument(inspect).toJson()));
+        QCOMPARE(RModelCommandService::stateFingerprint(session->getModel(modelId)),before);
+        QCOMPARE(inspect["result"].toObject()["inspection"].toObject()["controllerCertified"].toBool(true),false);
+        recipe["controller"]=QJsonObject{{"kind","velocity_feedback"},{"selectedOutputs",QJsonArray{"tip_velocity"}},{"gain",.001}};
+        QJsonObject proposal{{"documentId",stamp.first},{"documentRevision",double(stamp.second)},{"command","piezo.configure-experiment"},{"arguments",recipe}};
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("configure-piezo","document_propose",proposal)})));
+        QTRY_COMPARE_WITH_TIMEOUT(ready.size(),1,30000);QCOMPARE(applied.size(),0);QCOMPARE(session->getModel(modelId).getNNodes(),0u);
+        QVERIFY(ready.first()[2].toJsonObject()["requiresManualApproval"].toBool());
+        runner.authorizePending(ready.first()[1].toString(),true);
+        QTRY_VERIFY_WITH_TIMEOUT(turns.size()>=4,30000);
+        QVERIFY2(applied.size()==1,qPrintable(toolResultContent(turns.last()[1].toJsonArray(),"configure-piezo")));QCOMPARE(session->modelCommandStamp(modelId).second,stamp.second+1);
+        QVERIFY(!RPiezoExperimentService::recipeFromModel(session->getModel(modelId)).isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),4,3000);
+        stamp=session->modelCommandStamp(modelId);
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("read-current","piezo_experiment_query",
+            {{"documentId",stamp.first},{"documentRevision",double(stamp.second)},{"mode","current"}})})));
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),5,3000);
+        const auto current=QJsonDocument::fromJson(toolResultContent(turns.last()[1].toJsonArray(),"read-current").toUtf8()).object();
+        QCOMPARE(current["result"].toObject()["recipe"].toObject(),RPiezoExperimentService::recipeFromModel(session->getModel(modelId)));
+        runner.cancel();
+        const auto acceptedHash=RModelCommandService::stateFingerprint(session->getModel(modelId));
+        for(const auto &command:{QString("document.undo"),QString("document.redo")}) {
+            stamp=session->modelCommandStamp(modelId);const auto preview=host->handle(hostRequest("command.preview",{{"target",QJsonObject{{"documentId",stamp.first},{"sessionEpoch",host->sessionEpoch()}}},
+                {"expectedDocumentRevision",double(stamp.second)},{"command",command},{"commandVersion",1},{"arguments",QJsonObject{}}}));
+            QVERIFY2(preview["status"]==QJsonValue("preview"),qPrintable(QJsonDocument(preview).toJson()));
+            const auto id=preview["result"].toObject()["previewId"].toString();QVERIFY(host->approvePreview(id));
+            const auto done=host->handle(hostRequest("command.execute",{{"previewId",id},{"idempotencyKey",QUuid::createUuid().toString(QUuid::WithoutBraces)}}));
+            QVERIFY2(done["status"]==QJsonValue("accepted"),qPrintable(QJsonDocument(done).toJson()));
+            if(command=="document.undo")QCOMPARE(session->getModel(modelId).getNNodes(),0u);
+        }
+        QCOMPARE(RModelCommandService::stateFingerprint(session->getModel(modelId)),acceptedHash);
+    }
+    void piezoAsyncInspectionRejectsStaleSource()
+    {
+        auto *session = Application::instance()->getSession();
+        auto *host = session->getModelCommandHost();
+        QTemporaryDir workspace;
+        QString error;
+        QVERIFY(workspace.isValid());
+        QVERIFY2(session->openProject(workspace.path(), &error), qPrintable(error));
+        Model source;
+        source.setName("Asynchronous piezo source");
+        source.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        session->addModel(source);
+        const auto cleanup = qScopeGuard([&] { session->clear(); });
+        const uint modelId = session->getNModels() - 1;
+        const auto stamp = session->modelCommandStamp(modelId);
+        const auto recipe = RPiezoExperimentService::exampleRecipe(source, "axialRod");
+        const QJsonObject request{{"apiVersion", "range.host/v1"}, {"requestId", "async-piezo-probe"},
+            {"operation", "piezo.design.inspect"}, {"parameters", QJsonObject{
+                {"target", QJsonObject{{"documentId", stamp.first}, {"sessionEpoch", host->sessionEpoch()}}},
+                {"expectedDocumentRevision", double(stamp.second)}, {"recipe", recipe}}}};
+        auto reply = std::make_shared<QJsonObject>();
+        host->inspectPiezoDesignAsync(request, [reply](QJsonObject value) { *reply = std::move(value); });
+        QVERIFY(reply->isEmpty());
+
+        QJsonObject concurrent;
+        host->inspectPiezoDesignAsync(request, [&](QJsonObject value) { concurrent = std::move(value); });
+        QCOMPARE(concurrent.value("code").toString(), QString("MODEL_BUSY"));
+        session->invalidateModelCommands(modelId);
+        QTRY_VERIFY_WITH_TIMEOUT(!reply->isEmpty(), 65000);
+        QCOMPARE(reply->value("code").toString(), QString("STALE_REVISION"));
+
+        WorkflowProcess workflow;
+        AgentTaskRunner runner(host, &workflow);
+        QSignalSpy turns(&runner, &AgentTaskRunner::turnRequested);
+        QSignalSpy results(&runner, &AgentTaskRunner::toolResultObserved);
+        const auto freshStamp = session->modelCommandStamp(modelId);
+        runner.startTask("Inspect the exact piezo design on a detached copy.");
+        QCOMPARE(turns.size(), 1);
+        runner.receiveTurn(turns.last()[0].toString(), parseProviderBody(providerBody({}, {
+            providerCall("cancel-probe", "piezo_design_inspect",
+                {{"documentId", freshStamp.first}, {"documentRevision", double(freshStamp.second)}, {"recipe", recipe}})})));
+        QVERIFY(runner.isActive());
+        runner.cancel();
+        QVERIFY(!runner.isActive());
+
+        auto freshRequest = request;
+        auto parameters = freshRequest.value("parameters").toObject();
+        parameters["expectedDocumentRevision"] = double(freshStamp.second);
+        freshRequest["parameters"] = parameters;
+        QJsonObject freshReply;
+        // A fresh probe can complete only after the cancelled probe has retired.
+        const auto previousProbeRetired = [&] {
+            freshReply = host->handle(freshRequest);
+            return freshReply.value("code") != QJsonValue("MODEL_BUSY");
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(previousProbeRetired(), 65000);
+        QVERIFY2(freshReply.value("status") == QJsonValue("ok"), qPrintable(QJsonDocument(freshReply).toJson()));
+        QVERIFY(results.isEmpty());
+        QCOMPARE(turns.size(), 1);
+    }
+
+    void piezoAgentRunsRealNativeJobAndReadsElectricalChannels_data()
+    {
+        QTest::addColumn<QString>("kind");
+        QTest::addColumn<bool>("prestress");
+        QTest::addColumn<bool>("refinement");
+        QTest::newRow("LQR") << QString("LQR") << false << false;
+        QTest::newRow("MPC") << QString("MPC") << false << false;
+        if (qEnvironmentVariableIsSet("RANGE_TEST_PZT_PRESTRESS_EVIDENCE"))
+            QTest::newRow("four-rod-LQR") << QString("LQR") << true << false;
+        if (qEnvironmentVariableIsSet("RANGE_TEST_PZT_BASELINE_VERIFICATION"))
+            QTest::newRow("four-rod-LQR-refinement") << QString("LQR") << true << true;
+    }
+    void piezoAgentRunsRealNativeJobAndReadsElectricalChannels()
+    {
+        QFETCH(QString, kind);
+        QFETCH(bool,prestress);
+        QFETCH(bool,refinement);
+        QJsonObject qualifiedRecipe;
+        QJsonArray referenceTrace;
+        QJsonObject baseline;
+        constexpr double displacementTarget = 1e-12;
+        if (prestress)
+        {
+            QFile evidence(qEnvironmentVariable("RANGE_TEST_PZT_PRESTRESS_EVIDENCE"));
+            QVERIFY(evidence.open(QIODevice::ReadOnly));
+            const auto record = QJsonDocument::fromJson(evidence.readAll()).object();
+            QCOMPARE(record.value("case").toString(), QString("PZT-prestress-LQR-free"));
+            QVERIFY(record.value("qualified").toBool());
+            qualifiedRecipe = record.value("rawRecipe").toObject();
+            const auto recipeSha = QCryptographicHash::hash(
+                QJsonDocument(qualifiedRecipe).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex();
+            QCOMPARE(QString::fromLatin1(recipeSha), record.value("recipeSha256").toString());
+            referenceTrace = record.value("actualNativeFETrace").toArray();
+            QCOMPARE(referenceTrace.size(), 67);
+            QCOMPARE(qualifiedRecipe.value("members").toArray().size(), 4);
+            QCOMPARE(qualifiedRecipe.value("steps").toInt(), 66);
+        }
+        if (refinement)
+        {
+            QFile receipt(qEnvironmentVariable("RANGE_TEST_PZT_BASELINE_VERIFICATION"));
+            QVERIFY(receipt.open(QIODevice::ReadOnly));
+            baseline = QJsonDocument::fromJson(receipt.readAll()).object();
+            const auto verification = baseline.value("endpointVerification").toObject();
+            QCOMPARE(verification.value("verdict").toString(), QString("passed"));
+            QCOMPARE(verification.value("samplesChecked").toInt(), 66);
+            const auto comparison = verification.value("referenceComparison").toObject();
+            QVERIFY(comparison.value("peakDisplacementErrorM").toDouble() > displacementTarget);
+        }
+        static QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        QString error;
+        auto *session=Application::instance()->getSession();auto *host=session->getModelCommandHost();
+        auto &manager=SolverManager::getInstance();QTRY_VERIFY_WITH_TIMEOUT(manager.getNRunning()==0&&manager.getNWaiting()==0,15000);
+        QVERIFY2(session->openProject(workspace.path(),&error),qPrintable(error));
+        Model empty;empty.setName("Agent native piezo "+kind);empty.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        if (prestress)
+        {
+            static_cast<RModel &>(empty) = RPztPrestressFixture::source();
+            empty.setName("Agent four-rod PZT prestress");
+            empty.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+            empty.getTimeSolver().setInputStartTime(qualifiedRecipe.value("dt").toDouble());
+            empty.getTimeSolver().setOutputFrequency(1);
+            if (refinement)
+            {
+                const auto original = RPiezoExperimentService::preview(empty, qualifiedRecipe);
+                QVERIFY2(original.valid, qPrintable(original.message));
+                static_cast<RModel &>(empty) = original.candidate;
+            }
+        }
+        if (prestress) qInfo("Four-rod replay: opening the production fixture.");
+        session->addModel(empty);
+        const auto cleanup = qScopeGuard([&] { session->clear(); });
+        session->setModelSelected(0, true);
+        auto stamp = session->modelCommandStamp(0);
+        if (prestress) qInfo("Four-rod replay: source opened.");
+        WorkflowProcess workflow;AgentTaskRunner runner(host,&workflow);QSignalSpy turns(&runner,&AgentTaskRunner::turnRequested);
+        QSignalSpy ready(&runner,&AgentTaskRunner::proposalReady);QSignalSpy applied(&runner,&AgentTaskRunner::actionCompleted);
+        runner.startTask("Use the explicit synthetic fixture for a native piezo controller run and read actual electrical samples.");
+        QJsonObject recipe = qualifiedRecipe;
+        if (refinement)
+        {
+            auto controller = recipe.value("controller").toObject();
+            controller["controlEveryFESteps"] = controller.value("controlEveryFESteps").toInt() * 2;
+            recipe["controller"] = controller;
+            recipe["dt"] = recipe.value("dt").toDouble() / 2;
+            recipe["steps"] = recipe.value("steps").toInt() * 2;
+        }
+        if (prestress)
+        {
+            runner.receiveTurn(turns.last()[0].toString(), parseProviderBody(providerBody({}, {
+                providerCall("source", "piezo_experiment_query",
+                    {{"documentId", stamp.first}, {"documentRevision", double(stamp.second)}, {"mode", "current"}})})));
+            QTRY_COMPARE_WITH_TIMEOUT(turns.size(), 2, 3000);
+            const auto source = QJsonDocument::fromJson(
+                toolResultContent(turns.last()[1].toJsonArray(), "source").toUtf8()).object();
+            QVERIFY2(source.value("status") == QJsonValue("ok"), qPrintable(QJsonDocument(source).toJson()));
+        }
+        if (!prestress)
+        {
+            runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("example","piezo_experiment_query",
+                {{"documentId",stamp.first},{"documentRevision",double(stamp.second)},{"mode","example"},{"family","axialRod"}})})));
+            QTRY_COMPARE_WITH_TIMEOUT(turns.size(),2,3000);
+            recipe=QJsonDocument::fromJson(toolResultContent(turns.last()[1].toJsonArray(),"example").toUtf8()).object()["result"].toObject()["recipe"].toObject();
+            QVERIFY(!recipe.isEmpty());recipe["replaceLegacyConditions"]=true;recipe["dt"]=.001;recipe["steps"]=6;
+            // Explicit low-frequency numerical fixture, not a vendor device or the
+            // separately qualified four-rod prestress scientific demonstration.
+            auto materials=recipe["materials"].toArray();
+            for(int i=0;i<materials.size();++i){auto item=materials[i].toObject();const auto native=RStructuralPiezoContinuumMaterial::isotropic(100.,.25,1.);
+                QJsonArray elastic;for(double x:native.elasticity)elastic.append(x);item["elasticityOrCompliance"]=elastic;item["density"]=1.;
+                QJsonArray coupling;for(int k=0;k<18;++k)coupling.append(item["piezoelectric"].toBool()&&k==0?.4:0.);
+                item["coupling"]=coupling;item["permittivity"]=item["piezoelectric"].toBool()?QJsonArray{1.,0.,0.,0.,1.,0.,0.,0.,1.}:QJsonArray{0.,0.,0.,0.,0.,0.,0.,0.,0.};
+                item["sourceId"]="range-test/explicit-agent-fixture";item["notes"]="Synthetic interface regression only";materials[i]=item;}
+            recipe["materials"]=materials;recipe["damping"]=QJsonObject{{"kind","rayleigh"},{"rayleighAlpha",.1},{"rayleighBeta",0.}};
+            const auto nodes=RPiezoAgentContract::catalog(session->getModel(0),recipe)["nodes"].toArray();
+            recipe["initialVelocities"]=QJsonArray{QJsonObject{{"physicalNodeId",nodes.last().toObject()["physicalNodeId"]},{"values",QJsonArray{.001,0.,0.,0.,0.,0.}}}};
+            recipe["initialDisplacements"]=QJsonArray{QJsonObject{{"physicalNodeId",nodes.last().toObject()["physicalNodeId"]},{"values",QJsonArray{.000001,0.,0.,0.,0.,0.}}}};
+        }
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("dimensions","piezo_design_inspect",
+            {{"documentId",stamp.first},{"documentRevision",double(stamp.second)},{"recipe",recipe}})})));
+        if (prestress) qInfo("Four-rod replay: waiting for modal inspection.");
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),3,30000);
+        const auto inspection=QJsonDocument::fromJson(toolResultContent(turns.last()[1].toJsonArray(),"dimensions").toUtf8()).object();
+        QVERIFY2(inspection["status"]==QJsonValue("ok"),qPrintable(QJsonDocument(inspection).toJson()));
+        const auto clusters=inspection["result"].toObject()["inspection"].toObject()["modal"].toObject()["clusters"].toArray();QVERIFY(!clusters.isEmpty());
+        if (!prestress)
+        {
+            const auto selected=clusters.first().toArray();auto design=recipe["design"].toObject();design["modeIndices"]=selected;recipe["design"]=design;
+            QJsonArray weight;for(int i=0;i<2*selected.size();++i){QJsonArray row;for(int j=0;j<2*selected.size();++j)row.append(i==j?1.:0.);weight.append(row);}
+            QJsonObject control{{"kind",kind},{"stateSource","full_fe"},{"controlEveryFESteps",2},{"Q",weight},{"R",QJsonArray{QJsonArray{1.}}},
+                {"voltageLower",QJsonArray{-.5}},{"voltageUpper",QJsonArray{.5}},{"deltaVoltageLimits",QJsonArray{.1}}};
+            if(kind=="MPC"){control["Qf"]=weight;control["horizon"]=3;}recipe["controller"]=control;
+        }
+        QJsonObject configure{{"documentId", stamp.first}, {"documentRevision", double(stamp.second)}};
+        if (!refinement)
+        {
+            configure["command"] = "piezo.configure-experiment";
+            configure["arguments"] = recipe;
+        }
+        runner.receiveTurn(turns.last()[0].toString(), parseProviderBody(providerBody({}, {
+            providerCall("configure", refinement ? "piezo_axial_refine_time_grid" : "document_propose", configure)})));
+        if (prestress) qInfo("Four-rod replay: waiting for configuration approval.");
+        QTRY_VERIFY_WITH_TIMEOUT(ready.size() == 1 || turns.size() > 3, 30000);
+        QVERIFY2(ready.size() == 1,
+                 qPrintable(toolResultContent(turns.last()[1].toJsonArray(), "configure")));
+        runner.authorizePending(ready.last()[1].toString(), true);
+        QTRY_COMPARE_WITH_TIMEOUT(applied.size(),1,30000);QTRY_COMPARE_WITH_TIMEOUT(turns.size(),4,3000);stamp=session->modelCommandStamp(0);
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("run-native","document_propose",
+            {{"documentId",stamp.first},{"documentRevision",double(stamp.second)},{"command","analysis.run"},{"arguments",QJsonObject{{"warningsAccepted",true}}}})})));
+        if (prestress) qInfo("Four-rod replay: waiting for solve approval.");
+        QTRY_VERIFY_WITH_TIMEOUT(ready.size() == 2 || turns.size() > 4, 30000);
+        QVERIFY2(ready.size() == 2,
+                 qPrintable(toolResultContent(turns.last()[1].toJsonArray(), "run-native")));
+        runner.authorizePending(ready.last()[1].toString(), true);
+        QTRY_COMPARE_WITH_TIMEOUT(applied.size(),2,30000);const QString job=applied.last()[1].toJsonObject()["jobId"].toString();QVERIFY(!job.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),5,3000);
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("wait-native","native_job_wait",{{"jobId",job},{"timeoutSeconds",120}})})));
+        if (prestress) qInfo("Four-rod replay: waiting for native solve.");
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),6,125000);
+        const auto waited=QJsonDocument::fromJson(toolResultContent(turns.last()[1].toJsonArray(),"wait-native").toUtf8()).object();
+        QVERIFY2(waited["waitStatus"]==QJsonValue("terminal"),qPrintable(QJsonDocument(waited).toJson()));
+        const auto finalJob=waited["result"].toObject()["job"].toObject();
+        QVERIFY2(finalJob["state"]==QJsonValue("succeeded"),qPrintable(QJsonDocument(finalJob).toJson()));
+        QVERIFY(finalJob["resultArtifactVerified"].toBool());
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("catalog","native_result_query",{{"jobId",job},{"operation","catalog"}})})));
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),7,3000);
+        const auto catalog=QJsonDocument::fromJson(toolResultContent(turns.last()[1].toJsonArray(),"catalog").toUtf8()).object();
+        QVERIFY2(catalog["status"]==QJsonValue("ok"),qPrintable(QJsonDocument(catalog).toJson()));
+        const auto artifact=catalog["result"].toObject()["artifactId"].toString();QVERIFY(!artifact.isEmpty());
+        if (prestress)
+            QCOMPARE(artifact, finalJob.value("resultArtifactId").toString());
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("channels","native_result_query",{{"jobId",job},{"artifactId",artifact},{"operation","channels"}})})));
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),8,3000);
+        const auto channels=QJsonDocument::fromJson(toolResultContent(turns.last()[1].toJsonArray(),"channels").toUtf8()).object()["result"].toObject()["channels"].toArray();
+        QString channel,unit;
+        for(const auto &value:channels){const auto c=value.toObject();if(c["channelId"].toString().startsWith("piezo:port:")&&c["channelId"].toString().contains(":readout:")){channel=c["channelId"].toString();unit=c["unit"].toString();break;}}
+        QVERIFY2(!channel.isEmpty(),qPrintable(QJsonDocument(channels).toJson()));QVERIFY(unit=="V"||unit=="C");
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("signal","native_result_query",{{"jobId",job},{"artifactId",artifact},{"operation","series"},{"channelId",channel},{"limit",20}})})));
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),9,3000);
+        const auto signal=QJsonDocument::fromJson(toolResultContent(turns.last()[1].toJsonArray(),"signal").toUtf8()).object();
+        QVERIFY2(signal["status"]==QJsonValue("ok"),qPrintable(QJsonDocument(signal).toJson()));
+        const auto samples = signal["result"].toObject()["samples"].toArray();
+        QVERIFY(!samples.isEmpty());
+        if (prestress && !refinement)
+        {
+            const QString prefix = "piezo:port:";
+            const QString suffix = ":readout:absolute";
+            QVERIFY(channel.startsWith(prefix) && channel.endsWith(suffix));
+            const QString port = channel.mid(prefix.size(), channel.size() - prefix.size() - suffix.size());
+            for (const auto &value : samples)
+            {
+                const auto sample = value.toObject();
+                QCOMPARE(sample.value("origin").toObject().value("jobId").toString(), job);
+                const int index = sample.value("recordNo").toInt(-1);
+                QVERIFY(index >= 0 && index < referenceTrace.size());
+                const auto reference = referenceTrace.at(index).toObject();
+                QVERIFY(std::abs(sample.value("timeS").toDouble() - reference.value("time").toDouble()) < 1e-12);
+                bool matched = false;
+                for (const auto &entry : reference.value("actualAcceptedElectrical").toArray())
+                {
+                    const auto electrical = entry.toObject();
+                    if (electrical.value("portId").toString() != port) continue;
+                    const double expected = electrical.value("absoluteValue").toDouble();
+                    const double actual = sample.value("value").toDouble();
+                    QVERIFY(std::abs(actual - expected) <= 1e-9 * std::max(std::abs(expected), 1e-12));
+                    matched = true;
+                    break;
+                }
+                QVERIFY(matched);
+            }
+        }
+        QJsonObject verification;
+        int nextTurn = 9;
+        if (prestress)
+        {
+            runner.receiveTurn(turns.last()[0].toString(), parseProviderBody(providerBody({}, {
+                providerCall("verify-wrong-artifact", "piezo_verify_result", {{"jobId", job}, {"artifactId", "wrong-artifact"}})})));
+            ++nextTurn;
+            QTRY_COMPARE_WITH_TIMEOUT(turns.size(), nextTurn, 3000);
+            QVERIFY(toolResultContent(turns.last()[1].toJsonArray(), "verify-wrong-artifact").contains("RESULT_UNAVAILABLE"));
+
+            runner.receiveTurn(turns.last()[0].toString(), parseProviderBody(providerBody({}, {
+                providerCall("verify-native", "piezo_verify_result", {{"jobId", job}, {"artifactId", artifact}})})));
+            ++nextTurn;
+            QTRY_COMPARE_WITH_TIMEOUT(turns.size(), nextTurn, 65000);
+            const auto checked = QJsonDocument::fromJson(
+                toolResultContent(turns.last()[1].toJsonArray(), "verify-native").toUtf8()).object();
+            QVERIFY2(checked.value("status") == QJsonValue("ok"), qPrintable(QJsonDocument(checked).toJson()));
+            const auto result = checked.value("result").toObject();
+            QCOMPARE(result.value("jobId").toString(), job);
+            QCOMPARE(result.value("artifactId").toString(), artifact);
+            QCOMPARE(result.value("manifestSha256"), finalJob.value("resultManifestSha256"));
+            verification = result.value("verification").toObject();
+            QVERIFY2(verification.value("verdict") == QJsonValue("passed"),
+                     qPrintable(QJsonDocument(verification).toJson()));
+            QCOMPARE(verification.value("samplesChecked").toInt(), refinement ? 132 : 66);
+            QVERIFY2(verification.value("referenceIntegrationComputed").toBool(), qPrintable(QJsonDocument(verification).toJson()));
+            QVERIFY2(verification.value("cumulativeEnergyBalanceComputed").toBool(), qPrintable(QJsonDocument(verification).toJson()));
+            if (refinement)
+            {
+                QVERIFY(job != baseline.value("jobId").toString());
+                QVERIFY(artifact != baseline.value("artifactId").toString());
+                const auto comparison = verification.value("referenceComparison").toObject();
+                QVERIFY2(comparison.value("peakDisplacementErrorM").toDouble() <= displacementTarget,
+                         qPrintable(QJsonDocument(comparison).toJson()));
+                const auto terminal = samples.last().toObject();
+                QVERIFY(std::abs(terminal.value("timeS").toDouble()
+                    - referenceTrace.last().toObject().value("time").toDouble()) < 1e-12);
+            }
+        }
+        // A job can only be waited on with the originally recorded source.
+        runner.taskNativeJobSources[job]["revision"]="999999";
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("wrong-source-wait","native_job_wait",{{"jobId",job}})})));
+        ++nextTurn;
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),nextTurn,3000);QVERIFY(toolResultContent(turns.last()[1].toJsonArray(),"wrong-source-wait").contains("NATIVE_JOB_SOURCE_CHANGED"));
+        runner.cancel();QTRY_VERIFY_WITH_TIMEOUT(manager.getNRunning()==0&&manager.getNWaiting()==0,15000);
+        const auto destination=qEnvironmentVariable("RANGE_PIEZO_AGENT_EVIDENCE_DIR");
+        if(!destination.isEmpty()){QVERIFY(QDir().mkpath(destination));QFile receipt(QDir(destination).filePath("agent-native-"+(prestress?QString("four-rod-"):QString())+kind+(refinement?"-refinement":"")+".json"));QVERIFY(receipt.open(QIODevice::WriteOnly|QIODevice::NewOnly));
+            const auto bytes=QJsonDocument(QJsonObject{{"controller",kind},{"jobId",job},{"artifactId",artifact},{"channelId",channel},{"unit",unit},
+                {"job",finalJob},{"catalog",catalog},{"series",signal},{"provider","scripted-parser-real-Host-and-solver"},{"endpointVerification",verification},{"baselineArtifactId",baseline.value("artifactId")}}).toJson(QJsonDocument::Indented);
+            QCOMPARE(receipt.write(bytes),qint64(bytes.size()));}
+    }
+
+    void piezoDeclineStaleApprovalAndReadOnlyScope()
+    {
+        auto *session=Application::instance()->getSession();auto *host=session->getModelCommandHost();static QTemporaryDir workspace;QString error;
+        QVERIFY2(session->openProject(workspace.path(),&error),qPrintable(error));Model empty;empty.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        session->addModel(empty);session->setModelSelected(0,true);auto stamp=session->modelCommandStamp(0);
+        auto recipe=RPiezoExperimentService::exampleRecipe(session->getModel(0),"axialRod");recipe["replaceLegacyConditions"]=true;
+        WorkflowProcess workflow;AgentTaskRunner runner(host,&workflow);QSignalSpy turns(&runner,&AgentTaskRunner::turnRequested);
+        QSignalSpy ready(&runner,&AgentTaskRunner::proposalReady);QSignalSpy applied(&runner,&AgentTaskRunner::actionCompleted);
+        runner.startTask("Review, decline, and test a stale piezo proposal.",true);
+        const auto proposal=QJsonObject{{"documentId",stamp.first},{"documentRevision",double(stamp.second)},{"command","piezo.configure-experiment"},{"arguments",recipe}};
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("decline-piezo","document_propose",proposal)})));
+        QTRY_COMPARE_WITH_TIMEOUT(ready.size(),1,30000);const auto oldApproval=ready.first()[1].toString();runner.authorizePending(oldApproval,false);
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),2,3000);QCOMPARE(applied.size(),0);QCOMPARE(session->getModel(0).getNNodes(),0u);
+        runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("stale-piezo","document_propose",proposal)})));
+        QTRY_COMPARE_WITH_TIMEOUT(ready.size(),2,30000);session->setModelChanged(0);
+        runner.authorizePending(oldApproval,true);QCOMPARE(applied.size(),0);
+        runner.authorizePending(ready.last()[1].toString(),true);
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),3,3000);QCOMPARE(applied.size(),0);QCOMPARE(session->getModel(0).getNNodes(),0u);runner.cancel();
+        // Selection is entity-based. Use a populated document for the read-only pin.
+        session->addModel(modalFixture());
+        const uint selectedId = session->getNModels()-1;
+        session->setModelSelected(selectedId,true);
+        stamp=session->modelCommandStamp(selectedId);
+        AgentTaskRunner readOnly(host,&workflow,nullptr,AgentTaskRunner::AccessPolicy::ReadOnly);QSignalSpy reads(&readOnly,&AgentTaskRunner::turnRequested);
+        readOnly.startTask("Read only the selected piezo document.");
+        readOnly.receiveTurn(reads.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("readonly-current","piezo_experiment_query",
+            {{"documentId",stamp.first},{"documentRevision",double(stamp.second)},{"mode","current"}})})));
+        QTRY_COMPARE_WITH_TIMEOUT(reads.size(),2,3000);
+        const auto current=QJsonDocument::fromJson(toolResultContent(reads.last()[1].toJsonArray(),"readonly-current").toUtf8()).object();
+        QVERIFY2(current["status"]==QJsonValue("ok"),qPrintable(QJsonDocument(current).toJson()));QCOMPARE(current["result"].toObject()["configurationStatus"].toString(),QString("not_configured"));
+        const auto otherStamp=session->modelCommandStamp(0);
+        readOnly.receiveTurn(reads.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("readonly-foreign","piezo_experiment_query",
+            {{"documentId",otherStamp.first},{"documentRevision",double(otherStamp.second)},{"mode","current"}})})));
+        QTRY_COMPARE_WITH_TIMEOUT(reads.size(),3,3000);QVERIFY(toolResultContent(reads.last()[1].toJsonArray(),"readonly-foreign").contains("READ_ONLY_DOCUMENT_DENIED"));
+        readOnly.cancel();
+    }
+
+    void piezoUnsafePayloadAndStaleSourceCannotReachApproval()
+    {
+        auto *session=Application::instance()->getSession();auto *host=session->getModelCommandHost();static QTemporaryDir workspace;QString error;
+        QVERIFY2(session->openProject(workspace.path(),&error),qPrintable(error));Model empty;empty.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        session->addModel(empty);session->setModelSelected(0,true);const auto stamp=session->modelCommandStamp(0);
+        const auto base=RPiezoExperimentService::exampleRecipe(session->getModel(0),"axialRod");WorkflowProcess workflow;
+        for(bool inspect:{false,true})for(int mutation=0;mutation<3;++mutation) {
+            auto recipe=base;
+            if(mutation==0)recipe["controller"]=QJsonObject{{"kind","external"},{"external",QJsonObject{{"connection",QJsonObject{{"executable","/bin/true"}}}}}};
+            if(mutation==1){auto e=recipe["excitation"].toObject();e["externalFunctions"]=QJsonArray{QJsonObject{{"sourcePath","/must-not-open.py"}}};recipe["excitation"]=e;}
+            if(mutation==2)recipe["unknownPath"]="/tmp/forbidden";
+            AgentTaskRunner runner(host,&workflow);QSignalSpy turns(&runner,&AgentTaskRunner::turnRequested);QSignalSpy finish(&runner,&AgentTaskRunner::finished);QSignalSpy ready(&runner,&AgentTaskRunner::proposalReady);
+            runner.startTask("Reject execution-bearing piezo declarations.",true);
+            auto args=QJsonObject{{"documentId",stamp.first},{"documentRevision",double(stamp.second)}};
+            if(inspect)args["recipe"]=recipe;else{args["command"]="piezo.configure-experiment";args["arguments"]=recipe;}
+            runner.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("unsafe",inspect?"piezo_design_inspect":"document_propose",args)})));
+            QCOMPARE(finish.size(),1);QCOMPARE(ready.size(),0);QCOMPARE(session->getModel(0).getNNodes(),0u);
+        }
+        const auto target=QJsonObject{{"documentId",stamp.first},{"sessionEpoch",host->sessionEpoch()}};
+        const auto stale=host->handle(hostRequest("piezo.experiment.query",{{"target",target},{"expectedDocumentRevision",double(stamp.second+1)},{"mode","current"}}));
+        QCOMPARE(stale["code"].toString(),QString("STALE_REVISION"));
+        AgentTaskRunner waiter(host,&workflow);QSignalSpy turns(&waiter,&AgentTaskRunner::turnRequested);waiter.startTask("Wait only for task-owned jobs.");
+        waiter.receiveTurn(turns.last()[0].toString(),parseProviderBody(providerBody({}, {providerCall("foreign-wait","native_job_wait",{{"jobId","12345678901234567"},{"timeoutSeconds",1}})})));
+        QTRY_COMPARE_WITH_TIMEOUT(turns.size(),2,3000);QVERIFY(toolResultContent(turns.last()[1].toJsonArray(),"foreign-wait").contains("NATIVE_JOB_NOT_TASK_OWNED"));waiter.cancel();
     }
 
     void cleanup()
@@ -3183,10 +3781,13 @@ private slots:
                                      QStringLiteral("problemSpec"), QStringLiteral("budgets")})
             QVERIFY(required.contains(field));
         QVERIFY(!documentCommands.contains(QJsonValue(QStringLiteral("experiment.run"))));
-        const QJsonObject genericCommandArguments = documentProposeParameters.value(QStringLiteral("properties")).toObject()
-            .value(QStringLiteral("arguments")).toObject().value(QStringLiteral("properties")).toObject();
-        QVERIFY(!genericCommandArguments.contains(QStringLiteral("budgets")));
-        QVERIFY(!genericCommandArguments.contains(QStringLiteral("problemSpec")));
+        const auto argumentVariants=documentProposeParameters.value(QStringLiteral("properties")).toObject()
+            .value(QStringLiteral("arguments")).toObject().value("anyOf").toArray();
+        QCOMPARE(argumentVariants.size(),2);
+        for(const auto &variant:argumentVariants) {
+            const auto props=variant.toObject().value("properties").toObject();QVERIFY(!props.isEmpty());
+            QVERIFY(!props.contains(QStringLiteral("budgets")));QVERIFY(!props.contains(QStringLiteral("problemSpec")));
+        }
         const QJsonObject budgetSchema = runParameters.value(QStringLiteral("properties")).toObject()
             .value(QStringLiteral("budgets")).toObject();
         const QJsonArray budgetRequired = budgetSchema.value(QStringLiteral("required")).toArray();
@@ -4557,6 +5158,12 @@ private slots:
 
 int runAgentTaskRunnerTests(int argc, char **argv)
 {
+#ifdef RANGE_AGENT_NATIVE_SOLVER
+    auto *settings=Application::instance()->getApplicationSettings();
+    const auto previous=settings->getSolverPath();
+    const auto restore=qScopeGuard([&]{settings->setSolverPath(previous);});
+    settings->setSolverPath(QString::fromUtf8(RANGE_AGENT_NATIVE_SOLVER));
+#endif
     TestAgentTaskRunner test;
     return QTest::qExec(&test, argc, argv);
 }

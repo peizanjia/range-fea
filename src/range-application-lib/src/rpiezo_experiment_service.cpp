@@ -6,6 +6,7 @@
 #include <QCryptographicHash>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QUuid>
 #include <rbl_error.h>
 #include <cmath>
 #include <limits>
@@ -167,7 +168,16 @@ RModel RPiezoExperimentService::templateCandidate(const RModel &source,const QJs
     if(a["kind"].toString()=="axialTruss")return RPiezoAxialExperimentService::templateCandidate(source,a);
     require(source.getNNodes()==0&&source.getNElements()==0,"Templates require an empty model");keys(a,{"kind","length","width","thickness","elements"});int kind=choice(a["kind"],{"cantileverBeam","flatPlate"});double length=number(a["length"]),width=number(a["width"]),thickness=number(a["thickness"]);uint count=integer(a["elements"]);require(length>0&&width>0&&thickness>0&&count>0&&count<=100,"Invalid template dimensions or count");RModel m=source;
     for(uint i=0;i<=count;++i){m.addNode(RNode(length*i/count,0,0));if(kind)m.addNode(RNode(length*i/count,width,0));}
-    for(uint i=0;i<count;++i){RElement e(kind?R_ELEMENT_QUAD1:R_ELEMENT_BEAM1);if(kind){e.setNodeId(0,2*i);e.setNodeId(1,2*i+2);e.setNodeId(2,2*i+3);e.setNodeId(3,2*i+1);}else{e.setNodeId(0,i);e.setNodeId(1,i+1);}m.addElement(e,true,0);}return m;
+    for(uint i=0;i<count;++i){RElement e(kind?R_ELEMENT_QUAD1:R_ELEMENT_BEAM1);if(kind){e.setNodeId(0,2*i);e.setNodeId(1,2*i+2);e.setNodeId(2,2*i+3);e.setNodeId(3,2*i+1);}else{e.setNodeId(0,i);e.setNodeId(1,i+1);}m.addElement(e,true,0);}
+    // Recompiling the same template during approval must reproduce the host
+    // group's material identity, which participates in the candidate hash.
+    const QUuid materialNamespace(QStringLiteral("{8a77ab93-7261-5a59-a10f-0f218b8a7505}"));
+    auto &group = kind ? static_cast<RElementGroup &>(m.getSurface(0))
+                       : static_cast<RElementGroup &>(m.getLine(0));
+    const QByteArray identity = "range-fea/piezo-layered-template/v1/"
+        + a.value("kind").toString().toUtf8() + '/' + QByteArray::number(group.getPhysicalId());
+    group.getMaterial().setID(QUuid::createUuidV5(materialNamespace, identity));
+    return m;
 }
 
 QJsonObject RPiezoExperimentService::exampleRecipe(const RModel &source,const QString &family,const QJsonArray &selection) {
@@ -219,6 +229,13 @@ RPiezoExperimentService::Result RPiezoExperimentService::preview(const RModel &s
         result.report={{"totalMass",adapter.mesh().operators.totalMass},{"massUnit","kg"},{"fullDofs",int(adapter.data().fullDofs)},{"freeDofs",int(adapter.data().freeDofs)},{"denseDofLimit",2048},{"members",int(setup.members.size())},{"ports",ports},{"sourceFingerprint",setup.sourceFingerprint},{"removedLegacyConditions",removed},{"legacyConditionPolicy","Old loads/supports are REPLACED by the recipe, not migrated"},{"modalBackendRequired",modal},{"designBackendRequired",true},{"declarationValidation","Controller gains, modal design, observer, expression evaluation and controller numerical certification require the production backend before approval"},{"certification",modal?"Actual FE M/K and reference certified with preliminary damping none; modal C still requires backend":"Actual FE M/K/C and reference certified"},{"initialTime",initial},{"targetTime",times.back()},{"oldResultsInvalidated",true}};
     }catch(const RError &e){result.code="invalid_recipe";result.message=e.getMessage();}catch(const std::exception &e){result.code="invalid_recipe";result.message=QString::fromUtf8(e.what());}
     if(!result.valid)result.diagnostics.append(QJsonObject{{"code",result.code},{"message",result.message}});return result;
+}
+
+QJsonObject RPiezoExperimentService::modalInspectionRecipe(QJsonObject recipe) {
+    recipe["controller"]=QJsonObject{{"kind","none"}};
+    recipe["damping"]=QJsonObject{{"kind","none"}};
+    auto design=recipe.value("design").toObject();design.remove("modeIndices");recipe["design"]=design;
+    return recipe;
 }
 
 QJsonObject RPiezoExperimentService::recipeFromModel(const RModel &source) {

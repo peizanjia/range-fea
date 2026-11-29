@@ -17,7 +17,7 @@ $tokens = $null
 $parseErrors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($finalizerPath, [ref]$tokens, [ref]$parseErrors)
 if (@($parseErrors).Count -gt 0) { throw 'The actual v43 finalizer does not parse.' }
-$needed = @('Get-Sha256Bytes', 'ConvertTo-JsonString', 'Assert-JsonObject', 'Assert-JsonString', 'Assert-JsonBoolean', 'Assert-JsonStringArray', 'Assert-JsonObjectArray', 'Assert-Sha256Field', 'Get-ManifestIdentitySha256', 'Assert-NoGoBoundary')
+$needed = @('Get-Sha256Bytes', 'Read-PinnedJson', 'ConvertTo-JsonString', 'Assert-JsonObject', 'Assert-JsonString', 'Assert-JsonBoolean', 'Assert-JsonStringArray', 'Assert-JsonObjectArray', 'Assert-Sha256Field', 'Get-ManifestIdentitySha256', 'Assert-NoGoBoundary')
 $functionText = New-Object 'System.Collections.Generic.List[string]'
 foreach ($name in $needed) {
     $functionAst = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name }, $true)) | Select-Object -First 1
@@ -76,6 +76,39 @@ Assert-Rejected 'result-status-array' { Assert-JsonString ([pscustomobject]@{ st
 
 $parent = [IO.Path]::GetDirectoryName($ReceiptPath)
 if (-not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
+$snapshotRoot = Join-Path $parent ('finalize-snapshot-' + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($snapshotRoot)
+$script:snapshotPath = Join-Path $snapshotRoot 'receipt.json'
+$originalBytes = [Text.Encoding]::UTF8.GetBytes('{"marker":"pinned"}')
+$script:replacementBytes = [Text.Encoding]::UTF8.GetBytes('{"marker":"replacement"}')
+$expectedSnapshotSha = Get-Sha256Bytes $originalBytes
+$script:originalSnapshotHash = (Get-Command Get-Sha256Bytes -CommandType Function).ScriptBlock
+$script:replaceAfterHash = $true
+function Get-Sha256Bytes([byte[]]$Bytes) {
+    $digest = & $script:originalSnapshotHash $Bytes
+    if ($script:replaceAfterHash) {
+        [IO.File]::WriteAllBytes($script:snapshotPath, $script:replacementBytes)
+        $script:replaceAfterHash = $false
+    }
+    return $digest
+}
+try {
+    [IO.File]::WriteAllBytes($snapshotPath, $originalBytes)
+    $snapshot = Read-PinnedJson $snapshotPath $expectedSnapshotSha 'Single-read fixture'
+    if ($replaceAfterHash -or $snapshot.marker -cne 'pinned' -or
+        [IO.File]::ReadAllText($snapshotPath) -cne '{"marker":"replacement"}') {
+        throw 'Finalizer parsed replacement bytes rather than the verified snapshot.'
+    }
+    Assert-Rejected 'replacement-bytes-have-wrong-pin' { Read-PinnedJson $snapshotPath $expectedSnapshotSha 'Replacement fixture' }
+    $badJson = [Text.Encoding]::UTF8.GetBytes('{')
+    [IO.File]::WriteAllBytes($snapshotPath, $badJson)
+    $badJsonSha = Get-Sha256Bytes $badJson
+    Assert-Rejected 'pinned-malformed-json' { Read-PinnedJson $snapshotPath $badJsonSha 'Malformed fixture' }
+}
+finally {
+    Set-Item -Path Function:Get-Sha256Bytes -Value $originalSnapshotHash
+    [IO.Directory]::Delete($snapshotRoot, $true)
+}
 $fixtureReceipt = [ordered]@{
     schema = 'range.pc11-v43-finalizer-scalar-fixture/v1'
     status = 'PASS'
@@ -85,8 +118,9 @@ $fixtureReceipt = [ordered]@{
     testedFinalizerPath = $finalizerPath
     acceptedValidIdentityControl = $true
     acceptedValidNoGoControl = $true
+    parsedPinnedSnapshotAfterPathReplacement = $true
     rejectedCases = $script:rejected.ToArray()
-    caseCount = $script:rejected.Count + 2
+    caseCount = $script:rejected.Count + 3
     productActions = [ordered]@{ guiLaunched = $false; savePerformed = $false; runPerformed = $false; confirmPerformed = $false }
     goPermitted = $false
 }

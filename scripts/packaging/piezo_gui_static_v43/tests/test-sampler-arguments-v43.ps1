@@ -67,6 +67,14 @@ try {
     Add-SamplerCase 'malformed-manifest-pin' 'negative' 'REJECT' 'REJECT' 'MANIFEST_PIN_INVALID'
     [void](Assert-Throws { Assert-V43SamplerArgumentPlan $plan $pin ('c' * 64) $python $samplerPath } 'identity mismatch')
     Add-SamplerCase 'candidate-identity-mismatch' 'negative' 'REJECT' 'REJECT' 'CANDIDATE_IDENTITY_MISMATCH'
+    foreach ($field in @('candidateManifestSha256','candidateManifestIdentitySha256','commandLine')) {
+        foreach ($shape in @('empty','repeated')) {
+            $badPlan = $plan | Select-Object *
+            if ($shape -ceq 'empty') { $badPlan.$field = @() }
+            else { $badPlan.$field = @($plan.$field, $plan.$field) }
+            [void](Assert-Throws { Assert-V43SamplerArgumentPlan $badPlan $pin $identity $python $samplerPath } "$field $shape collection")
+        }
+    }
     $badPlan = $plan | Select-Object *
     $badPlan.goPermitted = 0
     [void](Assert-Throws { Assert-V43SamplerArgumentPlan $badPlan $pin $identity $python $samplerPath } 'integer goPermitted')

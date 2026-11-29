@@ -168,6 +168,12 @@ if ($null -eq $receipt) {
 $parent = [IO.Path]::GetDirectoryName($OutputPath)
 if (-not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
 $json = $receipt | ConvertTo-Json -Depth 16
-[IO.File]::WriteAllText($OutputPath, $json + "`n", (New-Object Text.UTF8Encoding($false)))
+function Write-V43FinalReceiptNoOverwrite([string]$Path, [string]$Json) {
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Json)
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    try { $stream.Write($bytes, 0, $bytes.Length) }
+    finally { $stream.Dispose() }
+}
+Write-V43FinalReceiptNoOverwrite $OutputPath ($json + "`n")
 Write-Output ("{0} cases={1} goPermitted=false output={2}" -f $receipt.status, $receipt.caseCount, $OutputPath)
 if ($receipt.status -cne 'PASS_NEGATIVE_CASES') { exit 1 }

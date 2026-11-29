@@ -5,6 +5,7 @@
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <piezo_accepted_trace.h>
+#include <native_checkpoint_recovery.h>
 #include <rpiezo_experiment_service.h>
 #include <rstructural_piezo_axial_native_run.h>
 #include <rstructural_piezo_layered_native_run.h>
@@ -55,6 +56,7 @@ private slots:
     void signedZeroRestartBaseAndFileRoundtrip();void headerAndGridLimits();void payloadFileAndRecordLimits();
     void everyTruncation();void corruptRecordParts();void changedHeaderAndCursor();void explicitTailAndReadbackMutation();
     void actualNativeCodecRoundtrip_data();void actualNativeCodecRoundtrip();
+    void checkpointRecoverySequencePolicy_data();void checkpointRecoverySequencePolicy();
 };
 void TestPiezoAcceptedTrace::signedZeroRestartBaseAndFileRoundtrip() try{
     auto x=image();const auto proof=verify(x.bytes,x.cursors.back());QCOMPARE(proof.records,quint64(3));QCOMPARE(proof.terminal.payload,QByteArray("opaque-storage-2"));QCOMPARE(proof.prefixSha32,hash(x.bytes));
@@ -104,6 +106,100 @@ void TestPiezoAcceptedTrace::actualNativeCodecRoundtrip() try{
     if(axial){RStructuralPiezoAxialNativeRun run(source);const auto &r=run.acceptedRuntime();payload=RStructuralPiezoAxialRestartCodec::encode(r);QCOMPARE(RStructuralPiezoAxialRestartCodec::encode(RStructuralPiezoAxialRestartCodec::decode(payload)),payload);h.family="axial";h.sourceFingerprint=r.sourceFingerprint;h.configurationIdentity=QString::fromLatin1(r.configurationIdentity.toHex());h.backendIdentity=r.backendIdentity;h.initialTime=r.initialTime;h.dt=r.dt;h.targetSteps=r.targetSteps;}
     else{RStructuralPiezoLayeredNativeRun run(source);const auto &r=run.acceptedRuntime();payload=RStructuralPiezoLayeredRestartCodec::encode(r);QCOMPARE(RStructuralPiezoLayeredRestartCodec::encode(RStructuralPiezoLayeredRestartCodec::decode(payload)),payload);h.sourceFingerprint=r.sourceFingerprint;h.configurationIdentity=QString::fromLatin1(r.configurationIdentity.toHex());h.backendIdentity=r.backendIdentity;h.initialTime=r.initialTime;h.dt=r.dt;h.targetSteps=r.targetSteps;}
     h.targetTimeGridSha256=Trace::targetTimeGridSha256(h.initialTime,h.dt,h.targetSteps);QByteArray bytes;QBuffer file(&bytes);QVERIFY(file.open(QIODevice::ReadWrite));h=Trace::writeHeader(file,h);const auto c=Trace::append(file,h,Trace::initialCursor(h),0,0.,payload);const auto verified=Trace::verifyPrefix(file,c);QCOMPARE(verified.terminal.payload,payload);QCOMPARE(verified.cursor.stateSha32,hash(payload));
+}REPORT_EXCEPTIONS
+void TestPiezoAcceptedTrace::checkpointRecoverySequencePolicy_data()
+{
+    QTest::addColumn<bool>("traceMode");
+    QTest::addColumn<int>("candidateSequence");
+    QTest::addColumn<bool>("foreignOldContext");
+    QTest::addColumn<bool>("admitted");
+    QTest::newRow("v1-periodic-10-to-20") << false << 20 << false << true;
+    QTest::newRow("v1-adjacent-10-to-11") << false << 11 << false << true;
+    QTest::newRow("v1-equal-sequence") << false << 10 << false << false;
+    QTest::newRow("v1-backwards-sequence") << false << 9 << false << false;
+    QTest::newRow("v1-foreign-old-context") << false << 20 << true << false;
+    QTest::newRow("v2-adjacent-10-to-11") << true << 11 << false << true;
+    QTest::newRow("v2-gap-10-to-20") << true << 20 << false << false;
+}
+void TestPiezoAcceptedTrace::checkpointRecoverySequencePolicy() try
+{
+    QFETCH(bool,traceMode);QFETCH(int,candidateSequence);
+    QFETCH(bool,foreignOldContext);QFETCH(bool,admitted);
+    QTemporaryDir directory;QVERIFY(directory.isValid());
+    const auto canonical=[](const QJsonObject &object){return QJsonDocument(object).toJson(QJsonDocument::Compact);};
+    const auto hex=[](const QByteArray &bytes){return QString::fromLatin1(hash(bytes).toHex());};
+    const auto write=[&](const QString &name,const QByteArray &bytes){QFile f(directory.filePath(name));return f.open(QIODevice::WriteOnly)&&f.write(bytes)==bytes.size()&&f.flush();};
+    const auto read=[&](const QString &name){QFile f(directory.filePath(name));if(!f.open(QIODevice::ReadOnly))return QByteArray{};return f.readAll();};
+    const QString token="01234567-89ab-cdef-0123-456789abcdef";
+    const QString version=traceMode?"v2":"v1";
+    const QJsonObject context{{"schema","range.native-checkpoint-context/v1"},
+        {"sourceSha256",QString(64,'a')},{"modelSha256",QString(64,'b')},
+        {"controlSha256",QString(64,'c')},{"runtimeSha256",QString(64,'d')},
+        {"packageSha256",QString(64,'e')},{"policy","accepted-steps-or-sim-time-v1"},
+        {"maxAcceptedSteps",10},{"maxSimulationSeconds",1.0},{"dtS",0.01}};
+    const auto contextBytes=canonical(context);const auto contextHash=hex(contextBytes);
+    // Recovery validates storage authority; callers separately certify MODEL
+    // physics. Opaque test MODEL bytes keep this regression Provider-free.
+    const QByteArray modelBytes("recovery storage fixture, not a solver MODEL");
+    QVERIFY(write("old-model.rbm",modelBytes));
+    Trace::Header traceHeader;Trace::Cursor oldCursor;
+    QJsonObject cursor;
+    if(traceMode) {
+        QFile trace(directory.filePath("accepted-trace.rpt"));QVERIFY(trace.open(QIODevice::ReadWrite));
+        auto h=header(32,10,0.0);h.dt=0.01;h.baseModelFile="old-model.rbm";
+        h.baseModelSha256=hash(modelBytes);h.contextSha256=hash(contextBytes);
+        h.targetTimeGridSha256=Trace::targetTimeGridSha256(h.initialTime,h.dt,h.targetSteps);
+        traceHeader=Trace::writeHeader(trace,h);
+        oldCursor=Trace::append(trace,traceHeader,Trace::initialCursor(traceHeader),10,10*h.dt,"old-runtime");
+        cursor={{"byteEnd",double(oldCursor.byteEnd)},{"lastRecordOffset",double(oldCursor.lastRecordOffset)},
+            {"sequence",double(oldCursor.sequence)},{"recordSha256",QString::fromLatin1(oldCursor.recordSha32.toHex())},
+            {"stateSha256",QString::fromLatin1(oldCursor.stateSha32.toHex())}};
+    }
+    const auto envelope=[&](int sequence,const QString &modelFile,bool foreign){
+        QJsonObject e=context;e.remove("schema");e.remove("modelSha256");
+        e["schema"]="range.native-checkpoint/"+version;e["inputModelSha256"]=context["modelSha256"];
+        e["acceptedSeq"]=sequence;e["timeS"]=sequence*0.01;e["modelFile"]=modelFile;e["checkpointModelSha256"]=hex(modelBytes);
+        if(foreign)e["runtimeSha256"]=QString(64,'f');
+        if(traceMode){e["modelAcceptedSeq"]=10;e["stateFingerprintSha256"]=QString::fromLatin1(oldCursor.stateSha32.toHex());
+            e["traceFile"]="accepted-trace.rpt";e["traceHeaderSha256"]=QString::fromLatin1(traceHeader.headerSha32.toHex());e["traceCursor"]=cursor;}
+        return canonical(e);
+    };
+    const auto pointer=[&](const QString &file,const QByteArray &bytes){return canonical({
+        {"schema","range.native-checkpoint-pointer/"+version},{"envelopeFile",file},{"envelopeSha256",hex(bytes)}});};
+    const auto oldEnvelope=envelope(10,"old-model.rbm",foreignOldContext);
+    QVERIFY(write("old-envelope.json",oldEnvelope));
+    const auto oldPointer=pointer("old-envelope.json",oldEnvelope);
+    const auto backupName="rollback-"+token+"-latest.pointer";
+    QVERIFY(write(backupName,oldPointer));QVERIFY(write("latest.json",oldPointer));
+    if(!traceMode) {
+        const auto candidateModel=QString("checkpoint-%1-%2.rbm").arg(candidateSequence,10,10,QLatin1Char('0')).arg(token);
+        const auto candidateEnvelopeName=QString("envelope-%1-%2.json").arg(candidateSequence,10,10,QLatin1Char('0')).arg(token);
+        const auto candidateEnvelope=envelope(candidateSequence,candidateModel,false);
+        QVERIFY(write(candidateModel,modelBytes));QVERIFY(write(candidateEnvelopeName,candidateEnvelope));
+        QVERIFY(write("latest.json",pointer(candidateEnvelopeName,candidateEnvelope)));
+        QVERIFY(write("lastvalid.json",oldPointer));
+    }
+    QJsonObject rollback{{"schema","range.native-checkpoint-rollback-evidence/"+version},
+        {"candidateSeq",candidateSequence},{"sourceSha256",context["sourceSha256"]},{"contextSha256",contextHash},
+        {"latest",QJsonObject{{"exists",true},{"file",backupName},{"sha256",hex(oldPointer)}}},
+        {"lastvalid",QJsonObject{{"exists",false}}}};
+    if(traceMode){rollback["traceFile"]="accepted-trace.rpt";rollback["traceHeaderSha256"]=QString::fromLatin1(traceHeader.headerSha32.toHex());rollback["oldTraceCursor"]=cursor;}
+    const auto rollbackBytes=canonical(rollback);const auto rollbackName="rollback-evidence-"+token+".json";
+    QVERIFY(write(rollbackName,rollbackBytes));
+    const auto marker=canonical({{"schema","range.native-checkpoint-pending-publication/"+version},
+        {"candidateSeq",candidateSequence},{"contextSha256",contextHash},
+        {"rollbackManifestFile",rollbackName},{"rollbackManifestSha256",hex(rollbackBytes)}});
+    QVERIFY(write("pending-publication.json",marker));
+    const auto latestBefore=read("latest.json"),lastBefore=read("lastvalid.json");
+    NativeCheckpointRecovery::WriterLease lease(directory.path());QString error;
+    const auto plan=NativeCheckpointRecovery::Plan::inspect(directory.path(),contextBytes,&error);
+    QCOMPARE(plan.has_value(),admitted);
+    if(!admitted){QVERIFY(!error.isEmpty());QCOMPARE(read("latest.json"),latestBefore);QCOMPARE(read("lastvalid.json"),lastBefore);QCOMPARE(read("pending-publication.json"),marker);return;}
+    QVERIFY2(error.isEmpty(),qPrintable(error));QCOMPARE(plan->candidateSequence(),quint64(candidateSequence));
+    QVERIFY2(plan->restore(lease,&error),qPrintable(error));QCOMPARE(read("latest.json"),oldPointer);
+    QVERIFY(!QFile::exists(directory.filePath("lastvalid.json")));QCOMPARE(read("pending-publication.json"),marker);
+    QVERIFY2(plan->restore(lease,&error),qPrintable(error)); // idempotent while PENDING remains
+    QVERIFY2(plan->finish(lease,&error),qPrintable(error));QVERIFY(!QFile::exists(directory.filePath("pending-publication.json")));
 }REPORT_EXCEPTIONS
 QTEST_GUILESS_MAIN(TestPiezoAcceptedTrace)
 #include "tst_piezo_accepted_trace.moc"

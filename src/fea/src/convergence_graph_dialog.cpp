@@ -14,6 +14,7 @@ ConvergenceGraphDialog::ConvergenceGraphDialog(const QStringList &convergenceFil
 {
     QIcon closeIcon(":/icons/action/pixmaps/range-close.svg");
 
+    this->setAttribute(Qt::WA_DeleteOnClose);
     this->setWindowTitle(tr("Solver convergence"));
     this->resize(600,400);
 

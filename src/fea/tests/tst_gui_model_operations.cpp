@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QComboBox>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDialog>
@@ -10,6 +11,8 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
+#include <QLabel>
+#include <QPushButton>
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QScopeGuard>
@@ -39,8 +42,10 @@
 #include <rml_save_file.h>
 
 #include "application.h"
+#include "convergence_graph_widget.h"
 #include "model_command_host.h"
 #include "model_io.h"
+#include "monitoring_point_graph_dialog.h"
 #include "problem_tree.h"
 #include "model_tree.h"
 #include "session.h"
@@ -56,6 +61,15 @@
 
 namespace
 {
+class MonitoringHistoryProbe : public MonitoringPointGraphDialog
+{
+public:
+    using MonitoringPointGraphDialog::MonitoringPointGraphDialog;
+    using MonitoringPointGraphDialog::exportCsv;
+    using MonitoringPointGraphDialog::selectedGraphData;
+    using MonitoringPointGraphDialog::selectedPlotDataset;
+};
+
 Model modalFixture(const QString &name = QStringLiteral("Modal host fixture"))
 {
     Model model;
@@ -393,6 +407,274 @@ private:
     }
 
 private slots:
+    void convergenceReportPreservesLogAndHandlesSignedSamples()
+    {
+        QTemporaryDir directory(QDir::tempPath() + "/convergence-report-XXXXXX");
+        QVERIFY(directory.isValid());
+        QFile file(directory.filePath("solver.cvg"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QByteArray contents("Iteration number|Solver residual|Solver convergence\n"
+                            "1|1|-1\n11|0|0\n1|0.001|1\n12|malformed|2\n");
+        QCOMPARE(file.write(contents), contents.size());
+        file.close();
+
+        ConvergenceGraphWidget report(file.fileName());
+        auto *plot = report.findChild<SeriesPlotWidget *>("convergencePlot");
+        auto *scale = report.findChild<QComboBox *>("convergenceScale");
+        auto *column = report.findChild<QComboBox *>("convergenceDataColumn");
+        auto *status = report.findChild<QLabel *>("convergencePlotStatus");
+        QVERIFY(plot && scale && column && status);
+        QVERIFY(plot->dataset().indexAxis);
+        QCOMPARE(plot->dataset().traces.size(), 1);
+        QCOMPARE(plot->dataset().traces.front().points, QVector<QPointF>({{1, 0}, {1, -3}}));
+        QVERIFY(status->text().contains("zero or negative"));
+        QVERIFY(status->text().contains("malformed"));
+        QVERIFY(status->text().contains("restart"));
+
+        column->setCurrentIndex(1);
+        QCOMPARE(scale->currentIndex(), 0);
+        QCOMPARE(plot->dataset().traces.front().points, QVector<QPointF>({{1, -1}, {11, 0}, {1, 1}, {12, 2}}));
+
+        QVERIFY(file.open(QIODevice::Append));
+        const QByteArray next("21|0.0001|-2\n");
+        QCOMPARE(file.write(next), next.size());
+        file.close();
+        contents += next;
+        QTRY_COMPARE(plot->dataset().traces.front().points.last(), QPointF(21, -2));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), contents);
+    }
+
+    void monitoringHistoryRecordedIndicesAndCsv_data()
+    {
+        QTest::addColumn<int>("malformedMode");
+        QTest::newRow("complete") << 0;
+        QTest::newRow("truncated-tail") << 1;
+        QTest::newRow("malformed-middle-stops-reading") << 2;
+    }
+
+    void monitoringHistoryRecordedIndicesAndCsv()
+    {
+        QFETCH(int, malformedMode);
+        const QString artifactRoot = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir()
+                                         .absoluteFilePath("../../../artifacts");
+        QVERIFY(QDir().mkpath(artifactRoot));
+        QTemporaryDir directory(artifactRoot + "/monitoring-history-XXXXXX");
+        QVERIFY(directory.isValid());
+        const QString source = directory.filePath("history<&>.mon");
+        const RMonitoringPoint vectorPoint(R_VARIABLE_DISPLACEMENT, RR3Vector(1,2,3));
+        const RMonitoringPoint scalarPoint(R_VARIABLE_TEMPERATURE, RR3Vector(4,5,6));
+        const RMonitoringPoint otherVectorPoint(R_VARIABLE_DISPLACEMENT, RR3Vector(8,9,10));
+        {
+            RFile file(source,RFile::ASCII);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+            const auto record = [&](const RMonitoringPoint &point, uint index, const RRVector &values) {
+                RFileIO::writeAscii(file,point,false);
+                RFileIO::writeAscii(file,' ',false);
+                RFileIO::writeAscii(file,index,false);
+                RFileIO::writeAscii(file,' ',false);
+                RFileIO::writeAscii(file,values,true,false);
+                RFileIO::writeNewLineAscii(file);
+            };
+            RRVector values(3);
+            values[0] = 1.25; values[1] = -2.5; values[2] = 3.75;
+            record(vectorPoint,7,values);
+            values[0] = 8.5;
+            record(vectorPoint,42,values);
+            record(otherVectorPoint,105,values);
+            RRVector scalar(1); scalar[0] = 310;
+            record(scalarPoint,99,scalar);
+            if (malformedMode == 1)
+            {
+                RFileIO::writeAscii(file,vectorPoint,false);
+                file.getTextStream() << " 88 3 100"; // incomplete vector at EOF: retain earlier records only
+            }
+            else if (malformedMode == 2)
+            {
+                RFileIO::writeAscii(file,vectorPoint,false);
+                file.getTextStream() << " invalid-index 3 1 2 3\n";
+                record(vectorPoint,123,values); // existing behavior stops at the malformed record
+            }
+            file.close();
+        }
+        MonitoringHistoryProbe dialog(source);
+        auto *combo = dialog.findChild<QComboBox *>();
+        auto *tree = dialog.findChild<QTreeWidget *>();
+        auto *label = dialog.findChild<QLabel *>("monitoringSourceLabel");
+        QVERIFY(combo); QVERIFY(tree); QVERIFY(label);
+        QCOMPARE(label->textFormat(),Qt::PlainText);
+        QCOMPARE(label->toolTip(),QStringLiteral("<qt>%1</qt>").arg(source.toHtmlEscaped()));
+        QVERIFY(label->text().contains(QFileInfo(source).fileName()));
+        QCOMPARE(combo->count(),3);
+        const int vectorIndex = combo->findText(RVariable::getName(R_VARIABLE_DISPLACEMENT),Qt::MatchStartsWith);
+        QVERIFY(vectorIndex >= 0);
+        combo->setCurrentIndex(vectorIndex);
+        QCOMPARE(tree->topLevelItemCount(),2);
+        QCOMPARE(tree->topLevelItem(0)->text(0),QLocale().toString(uint(7)));
+        QCOMPARE(tree->topLevelItem(1)->text(0),QLocale().toString(uint(42)));
+        QCOMPARE(tree->topLevelItem(0)->text(2),QLocale().toString(-2.5));
+        const QString prefix = RVariable::getName(R_VARIABLE_DISPLACEMENT);
+        const QString units = " [" + RVariable::getUnits(R_VARIABLE_DISPLACEMENT) + "]";
+        QCOMPARE(tree->headerItem()->text(1),prefix + " X" + units);
+        QCOMPARE(tree->headerItem()->text(3),prefix + " Z" + units);
+        const GraphData graph = dialog.selectedGraphData();
+        const auto componentPlot = dialog.selectedPlotDataset(2);
+        QCOMPARE(componentPlot.traces.size(), 1);
+        QCOMPARE(componentPlot.yLabel, QString("Displacement Z"));
+        QCOMPARE(componentPlot.yUnit, QString("m"));
+        QCOMPARE(componentPlot.traces[0].points, (QVector<QPointF>{{7,3.75},{42,3.75}}));
+        SeriesPlotWidget renderer;
+        QString plotError;
+        QVERIFY2(renderer.setDataset(componentPlot, &plotError), qPrintable(plotError));
+        QCOMPARE(renderer.accessibleName(), QString("Recorded series snapshot plot"));
+        QCOMPARE(graph.keys(),(QList<double>{7,42}));
+        QCOMPARE(graph.value(42)[0],8.5);
+        QCOMPARE(graph.getXLabel(),QString("Recorded sample index"));
+        QVERIFY(graph.getYLabel().contains(prefix + " Y" + units));
+        QString error;
+        const QString csvPath = directory.filePath("selected.csv");
+        QVERIFY2(dialog.exportCsv(csvPath,&error),qPrintable(error));
+        QFile csv(csvPath);
+        QVERIFY(csv.open(QIODevice::ReadOnly));
+        const QByteArray exported = csv.readAll();
+        const QByteArray expectedHeader = (QString("\"Recorded sample index\",\"") + prefix + " X" + units
+            + "\",\"" + prefix + " Y" + units + "\",\"" + prefix + " Z" + units + "\"\n").toUtf8();
+        QVERIFY(exported.startsWith("# "));
+        const int metadataEnd = exported.indexOf('\n');
+        QVERIFY(metadataEnd > 2);
+        const QJsonObject metadata = QJsonDocument::fromJson(exported.mid(2,metadataEnd-2)).object();
+        QCOMPARE(metadata.value("schema").toString(),QString("range-monitoring-history-csv-v1"));
+        QCOMPARE(metadata.value("sourceFile").toString(),source);
+        QCOMPARE(metadata.value("variableId").toString(),RVariable::getId(R_VARIABLE_DISPLACEMENT));
+        QCOMPARE(metadata.value("position").toArray(),(QJsonArray{1,2,3}));
+        QCOMPARE(metadata.value("positionUnits").toString(),QString("m"));
+        QCOMPARE(exported.mid(metadataEnd+1),expectedHeader + "7,1.25,-2.5,3.75\n42,8.5,-2.5,3.75\n");
+        csv.close();
+        // A second probe of the same variable must remain distinguishable after export.
+        int otherVectorIndex = -1;
+        for (int i=0;i<combo->count();i++)
+            if (i != vectorIndex && combo->itemText(i).startsWith(prefix)) otherVectorIndex = i;
+        QVERIFY(otherVectorIndex >= 0);
+        combo->setCurrentIndex(otherVectorIndex);
+        QVERIFY(dialog.exportCsv(csvPath,&error));
+        QVERIFY(csv.open(QIODevice::ReadOnly));
+        const QByteArray otherCsv = csv.readAll();
+        const int otherMetadataEnd = otherCsv.indexOf('\n');
+        QVERIFY(otherCsv.startsWith("# "));
+        const QJsonObject otherMetadata = QJsonDocument::fromJson(otherCsv.mid(2,otherMetadataEnd-2)).object();
+        QCOMPARE(otherMetadata.value("sourceFile").toString(),source);
+        QCOMPARE(otherMetadata.value("variableId").toString(),RVariable::getId(R_VARIABLE_DISPLACEMENT));
+        QCOMPARE(otherMetadata.value("position").toArray(),(QJsonArray{8,9,10}));
+        QCOMPARE(otherMetadata.value("positionUnits").toString(),QString("m"));
+        QCOMPARE(otherCsv.mid(otherMetadataEnd+1),expectedHeader + "105,8.5,-2.5,3.75\n");
+        csv.close();
+        const int scalarIndex = combo->findText(RVariable::getName(R_VARIABLE_TEMPERATURE),Qt::MatchStartsWith);
+        QVERIFY(scalarIndex >= 0);
+        combo->setCurrentIndex(scalarIndex);
+        QCOMPARE(dialog.selectedGraphData().keys(),(QList<double>{99}));
+        QCOMPARE(tree->topLevelItemCount(),1);
+        QCOMPARE(tree->headerItem()->text(1),RVariable::getName(R_VARIABLE_TEMPERATURE)
+                 + " [" + RVariable::getUnits(R_VARIABLE_TEMPERATURE) + "]");
+        QVERIFY(dialog.exportCsv(csvPath,&error));
+        QVERIFY(csv.open(QIODevice::ReadOnly));
+        const QByteArray scalarCsv = csv.readAll();
+        QVERIFY(scalarCsv.startsWith("# "));
+        const int scalarMetadataEnd = scalarCsv.indexOf('\n');
+        const QJsonObject scalarMetadata = QJsonDocument::fromJson(scalarCsv.mid(2,scalarMetadataEnd-2)).object();
+        QCOMPARE(scalarMetadata.value("sourceFile").toString(),source);
+        QCOMPARE(scalarMetadata.value("variableId").toString(),RVariable::getId(R_VARIABLE_TEMPERATURE));
+        QCOMPARE(scalarMetadata.value("position").toArray(),(QJsonArray{4,5,6}));
+        QVERIFY(scalarCsv.endsWith("99,310\n"));
+        QVERIFY(!scalarCsv.contains("42,"));
+        QVERIFY(!dialog.exportCsv(directory.filePath("missing/result.csv"),&error));
+        QVERIFY(!error.isEmpty());
+    }
+
+    void monitoringHistoryRepeatedIndicesPreserveAllSamples_data()
+    {
+        QTest::addColumn<QList<uint>>("indices");
+        QTest::newRow("duplicates") << QList<uint>{7,7,42,3,7};
+        QTest::newRow("restart-without-duplicates") << QList<uint>{7,42,3,4,6};
+    }
+
+    void monitoringHistoryRepeatedIndicesPreserveAllSamples()
+    {
+        const QString artifactRoot = QFileInfo(QString::fromUtf8(__FILE__)).absoluteDir()
+                                         .absoluteFilePath("../../../artifacts");
+        QVERIFY(QDir().mkpath(artifactRoot));
+        QTemporaryDir directory(artifactRoot + "/monitoring-history-repeated-XXXXXX");
+        QVERIFY(directory.isValid());
+        const QString source = directory.filePath("restarted.mon");
+        const RMonitoringPoint point(R_VARIABLE_DISPLACEMENT, RR3Vector(1,2,3));
+        // Include both adjacent duplicates and a restart followed by another duplicate.
+        QFETCH(QList<uint>, indices);
+        {
+            RFile file(source,RFile::ASCII);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+            for (int i=0;i<indices.size();i++)
+            {
+                RRVector values(3);
+                values[0] = 10+i; values[1] = 20+i; values[2] = 30+i;
+                RFileIO::writeAscii(file,point,false);
+                RFileIO::writeAscii(file,' ',false);
+                RFileIO::writeAscii(file,indices[i],false);
+                RFileIO::writeAscii(file,' ',false);
+                RFileIO::writeAscii(file,values,true,false);
+                RFileIO::writeNewLineAscii(file);
+            }
+            file.close();
+        }
+        MonitoringHistoryProbe dialog(source);
+        auto *tree = dialog.findChild<QTreeWidget *>();
+        QVERIFY(tree);
+        QCOMPARE(tree->topLevelItemCount(),indices.size());
+        const GraphData graph = dialog.selectedGraphData();
+        QCOMPARE(graph.keys(),(QList<double>{1,2,3,4,5}));
+        QCOMPARE(graph.getXLabel(),QString("Sample order (recorded indices repeat or restart; see table/CSV)"));
+        const auto orderedPlot = dialog.selectedPlotDataset(0);
+        QCOMPARE(orderedPlot.traces.size(), 1);
+        QCOMPARE(orderedPlot.traces[0].points.size(), indices.size());
+        for (int i = 0; i < indices.size(); ++i)
+            QCOMPARE(orderedPlot.traces[0].points[i], QPointF(i+1, 10+i));
+        QString error;
+        const QString csvPath = directory.filePath("restarted.csv");
+        QVERIFY2(dialog.exportCsv(csvPath,&error),qPrintable(error));
+        QFile csv(csvPath);
+        QVERIFY(csv.open(QIODevice::ReadOnly));
+        const QList<QByteArray> rows = csv.readAll().split('\n');
+        QCOMPARE(rows.size(),indices.size()+3); // metadata, header and trailing newline
+        QVERIFY(rows[0].startsWith("# "));
+        const QJsonObject metadata = QJsonDocument::fromJson(rows[0].mid(2)).object();
+        QCOMPARE(metadata.value("sourceFile").toString(),source);
+        QCOMPARE(metadata.value("variableId").toString(),RVariable::getId(R_VARIABLE_DISPLACEMENT));
+        QCOMPARE(metadata.value("position").toArray(),(QJsonArray{1,2,3}));
+        QVERIFY(rows[1].startsWith("\"Recorded sample index\","));
+        for (int i=0;i<indices.size();i++)
+        {
+            QCOMPARE(tree->topLevelItem(i)->text(0),QLocale().toString(indices[i]));
+            const RRVector values = graph.value(double(i+1));
+            QCOMPARE(values.size(),uint(3));
+            for (uint component=0;component<3;component++)
+                QCOMPARE(values[component],double(10+10*component+i));
+            QCOMPARE(rows[i+2],QByteArray::number(indices[i]) + ',' + QByteArray::number(10+i)
+                     + ',' + QByteArray::number(20+i) + ',' + QByteArray::number(30+i));
+        }
+    }
+
+    void monitoringHistoryEmptyHasNoFabricatedSamples()
+    {
+        MonitoringHistoryProbe dialog{QString()};
+        auto *tree = dialog.findChild<QTreeWidget *>();
+        auto *button = dialog.findChild<QPushButton *>("monitoringExportCsvButton");
+        QVERIFY(tree); QVERIFY(button);
+        QCOMPARE(tree->topLevelItemCount(),0);
+        QVERIFY(dialog.selectedGraphData().isEmpty());
+        QVERIFY(!button->isEnabled());
+        QString error;
+        QVERIFY(!dialog.exportCsv(QString(),&error));
+        QVERIFY(!error.isEmpty());
+    }
+
     void initTestCase()
     {
         nativeEvidenceDirectory = qEnvironmentVariable("RANGE_NATIVE_GUI_EVIDENCE_DIRECTORY");
@@ -1626,6 +1908,60 @@ private slots:
         QCOMPARE(::mkfifo(nativeFifoPath.constData(), 0600), 0);
         auto fifo = TrustedArtifactPaths::openRegularFileNoFollow(fifoPath, &openError);
         QVERIFY(!fifo);
+#endif
+    }
+
+    void trustedArtifactReopensWindowsLongPathSnapshot()
+    {
+#ifndef Q_OS_WIN
+        QSKIP("The regression covers the native Win32 artifact opener.");
+#else
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QString rootPath = directory.path();
+        while (rootPath.size() < 320)
+            rootPath = QDir(rootPath).filePath(QStringLiteral("trusted-diagnostic-candidate-directory"));
+        QVERIFY(QDir().mkpath(rootPath));
+
+        for (const bool binary : {true, false})
+        {
+            const QString snapshotPath = QDir(rootPath).filePath(
+                QStringLiteral("candidate.") + RModel::getDefaultFileExtension(binary));
+            QVERIFY(snapshotPath.size() > MAX_PATH);
+            Model candidate = modalFixture(QStringLiteral("Long-path frozen diagnostic model"));
+            candidate.write(snapshotPath, false);
+            QFile writtenSnapshot(snapshotPath);
+            QVERIFY(writtenSnapshot.open(QIODevice::ReadOnly));
+            const QByteArray expectedBytes = writtenSnapshot.readAll();
+            QVERIFY(!expectedBytes.isEmpty());
+            writtenSnapshot.close();
+
+            QString openedPath;
+            QString error;
+            auto verifiedSnapshot = TrustedArtifactPaths::openFileUnderRoot(
+                snapshotPath, rootPath, &openedPath, &error, true);
+            QVERIFY2(verifiedSnapshot != nullptr, qPrintable(error));
+            QCOMPARE(openedPath, QDir::cleanPath(QDir::fromNativeSeparators(
+                QFileInfo(snapshotPath).canonicalFilePath())));
+            QCOMPARE(TrustedArtifactPaths::readOpenedFileSnapshot(*verifiedSnapshot,
+                32 * 1024 * 1024, &error), expectedBytes);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+
+            RModel reopened;
+            reopened.readFromVerifiedFile(snapshotPath, *verifiedSnapshot);
+            QCOMPARE(reopened.getName(), candidate.getName());
+            QCOMPARE(reopened.getNNodes(), candidate.getNNodes());
+            QCOMPARE(reopened.getNElements(), candidate.getNElements());
+            QCOMPARE(reopened.getProblemTaskTree().getProblemTypeMask(),
+                     candidate.getProblemTaskTree().getProblemTypeMask());
+            QCOMPARE(TrustedArtifactPaths::readOpenedFileSnapshot(*verifiedSnapshot,
+                32 * 1024 * 1024, &error), expectedBytes);
+            // Long-path support must retain the sharing protection used for
+            // diagnostic snapshots, rather than silently falling back to QFile.
+            QVERIFY(!QFile::remove(snapshotPath));
+            verifiedSnapshot.reset();
+            QVERIFY(QFile::remove(snapshotPath));
+        }
 #endif
     }
 

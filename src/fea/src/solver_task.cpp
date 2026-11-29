@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QElapsedTimer>
 #include <QCryptographicHash>
 #include <QJsonParseError>
 #include <QFile>
@@ -2678,6 +2679,54 @@ int SolverTask::perform()
             RLogger::error("%s Result: '%s'\n",error.getMessage().toUtf8().constData(),this->resultArtifactFileName.toUtf8().constData());
             throw RError(RError::Type::Application,R_ERROR_REF,"Failed to prepare the detached solver result artifact.");
         }
+#ifdef Q_OS_LINUX
+        const bool requiresAbstractTransport = std::any_of(
+            this->solverArguments.cbegin(), this->solverArguments.cend(), [](const QString &argument) {
+                return argument.startsWith(QStringLiteral("--task-server=rf-abstract-"));
+            });
+        if (requiresAbstractTransport)
+        {
+            // Probe this configured binary, with no model arguments or run environment.
+            // Drain incrementally and reject banners, partial tokens and excessive output.
+            QProcess probe;
+            probe.setProcessChannelMode(QProcess::MergedChannels);
+            QByteArray output;
+            bool overflow = false;
+            const auto drain = [&] {
+                output += probe.read(129 - output.size());
+                if (output.size() > 128)
+                {
+                    overflow = true;
+                    probe.kill();
+                }
+            };
+            QObject::connect(&probe, &QProcess::readyReadStandardOutput, &probe, drain,
+                             Qt::DirectConnection);
+            QElapsedTimer deadline;
+            deadline.start();
+            probe.start(this->solverExecutable, {QStringLiteral("--task-transport-capabilities")});
+            const bool started = probe.waitForStarted(2000);
+            while (started && !overflow && probe.state() != QProcess::NotRunning &&
+                   deadline.elapsed() < 2000 &&
+                   !this->completionIntent->killRequested.load(std::memory_order_acquire))
+                probe.waitForFinished(int(std::max<qint64>(1, std::min<qint64>(20, 2000 - deadline.elapsed()))));
+            drain();
+            const bool supported = started && !overflow && probe.state() == QProcess::NotRunning &&
+                probe.exitStatus() == QProcess::NormalExit && probe.exitCode() == 0 &&
+                output == QByteArrayLiteral("range-task-transport:abstract-v1\n");
+            if (probe.state() != QProcess::NotRunning)
+            {
+                probe.kill();
+                probe.waitForFinished(1000);
+            }
+            if (!supported)
+                throw RError(RError::Type::Application, R_ERROR_REF,
+                             "Configured solver '%s' did not confirm abstract task transport support; "
+                             "the solve was not started because Stop would be unavailable. "
+                             "Choose a matching newer solver or restart Range with a shorter temporary directory (TMPDIR).",
+                             this->solverExecutable.toUtf8().constData());
+        }
+#endif
         if (this->completionIntent->killRequested.load(std::memory_order_acquire))
         {
             throw RError(RError::Type::Application, R_ERROR_REF, "Solver task was cancelled before process start.");

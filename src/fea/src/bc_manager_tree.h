@@ -7,6 +7,11 @@
 
 #include "session_entity_id.h"
 
+namespace BoundaryConditionSelection
+{
+bool isEligible(RBoundaryConditionType bcType, REntityGroupType entityType, RProblemTypeMask problemTypes);
+}
+
 class BCManagerTree : public QTreeWidget
 {
     Q_OBJECT
@@ -29,12 +34,6 @@ class BCManagerTree : public QTreeWidget
 
         //! Populate tree.
         void populate();
-
-        //! Return map of applied boundary conditions to number of occurences based on model ID list.
-        QMap<RBoundaryConditionType,uint> getBcMap(const QList<SessionEntityID> &entityIDs) const;
-
-        //! Resolve conflicting boundary condition selections.
-        bool resolveConflicts(RBoundaryConditionType bcType);
 
     signals:
 

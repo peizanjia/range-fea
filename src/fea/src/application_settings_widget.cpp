@@ -1,3 +1,4 @@
+#include <QScrollArea>
 #include <QVBoxLayout>
 
 #include "application_settings_widget.h"
@@ -14,6 +15,20 @@ ApplicationSettingsWidget::ApplicationSettingsWidget(ApplicationSettings *applic
 #if RANGE_ENABLE_AGENT
     this->tabWidget->addTab(AgentWidget::createSettingsPage(this),tr("Agent"));
 #endif
+
+    // Keep the tab bar and dialog actions visible when a settings page needs to scroll.
+    for (int index = 0; index < this->tabWidget->count(); ++index)
+    {
+        QWidget *page = this->tabWidget->widget(index);
+        const QString title = this->tabWidget->tabText(index);
+        this->tabWidget->removeTab(index);
+        auto *scroll = new QScrollArea(this->tabWidget);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        scroll->setWidget(page);
+        this->tabWidget->insertTab(index, scroll, title);
+    }
+    this->tabWidget->setCurrentIndex(0);
 }
 
 void ApplicationSettingsWidget::selectTab(const QString &title)

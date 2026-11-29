@@ -1,61 +1,87 @@
-#include <rbl_logger.h>
+#include <exception>
 
+#include <QScopeGuard>
+#include <QThread>
+#include <rbl_logger.h>
 #include <rml_mesh_generator.h>
 
 #include "application.h"
 #include "mesh_generator.h"
 
-MeshGenerator::MeshGenerator(uint modelID)
-    : modelID(modelID)
+MeshGenerator::MeshGenerator(std::unique_ptr<Model> snapshot, const QPair<QString, quint64> &sourceStamp,
+                             const QString &sessionEpoch)
+    : snapshot(std::move(snapshot))
+    , sourceStamp(sourceStamp)
+    , sessionEpoch(sessionEpoch)
 {
+    connect(this, &RJob::canceled, this, [this] {
+        State pending = State::Pending;
+        this->state.compare_exchange_strong(pending, State::Cancelled);
+    }, Qt::DirectConnection);
 }
+
+MeshGenerator::~MeshGenerator() = default;
 
 int MeshGenerator::perform()
 {
-    Application::instance()->getSession()->storeCurentModelVersion(this->modelID,tr("Generate 3D mesh"));
+    if (this->state.load() == State::Cancelled)
+        return 1;
 
-    Model model = Application::instance()->getSession()->getModel(this->modelID);
-    RLogger::info("Generating 3D mesh for model \'%s\'\n",model.getName().toUtf8().constData());
+    Model &model = *this->snapshot;
+    const RMeshInput options = model.getMeshInput();
+    RLogger::info("Generating 3D mesh for model '%s'\n", qPrintable(model.getName()));
     RLogger::indent();
-
+    const auto unindent = qScopeGuard([] { RLogger::unindent(); });
     try
     {
-        if (model.getMeshInput().getSurfaceIntegrityCheck())
+        if (options.getSurfaceIntegrityCheck())
         {
-            uint nIntersected = model.breakIntersectedElements(10);
-            if (nIntersected > 0)
-            {
-                RLogger::warning("Number of intersected elements found = %u.\n",nIntersected);
-            }
+            const uint intersected = model.breakIntersectedElements(10);
+            if (intersected > 0)
+                RLogger::warning("Number of intersected elements found = %u.\n", intersected);
         }
-        RMeshGenerator::generate(model.getMeshInput(),model);
+        RMeshGenerator::generate(options, model);
+        if (model.getNVolumes() == 0)
+        {
+            RLogger::error("The generated mesh contains no volume elements.\n");
+            return 1;
+        }
         model.clearEdgeNodes();
+        if (!model.consolidate(Model::ConsolidateEdgeElements | Model::ConsolidateHoleElements |
+                               Model::ConsolidateSliverElements))
+            return 1;
+        // Consolidation recomputes mesh defaults. Keep the accepted options for the next edit.
+        model.setMeshInput(options);
     }
     catch (const RError &error)
     {
-        RLogger::error("Failed to generate 3D mesh: %s\n",error.getMessage().toUtf8().constData());
-        RLogger::unindent();
+        RLogger::error("Failed to generate 3D mesh: %s\n", qPrintable(error.getMessage()));
+        return 1;
+    }
+    catch (const std::exception &error)
+    {
+        RLogger::error("Failed to generate 3D mesh: %s\n", error.what());
         return 1;
     }
 
-    RLogger::unindent();
+    auto *session = Application::instance()->getSession();
+    QString error;
+    bool published = false;
+    const auto publish = [&] {
+        State pending = State::Pending;
+        if (!this->state.compare_exchange_strong(pending, State::Publishing))
+        {
+            error = tr("Mesh generation was cancelled.");
+            return;
+        }
+        published = session->publishGeneratedMesh(this->sourceStamp, this->sessionEpoch, model, &error);
+    };
+    if (QThread::currentThread() == session->thread())
+        publish();
+    else if (!QMetaObject::invokeMethod(session, publish, Qt::BlockingQueuedConnection))
+        error = tr("The document thread could not accept the mesh.");
 
-    RLogger::info("Consolidating mesh internal structures.\n");
-    RLogger::indent();
-
-    try
-    {
-        model.consolidate(Model::ConsolidateEdgeElements | Model::ConsolidateHoleElements | Model::ConsolidateSliverElements);
-    }
-    catch (const RError &error)
-    {
-        RLogger::error("Failed to consolidate internal structures: %s\n",error.getMessage().toUtf8().constData());
-        RLogger::unindent();
-        return 1;
-    }
-
-    RLogger::unindent();
-
-    Application::instance()->getSession()->setModel(this->modelID,model);
-    return 0;
+    if (!published)
+        RLogger::warning("%s\n", qPrintable(error));
+    return published ? 0 : 1;
 }

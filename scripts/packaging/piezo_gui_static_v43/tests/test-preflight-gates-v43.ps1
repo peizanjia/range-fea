@@ -347,5 +347,11 @@ if ($null -eq $receipt) {
 }
 $parent = [IO.Path]::GetDirectoryName($OutputPath)
 if (-not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
-[IO.File]::WriteAllText($OutputPath, ($receipt | ConvertTo-Json -Depth 16) + "`n", (New-Object Text.UTF8Encoding($false)))
+function Write-V43FinalReceiptNoOverwrite([string]$Path, [string]$Json) {
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Json)
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    try { $stream.Write($bytes, 0, $bytes.Length) }
+    finally { $stream.Dispose() }
+}
+Write-V43FinalReceiptNoOverwrite $OutputPath (($receipt | ConvertTo-Json -Depth 16) + "`n")
 Write-Output ("{0} passed={1} pending={2} failed={3} componentCases={4} output={5}" -f $receipt.status, $receipt.passedGateCount, $receipt.pendingGateIds.Count, $receipt.failedGateCount, $receipt.componentCaseCount, $OutputPath)

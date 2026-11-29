@@ -190,19 +190,19 @@ void ModelAction::executeAction(const ModelActionInput &modelActionInput)
 void ModelAction::autoMarkSurfaces(const ModelActionInput &modelActionInput)
 {
     Application::instance()->getSession()->getModel(modelActionInput.getModelID()).autoMarkSurfaces(modelActionInput.getSeparationAngle());
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::markSurfaces(const ModelActionInput &modelActionInput)
 {
     Application::instance()->getSession()->getModel(modelActionInput.getModelID()).markSurface(modelActionInput.getSeparationAngle(),modelActionInput.getElementIDs());
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::closeSurfaceHole(const ModelActionInput &modelActionInput)
 {
     Application::instance()->getSession()->getModel(modelActionInput.getModelID()).closeSurfaceHole(modelActionInput.getElementIDs());
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::mergeNearNodes(const ModelActionInput &modelActionInput)
@@ -215,7 +215,7 @@ void ModelAction::mergeNearNodes(const ModelActionInput &modelActionInput)
     RLogger::info("Number of merged nodes = %u\n",nMerged);
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::mergeEntities(const ModelActionInput &modelActionInput)
@@ -230,7 +230,7 @@ void ModelAction::mergeEntities(const ModelActionInput &modelActionInput)
     rModel.mergeEntities(R_ENTITY_GROUP_VOLUME,SessionEntityID::getEntityIDs(modelActionInput.getEntityIDs(),R_ENTITY_GROUP_VOLUME));
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::removeEntities(const ModelActionInput &modelActionInput)
@@ -288,7 +288,7 @@ void ModelAction::removeEntities(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::createElement(const ModelActionInput &modelActionInput)
@@ -326,7 +326,7 @@ void ModelAction::createElement(const ModelActionInput &modelActionInput)
     rModel.consolidate(Model::ConsolidateEdgeElements | Model::ConsolidateHoleElements | Model::ConsolidateSliverElements);
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::removeNodes(const ModelActionInput &modelActionInput)
@@ -341,7 +341,7 @@ void ModelAction::removeNodes(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::purgeUnusedNodes(const ModelActionInput &modelActionInput)
@@ -356,7 +356,7 @@ void ModelAction::purgeUnusedNodes(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::purgeUnusedElements(const ModelActionInput &modelActionInput)
@@ -371,7 +371,7 @@ void ModelAction::purgeUnusedElements(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::removeDuplicateNodes(const ModelActionInput &modelActionInput)
@@ -385,7 +385,7 @@ void ModelAction::removeDuplicateNodes(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::removeDuplicateElements(const ModelActionInput &modelActionInput)
@@ -399,7 +399,7 @@ void ModelAction::removeDuplicateElements(const ModelActionInput &modelActionInp
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::removeElements(const ModelActionInput &modelActionInput)
@@ -444,7 +444,7 @@ void ModelAction::removeElements(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::generateLineFromEdges(const ModelActionInput &modelActionInput)
@@ -458,7 +458,7 @@ void ModelAction::generateLineFromEdges(const ModelActionInput &modelActionInput
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::findSliverElements(const ModelActionInput &modelActionInput)
@@ -486,7 +486,7 @@ void ModelAction::fixSliverElements(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::exportSliverElements(const ModelActionInput &modelActionInput)
@@ -536,7 +536,7 @@ void ModelAction::breakIntersectedElements(const ModelActionInput &modelActionIn
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::exportIntersectedElements(const ModelActionInput &modelActionInput)
@@ -578,7 +578,7 @@ void ModelAction::boolDifference(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::boolIntersection(const ModelActionInput &modelActionInput)
@@ -606,7 +606,7 @@ void ModelAction::boolIntersection(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::boolUnion(const ModelActionInput &modelActionInput)
@@ -634,7 +634,7 @@ void ModelAction::boolUnion(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::checkPointInsideSurface(const ModelActionInput &modelActionInput)
@@ -677,7 +677,7 @@ void ModelAction::generatePatches(const ModelActionInput &modelActionInput)
     viewFactorMatrixFile = rModel.writeViewFactorMatrix(rModel.getViewFactorMatrix(),viewFactorMatrixFile);
     rModel.getProblemSetup().getRadiationSetup().setViewFactorMatrixFile(viewFactorMatrixFile);
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::calculateViewFactors(const ModelActionInput &modelActionInput)
@@ -711,7 +711,7 @@ void ModelAction::calculateViewFactors(const ModelActionInput &modelActionInput)
     viewFactorMatrixFile = rModel.writeViewFactorMatrix(rModel.getViewFactorMatrix(),viewFactorMatrixFile);
     rModel.getProblemSetup().getRadiationSetup().setViewFactorMatrixFile(viewFactorMatrixFile);
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::swapSurfaceElementNormal(const ModelActionInput &modelActionInput)
@@ -731,7 +731,7 @@ void ModelAction::swapSurfaceElementNormal(const ModelActionInput &modelActionIn
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::swapSurfaceNormals(const ModelActionInput &modelActionInput)
@@ -771,7 +771,7 @@ void ModelAction::swapSurfaceNormals(const ModelActionInput &modelActionInput)
     }
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::syncSurfaceNormals(const ModelActionInput &modelActionInput)
@@ -786,7 +786,7 @@ void ModelAction::syncSurfaceNormals(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::coarsenSurface(const ModelActionInput &modelActionInput)
@@ -816,7 +816,7 @@ void ModelAction::coarsenSurface(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::tetrahedralizeSurface(const ModelActionInput &modelActionInput)
@@ -844,7 +844,7 @@ void ModelAction::tetrahedralizeSurface(const ModelActionInput &modelActionInput
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelActionInput.getModelID());
+    Application::instance()->getSession()->setModelInputsChanged(modelActionInput.getModelID());
 }
 
 void ModelAction::consolidate(const ModelActionInput &modelActionInput)
@@ -907,7 +907,7 @@ void ModelAction::geometryTransform(const ModelActionInput &modelActionInput)
 
     RLogger::unindent();
 
-    Application::instance()->getSession()->setModelChanged(modelID);
+    Application::instance()->getSession()->setModelInputsChanged(modelID);
 }
 
 void ModelAction::applyVariableOnNode(const ModelActionInput &modelActionInput)

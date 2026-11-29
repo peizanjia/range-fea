@@ -338,6 +338,12 @@ $receipt = [ordered]@{
 }
 $parent = [IO.Path]::GetDirectoryName($OutputPath)
 if (-not [IO.Directory]::Exists($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
-[IO.File]::WriteAllText($OutputPath, ($receipt | ConvertTo-Json -Depth 20) + "`n", (New-Object Text.UTF8Encoding($false)))
+function Write-V43FinalReceiptNoOverwrite([string]$Path, [string]$Json) {
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($Json)
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    try { $stream.Write($bytes, 0, $bytes.Length) }
+    finally { $stream.Dispose() }
+}
+Write-V43FinalReceiptNoOverwrite $OutputPath (($receipt | ConvertTo-Json -Depth 20) + "`n")
 Write-Output ("{0} passed={1} pending={2} failed={3} output={4}" -f $status, $passedCount, $pendingIds.Count, $failCount, $OutputPath)
 if ($status -eq 'FAIL') { exit 1 }

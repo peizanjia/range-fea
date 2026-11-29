@@ -14,6 +14,8 @@ from typing import Any
 
 import numpy as np
 
+from .service import NATIVE_PIEZO_CHANNEL_PATTERN
+
 
 METHOD_VERSION = "range.series-analysis/v1"
 MAX_SOURCE_SAMPLES = 10_000
@@ -53,7 +55,8 @@ def _bounded_text(value: Any, field: str, pattern: re.Pattern[str]) -> str:
 
 def native_piezo_channel(value: Any) -> tuple[str, str] | None:
     """Recognize only the canonical QUrl percent-encoded producer vocabulary."""
-    if type(value) is not str or len(value) > 128:
+    if (type(value) is not str or len(value) > 128
+            or re.fullmatch(NATIVE_PIEZO_CHANNEL_PATTERN, value) is None):
         return None
     if value == "piezo:electricalWork":
         return "electricalWork", "scalar"

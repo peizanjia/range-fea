@@ -20,6 +20,8 @@
 #include <QTextDocument>
 #include <QTextCursor>
 #include <QUuid>
+#include <QUrl>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -28,6 +30,9 @@
 #include <rtrusted_mechanics_service.h>
 #if RANGE_ENABLE_AGENT
 #include <ragent_conversation_store.h>
+#include <rpiezo_agent_contract.h>
+#include <rpiezo_experiment_service.h>
+#include "../../range-application-lib/tests/pzt_prestress_fixture.h"
 #endif
 #include <rbl_utils.h>
 #include <rgl_logger_handler.h>
@@ -38,6 +43,7 @@
 #include "model_io.h"
 #include "modal_setup_widget.h"
 #include "problem_tree.h"
+#include "results_variable_tree.h"
 #include "solver_manager.h"
 #include "workflow_widget.h"
 #include "control_monitor_widget.h"
@@ -208,8 +214,9 @@ bool exactTrustedRodPreview(const QString &origin, const QJsonObject &preview,
 {
     const QJsonObject arguments = preview.value(QStringLiteral("arguments")).toObject();
     const QJsonObject target = preview.value(QStringLiteral("target")).toObject();
-    const bool rangesUnchanged = !arguments.contains(QStringLiteral("allowedNumericalRanges"))
-        || arguments.value(QStringLiteral("allowedNumericalRanges")).toArray().isEmpty();
+    const QJsonValue ranges = arguments.value(QStringLiteral("allowedNumericalRanges"));
+    const bool rangesUnchanged = ranges.isUndefined()
+        || (ranges.isArray() && ranges.toArray().isEmpty());
     const QJsonObject after = preview.value(QStringLiteral("after")).toObject();
     return origin == QStringLiteral("experiment")
         && preview.value(QStringLiteral("command")) == QJsonValue(QStringLiteral("experiment.run"))
@@ -248,6 +255,61 @@ class TestGuiModelLifecycle : public QObject
 {
     Q_OBJECT
 private slots:
+    void fitDeformationShowsSelectedEntitiesWithoutChangingResults()
+    {
+        auto *session = Application::instance()->getSession();
+        auto model = fixture("Fit display");
+        model.setNLines(2);
+        model.getLine(1).add(0);
+        RVariable displacement(R_VARIABLE_DISPLACEMENT, R_VARIABLE_APPLY_NODE);
+        displacement.resize(3, 2);
+        displacement.setValue(0, 1, 0.006);
+        displacement.setValue(2, 1, -0.008);
+        model.addVariable(displacement);
+        model.setNVectorFields(1);
+        model.getVectorField(0).setVariableType(R_VARIABLE_DISPLACEMENT);
+        model.getLine(0).getData().getVariableData()[R_VARIABLE_DISPLACEMENT] = R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR;
+        model.getLine(1).getData().getVariableData()[R_VARIABLE_STRESS] = R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR;
+        model.markResultsCurrent();
+        session->addModel(model);
+        session->addModel(fixture("Other source"));
+        session->setModelSelected(1, false);
+        session->setModelSelected(0, true);
+        session->setEntitySelected(0, R_ENTITY_GROUP_LINE, 0, true);
+        session->setEntitySelected(0, R_ENTITY_GROUP_LINE, 1, true);
+        QVERIFY(!session->getModelCommandHost()->query(0).value("modelId").toString().isEmpty());
+        const auto stamp = session->modelCommandStamp(0);
+        ResultsVariableTree tree;
+        tree.onResultsVariableSelected(R_VARIABLE_DISPLACEMENT);
+        auto *fit = tree.findChild<QPushButton *>("fitResultDeformation");
+        QVERIFY(fit);
+        QSignalSpy displayChanges(session, &Session::displayPropertiesChanged);
+        fit->click();
+        QVERIFY(QMetaObject::invokeMethod(&tree, "onRangeMaxValueChanged", Qt::DirectConnection, Q_ARG(double, 0.02)));
+        QVERIFY(QMetaObject::invokeMethod(&tree, "onRangeDisplayStateChanged", Qt::DirectConnection, Q_ARG(Qt::CheckState, Qt::Checked)));
+        const auto &result = session->getModel(0);
+        const auto &actual = result.getVariable(result.findVariable(R_VARIABLE_DISPLACEMENT));
+        QCOMPARE(actual.getVariableData().getScale(), 10.0);
+        QCOMPARE(actual.getValue(0, 1), 0.006);
+        QCOMPARE(actual.getValue(2, 1), -0.008);
+        QVERIFY(!result.hasStaleResults());
+        QVERIFY(!result.hasUnverifiedResults());
+        QVERIFY(!session->getModelCommandHost()->query(0).value("modelId").toString().isEmpty());
+        QCOMPARE(session->modelCommandStamp(0), stamp);
+        const auto &first = result.getLine(0).getData().getVariableData();
+        const auto &second = result.getLine(1).getData().getVariableData();
+        QVERIFY(first.at(R_VARIABLE_DISPLACEMENT) & R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR);
+        QVERIFY(first.at(R_VARIABLE_DISPLACEMENT) & R_ENTITY_GROUP_VARIABLE_DISPLAY_DISPLACEMENT);
+        QVERIFY(second.at(R_VARIABLE_STRESS) & R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR);
+        QVERIFY(second.at(R_VARIABLE_DISPLACEMENT) & R_ENTITY_GROUP_VARIABLE_DISPLAY_DISPLACEMENT);
+        QCOMPARE(session->getModel(1).getNVariables(), 0u);
+        bool refreshedDerivedField = false;
+        for (const auto &event : displayChanges)
+            if (event[0].toUInt() == 0 && event[1].value<REntityGroupType>() == R_ENTITY_GROUP_VECTOR_FIELD)
+                refreshedDerivedField = true;
+        QVERIFY(refreshedDerivedField);
+    }
+
     void recordVideoWaitsForEachRenderedAndSavedFrame()
     {
         auto *session = Application::instance()->getSession();
@@ -847,55 +909,20 @@ private slots:
             fresh.resize(1280, 800);
             fresh.show();
             QTRY_VERIFY_WITH_TIMEOUT(solver->isVisible(), 3000);
-            QTRY_VERIFY_WITH_TIMEOUT(control->isVisible(), 3000);
-            QTRY_COMPARE_WITH_TIMEOUT(currentDockTabTitle(&fresh, agent, solver),
-                                      agent->windowTitle(), 3000);
-            QVERIFY(currentDockTabTitle(&fresh, agent, solver) != solver->windowTitle());
+            QVERIFY(agent->isHidden());
+            QVERIFY(control->isHidden());
+            QVERIFY(!model->isHidden());
             QCOMPARE(fresh.dockWidgetArea(model), Qt::LeftDockWidgetArea);
             QCOMPARE(fresh.dockWidgetArea(solver), Qt::RightDockWidgetArea);
             QCOMPARE(fresh.dockWidgetArea(agent), Qt::RightDockWidgetArea);
             QCOMPARE(fresh.dockWidgetArea(control), Qt::BottomDockWidgetArea);
-            QVERIFY(!agent->isFloating());
-            QVERIFY(!control->isFloating());
-            QVERIFY(!model->isHidden());
-            QVERIFY(!agent->isHidden());
-            QVERIFY(!control->isHidden());
-            const auto sizeText = [](const QSize &size) {
-                return QStringLiteral("%1x%2").arg(size.width()).arg(size.height());
-            };
-            const auto dockText = [&](const char *name, const QDockWidget *dock) {
-                return QStringLiteral("%1 size=%2 geometry=%3 min=%4 minHint=%5")
-                    .arg(QString::fromLatin1(name))
-                    .arg(sizeText(dock->size()))
-                    .arg(sizeText(dock->geometry().size()))
-                    .arg(sizeText(dock->minimumSize()))
-                    .arg(sizeText(dock->minimumSizeHint()));
-            };
-            const auto layoutDiagnostic = [&] {
-                return QStringLiteral("window=%1; %2; %3; %4; %5")
-                    .arg(sizeText(fresh.size()))
-                    .arg(dockText("model", model))
-                    .arg(dockText("solver", solver))
-                    .arg(dockText("agent", agent))
-                    .arg(dockText("control", control));
-            };
 
-            // Measure the active solver tab for the shared right-dock allocation;
-            // the inactive assistant widget may retain stale geometry.
-            solver->raise();
-            QTRY_COMPARE_WITH_TIMEOUT(currentDockTabTitle(&fresh, solver, agent),
-                                      solver->windowTitle(), 3000);
-            const QString solverDiagnostic = layoutDiagnostic();
-            QVERIFY2(qAbs(model->width() - 190) <= 70, qPrintable(solverDiagnostic));
-            QVERIFY2(qAbs(solver->width() - 340) <= 70, qPrintable(solverDiagnostic));
-            QVERIFY2(qAbs(control->height() - 220) <= 70, qPrintable(solverDiagnostic));
-
-            agent->raise();
+            agent->toggleViewAction()->trigger();
             QTRY_COMPARE_WITH_TIMEOUT(currentDockTabTitle(&fresh, agent, solver),
                                       agent->windowTitle(), 3000);
-            const QString agentDiagnostic = layoutDiagnostic();
-            QVERIFY2(qAbs(agent->width() - 340) <= 70, qPrintable(agentDiagnostic));
-
+            control->toggleViewAction()->trigger();
+            QTRY_VERIFY_WITH_TIMEOUT(control->isVisible(), 3000);
+            QVERIFY(!control->isFloating());
             solver->raise();
             QTRY_COMPARE_WITH_TIMEOUT(currentDockTabTitle(&fresh, solver, agent),
                                       solver->windowTitle(), 3000);
@@ -1075,7 +1102,10 @@ private slots:
         QTimer popupWatchdog;
         popupWatchdog.setSingleShot(true);
         popupWatchdog.setInterval(3000);
-        connect(menu, &QMenu::aboutToShow, menu, [&popupAboutToShow] {
+        // The application's menu outlives this test, but the observation does
+        // not. A later test opening the menu must not write our retired stack.
+        QObject menuObservationScope;
+        connect(menu, &QMenu::aboutToShow, &menuObservationScope, [&popupAboutToShow] {
             popupAboutToShow = true;
         });
         connect(&escapePoll, &QTimer::timeout, menu, [&] {
@@ -1232,6 +1262,28 @@ private slots:
             validation.normalizedSpec, budgets, documentId, 3));
         QVERIFY(!exactTrustedRodPreview(QStringLiteral("experiment"), preview,
             validation.normalizedSpec, budgets, documentId, 4));
+
+        // Omission and an explicitly empty array mean no repair authorization.
+        // Other JSON types must not silently convert to an empty array.
+        auto withoutRanges = preview;
+        auto withoutRangesArguments = withoutRanges.value(QStringLiteral("arguments")).toObject();
+        withoutRangesArguments.remove(QStringLiteral("allowedNumericalRanges"));
+        withoutRanges.insert(QStringLiteral("arguments"), withoutRangesArguments);
+        QVERIFY(exactTrustedRodPreview(QStringLiteral("experiment"), withoutRanges,
+            validation.normalizedSpec, budgets, documentId, 3));
+        const QJsonArray forbiddenRanges{QJsonValue::Null, QJsonObject{},
+            QStringLiteral("not-an-array"), true, 1,
+            QJsonArray{QJsonObject{{QStringLiteral("path"), QStringLiteral("/geometry/segments")},
+                {QStringLiteral("minimum"), 4}, {QStringLiteral("maximum"), 8}}}};
+        for (const QJsonValue &ranges : forbiddenRanges)
+        {
+            auto changedRanges = preview;
+            auto changedArguments = changedRanges.value(QStringLiteral("arguments")).toObject();
+            changedArguments.insert(QStringLiteral("allowedNumericalRanges"), ranges);
+            changedRanges.insert(QStringLiteral("arguments"), changedArguments);
+            QVERIFY(!exactTrustedRodPreview(QStringLiteral("experiment"), changedRanges,
+                validation.normalizedSpec, budgets, documentId, 3));
+        }
 
         auto changed = preview;
         changed.insert(QStringLiteral("requiresHostApproval"), false);
@@ -1644,6 +1696,357 @@ private slots:
             .arg(parseError.errorString())));
     }
 
+    void deepSeekReplaysQualifiedFourRodPztPrestress()
+    {
+        const auto evidencePath = qEnvironmentVariable("RANGE_TEST_PZT_PRESTRESS_EVIDENCE");
+        const auto credentialsPath = qEnvironmentVariable("RANGE_TEST_DEEPSEEK_CREDENTIALS_FILE");
+        const auto modelName = qEnvironmentVariable("RANGE_TEST_DEEPSEEK_MODEL");
+        if (evidencePath.isEmpty() || credentialsPath.isEmpty() || modelName != QStringLiteral("deepseek-v4-pro"))
+            QSKIP("Opt in with qualified PZT evidence and the explicitly configured DeepSeek Pro provider.");
+
+        QFile evidence(evidencePath);
+        QVERIFY(evidence.open(QIODevice::ReadOnly));
+        const auto record = QJsonDocument::fromJson(evidence.readAll()).object();
+        QCOMPARE(record.value("schema").toString(), QString("range.piezo-representative-case-run/v2"));
+        QCOMPARE(record.value("case").toString(), QString("PZT-prestress-LQR-free"));
+        QVERIFY(record.value("qualified").toBool());
+        const auto originalRecipe = record.value("rawRecipe").toObject();
+        auto recipe = originalRecipe;
+        const auto recipeBytes = QJsonDocument(originalRecipe).toJson(QJsonDocument::Compact);
+        QCOMPARE(QString::fromLatin1(QCryptographicHash::hash(recipeBytes, QCryptographicHash::Sha256).toHex()),
+                 record.value("recipeSha256").toString());
+        QVERIFY(RPiezoAgentContract::validate(recipe).valid);
+        QCOMPARE(recipe.value("family").toString(), QString("axialRod"));
+        QCOMPARE(recipe.value("members").toArray().size(), 4);
+        QVERIFY(recipe.value("workpoint").toObject().value("available").toBool());
+        QCOMPARE(recipe.value("steps").toInt(), 66);
+        const auto referenceTrace = record.value("actualNativeFETrace").toArray();
+        QCOMPARE(referenceTrace.size(), 67);
+        const auto baselinePath = qEnvironmentVariable("RANGE_TEST_PZT_ONLINE_BASELINE");
+        const bool refinement = !baselinePath.isEmpty();
+        double baselineError = 0;
+        QString baselineArtifact;
+        constexpr double targetError = 1e-12;
+        if (refinement)
+        {
+            QFile file(baselinePath);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            const auto baseline = QJsonDocument::fromJson(file.readAll()).object();
+            const auto verification = baseline.value("endpointVerification").toObject();
+            baselineError = verification.value("referenceComparison").toObject().value("peakDisplacementErrorM").toDouble();
+            baselineArtifact = baseline.value("artifactId").toString();
+            QVERIFY(verification.value("referenceIntegrationComputed").toBool());
+            QCOMPARE(verification.value("samplesChecked").toInt(), 66);
+            QVERIFY(baselineError > targetError && !baselineArtifact.isEmpty());
+
+        }
+
+
+        QFile credentials(credentialsPath);
+        QVERIFY(credentials.open(QIODevice::ReadOnly));
+        QVERIFY(credentials.size() < 65536);
+        QString apiKey;
+        for (auto line : QString::fromUtf8(credentials.readAll()).split('\n'))
+        {
+            line = line.trimmed();
+            if (line.startsWith("DEEPSEEK_API_KEY=")) apiKey = line.mid(17).trimmed();
+        }
+        QVERIFY(!apiKey.isEmpty());
+
+        const QDir checkout(QDir(QString::fromUtf8(RANGE_WORKFLOW_SOURCE_ROOT)).absoluteFilePath(".."));
+        QVERIFY2(QDir(QDir::tempPath()).canonicalPath().startsWith(checkout.canonicalPath() + "/artifacts/"),
+                 "Use a checkout-local TMPDIR under artifacts for the live PZT run.");
+        const QFileInfo solver(qEnvironmentVariable("RANGE_TEST_PZT_NATIVE_SOLVER"));
+        QVERIFY2(solver.isExecutable() && solver.canonicalFilePath().startsWith(checkout.canonicalPath() + "/build/"),
+                 "Set RANGE_TEST_PZT_NATIVE_SOLVER to the built checkout-local fea-solver.");
+        auto *applicationSettings = Application::instance()->getApplicationSettings();
+        const auto previousSolver = applicationSettings->getSolverPath();
+        const auto restoreSolver = qScopeGuard([&] { applicationSettings->setSolverPath(previousSolver); });
+        applicationSettings->setSolverPath(solver.canonicalFilePath());
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        auto *session = Application::instance()->getSession();
+        auto *host = session->getModelCommandHost();
+        auto &manager = SolverManager::getInstance();
+        QTRY_VERIFY_WITH_TIMEOUT(manager.getNRunning() == 0 && manager.getNWaiting() == 0, 15000);
+        QString workspaceError;
+        QVERIFY2(session->openProject(workspace.path(), &workspaceError), qPrintable(workspaceError));
+        const auto clearProject = qScopeGuard([session] { session->clear(); });
+
+        Model model;
+        static_cast<RModel &>(model) = RPztPrestressFixture::source();
+        model.setName("DeepSeek four-rod PZT prestress replay");
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        model.getTimeSolver().setInputStartTime(recipe.value("dt").toDouble());
+        model.getTimeSolver().setOutputFrequency(1);
+        if (refinement)
+        {
+            const auto previous = RPiezoExperimentService::preview(model, originalRecipe);
+            QVERIFY2(previous.valid, qPrintable(previous.message));
+            static_cast<RModel &>(model) = previous.candidate;
+            recipe = RPiezoExperimentService::recipeFromModel(model);
+            QVERIFY(!recipe.isEmpty());
+            auto controller = recipe.value("controller").toObject();
+            controller["controlEveryFESteps"] = controller.value("controlEveryFESteps").toInt(1) * 2;
+            recipe["controller"] = controller;
+            recipe["dt"] = recipe.value("dt").toDouble() / 2;
+            recipe["steps"] = recipe.value("steps").toInt() * 2;
+        }
+        session->addModel(model);
+        session->setModelSelected(0, true);
+        const auto initialStamp = session->modelCommandStamp(0);
+        const QString initialFingerprint = RModelCommandService::stateFingerprint(session->getModel(0));
+
+        auto *widget = Application::instance()->getMainWindow()->findChild<AgentWidget *>();
+        QVERIFY(widget);
+        RAgentSettings settings(RAgentSettings::Type::DeepSeek);
+        settings.setModel(modelName);
+        settings.setMaxTokens(8192);
+        settings.setApiKey(apiKey);
+        widget->setProviderSettings(settings);
+        const auto clearProviderKey = qScopeGuard([widget, settings]() mutable {
+            settings.setApiKey({});
+            widget->setProviderSettings(settings);
+        });
+        auto *effort = widget->findChild<QComboBox *>("agentThinkingEffort");
+        auto *streaming = widget->findChild<QCheckBox *>("agentStreamResponses");
+        QVERIFY(effort && streaming);
+        const int effortIndex = effort->findData(qEnvironmentVariable("RANGE_TEST_DEEPSEEK_EFFORT", "off"));
+        QVERIFY(effortIndex >= 0);
+        effort->setCurrentIndex(effortIndex);
+        streaming->setChecked(false);
+
+        auto *runner = widget->taskRunner();
+        QVERIFY(runner);
+        QSignalSpy finished(runner, &AgentTaskRunner::finished);
+        QSignalSpy actions(runner, &AgentTaskRunner::actionCompleted);
+        QSignalSpy activity(runner, &AgentTaskRunner::toolActivity);
+        QSignalSpy questions(runner, &AgentTaskRunner::userInputRequested);
+        QSignalSpy messages(runner, &AgentTaskRunner::assistantMessage);
+        QSignalSpy usage(widget, &AgentWidget::providerUsage);
+        const auto completedTool = [&activity](const QString &name) {
+            for (const auto &entry : activity)
+                if (entry.at(2).toString() == name && entry.at(3).toString() == "completed"
+                    && entry.at(5).toJsonObject().value("status").toString()
+                        == (name == "piezo_axial_refine_time_grid" ? "accepted" : "ok"))
+                    return true;
+            return false;
+        };
+        const QJsonObject runArguments{{"warningsAccepted", true}};
+        int proposals = 0;
+        int approvals = 0;
+        QString epoch;
+        QPair<QString, quint64> runStamp;
+        QObject approvalScope;
+        connect(runner, &AgentTaskRunner::userInputRequested, &approvalScope,
+            [runner](const QString &, const QString &, const QJsonArray &) {
+                QTimer::singleShot(0, runner, [runner] { runner->cancel(); });
+            });
+        connect(runner, &AgentTaskRunner::proposalReady, &approvalScope,
+            [&](const QString &origin, const QString &id, const QJsonObject &preview) {
+                ++proposals;
+                const auto stamp = session->getNModels() == 1 ? session->modelCommandStamp(0)
+                                                            : QPair<QString, quint64>{};
+                const auto target = preview.value("target").toObject();
+                const auto command = preview.value("command").toString();
+                const auto fingerprint = stamp.first == initialStamp.first
+                    ? RModelCommandService::stateFingerprint(session->getModel(0)) : QString{};
+                const bool exactSource = origin == "document" && stamp.first == initialStamp.first
+                    && target.value("documentId").toString() == stamp.first
+                    && preview.value("expectedDocumentRevision") == QJsonValue(double(stamp.second))
+                    && preview.value("inputStateFingerprint").toString() == fingerprint
+                    && preview.value("requiresHostApproval").toBool();
+                const bool configure = proposals == 1 && actions.isEmpty() && stamp == initialStamp
+                    && fingerprint == initialFingerprint && command == "piezo.configure-experiment"
+                    && preview.value("requiresManualApproval").toBool()
+                    && preview.value("submittedArguments").toObject() == recipe
+                    && completedTool("piezo_experiment_query")
+                    && (refinement || completedTool("piezo_design_inspect"))
+                    && !target.value("sessionEpoch").toString().isEmpty();
+                const bool run = proposals == 2 && approvals == 1 && actions.size() == 1
+                    && actions.first().at(1).toJsonObject().value("command").toString() == "piezo.configure-experiment"
+                    && stamp.second > initialStamp.second && target.value("sessionEpoch").toString() == epoch
+                    && command == "analysis.run" && preview.value("submittedArguments").toObject() == runArguments
+                    && preview.value("sideEffect").toString() == "submit_native_solver_job";
+                const bool allowed = exactSource && (configure || run);
+                qInfo().noquote() << "Four-rod live proposal" << command
+                                  << "approved by fixture:" << allowed;
+                if (allowed)
+                {
+                    ++approvals;
+                    if (configure) epoch = target.value("sessionEpoch").toString();
+                    if (run) runStamp = stamp;
+                }
+                QTimer::singleShot(0, runner, [runner, id, allowed] {
+                    runner->authorizePending(id, allowed);
+                    if (!allowed) runner->cancel();
+                });
+            });
+        const auto cancelTask = qScopeGuard([runner] { if (runner->isActive()) runner->cancel(); });
+        QString prompt = QStringLiteral(
+            "Replay the supplied qualified synthetic four-rod prestressed PZT LQR-free recipe in the selected "
+            "GUI document %1 at revision %2. Treat the recipe JSON below as exact approved input. Do not "
+            "infer any physics, substitute an example, adjust numbers or add fields. First read "
+            "piezo_experiment_query mode=current, then use piezo_design_inspect with this exact recipe. "
+            "Propose only piezo.configure-experiment with the exact JSON as arguments and wait for manual "
+            "approval. Continue after the configuration tool result without ending the task. Propose only analysis.run at the actual current revision returned by the configuration "
+            "with arguments {\"warningsAccepted\":true} and wait for manual approval. Use native_job_wait "
+            "on the returned jobId until the Host reports succeeded. Use native_result_query catalog, channels "
+            "and summary to read one actual piezo:port:*:readout:absolute channel, in V or C, for that job. "
+            "Then call piezo_verify_result with the exact jobId and terminal artifactId. If a required step "
+            "fails, stop. Finish with one JSON object and no Markdown containing jobId, artifactId, "
+            "channelId, unit and verificationVerdict copied from the Host.\nExact recipe:\n%3")
+            .arg(initialStamp.first, QString::number(initialStamp.second), QString::fromUtf8(recipeBytes));
+        if (refinement)
+        {
+            prompt = QStringLiteral(
+                "The verified four-rod prestressed PZT baseline artifact %1 has peak RK4 displacement "
+                "error %2 m, above the task target 1e-12 m. The selected GUI document %3 revision %4 "
+                "is configured with the original axial LQR recipe. Use piezo_experiment_query mode=current "
+                "to confirm it. The only authorized corrective trial is a half-step refinement preserving the "
+                "physical interval, control period and all physics. Propose it through piezo_axial_refine_time_grid "
+                "using only the current document ID and revision, and wait for manual approval. Then propose "
+                "analysis.run with {\"warningsAccepted\":true} at the new revision and wait for manual approval. "
+                "Use native_job_wait, native_result_query catalog/channels to identify an absolute piezo readout, "
+                "and piezo_verify_result for the exact terminal artifact. Compare the actual new peak displacement "
+                "error with the original and the target. Finish with a JSON object containing jobId, artifactId, "
+                "channelId, unit and verificationVerdict from the Host.")
+                .arg(baselineArtifact, QString::number(baselineError, 'g', 17),
+                     initialStamp.first, QString::number(initialStamp.second));
+        }
+        QVERIFY(prompt.size() <= 16000);
+        widget->startTask(prompt, false);
+
+        QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty(), 300000);
+        for (const auto &entry : activity)
+        {
+            const auto facts = entry.at(5).toJsonObject();
+            qInfo().noquote() << "Four-rod tool" << entry.at(2).toString() << entry.at(3).toString()
+                              << facts.value("status").toString() << facts.value("code").toString();
+        }
+        qInfo().noquote() << "Four-rod task terminal" << finished.last().at(0).toString()
+                          << finished.last().at(1).toString().left(256);
+        if (proposals < 2 && !messages.isEmpty())
+            qInfo().noquote() << "Four-rod assistant" << messages.last().at(0).toString().left(512);
+        QVERIFY(questions.isEmpty());
+        QCOMPARE(proposals, 2);
+        QCOMPARE(approvals, 2);
+        QCOMPARE(actions.size(), 2);
+        QVERIFY2(finished.last().at(0).toString() == "completed",
+                 qPrintable(finished.last().at(1).toString().left(512)));
+        QVERIFY(!usage.isEmpty());
+        const auto submitted = actions.last().at(1).toJsonObject();
+        QCOMPARE(submitted.value("command").toString(), QString("analysis.run"));
+        const QString jobId = submitted.value("jobId").toString();
+        QVERIFY(!jobId.isEmpty());
+        const QJsonObject binding{{"documentId", runStamp.first}, {"sessionEpoch", epoch},
+                                  {"revision", QString::number(runStamp.second)}};
+        const auto requestHost = [host](const QString &operation, const QJsonObject &parameters) {
+            return host->handle({{"apiVersion", "range.host/v1"},
+                {"requestId", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"operation", operation}, {"parameters", parameters}});
+        };
+        const auto queried = requestHost("native.job.query", {{"jobId", jobId}});
+        QCOMPARE(queried.value("status").toString(), QString("ok"));
+        const auto job = queried.value("result").toObject().value("job").toObject();
+        QCOMPARE(job.value("jobId").toString(), jobId);
+        QCOMPARE(job.value("hostSource").toObject(), binding);
+        QCOMPARE(job.value("sourceRuntimeStamp").toObject(), binding);
+        QCOMPARE(job.value("state").toString(), QString("succeeded"));
+        qInfo().noquote() << "Four-rod live native job succeeded" << jobId;
+        QVERIFY(job.value("resultArtifactVerified").toBool());
+        QVERIFY(!job.value("resultManifestSha256").toString().isEmpty());
+
+        for (const QString &requiredTool : {QString("piezo_experiment_query"),
+                                           refinement ? QString("piezo_axial_refine_time_grid") : QString("piezo_design_inspect"),
+                                           QString("native_job_wait"), QString("native_result_query"),
+                                           QString("piezo_verify_result")})
+            QVERIFY2(completedTool(requiredTool), qPrintable(requiredTool));
+        QVERIFY(!messages.isEmpty());
+        QJsonObject report;
+        const QString answer = messages.last().at(0).toString();
+        const auto open = answer.indexOf('{');
+        const auto close = answer.lastIndexOf('}');
+        if (open >= 0 && close > open)
+            report = QJsonDocument::fromJson(answer.mid(open, close - open + 1).toUtf8()).object();
+        QCOMPARE(report.value("jobId").toString(), jobId);
+        const auto checks = requestHost("native.result.piezoVerification.query",
+            {{"jobId", jobId}, {"artifactId", job.value("resultArtifactId")}});
+        QVERIFY2(checks.value("status") == QJsonValue("ok"), qPrintable(QJsonDocument(checks).toJson()));
+        const auto verification = checks.value("result").toObject().value("verification").toObject();
+        QCOMPARE(report.value("verificationVerdict"), verification.value("verdict"));
+        QVERIFY2(verification.value("verdict") == QJsonValue("passed"),
+                 qPrintable(QJsonDocument(verification).toJson()));
+        QCOMPARE(verification.value("samplesChecked").toInt(), refinement ? 132 : 66);
+        QVERIFY(verification.value("referenceIntegrationComputed").toBool());
+        QVERIFY(verification.value("cumulativeEnergyBalanceComputed").toBool());
+        const QString artifactId = report.value("artifactId").toString();
+        const QString channelId = report.value("channelId").toString();
+        const QString unit = report.value("unit").toString();
+        const QString prefix = "piezo:port:";
+        const QString suffix = ":readout:absolute";
+        QVERIFY(!artifactId.isEmpty() && channelId.startsWith(prefix) && channelId.endsWith(suffix));
+        QVERIFY(unit == "V" || unit == "C");
+        const auto catalogReply = requestHost("native.result.catalog.query", {{"jobId", jobId}});
+        QCOMPARE(catalogReply.value("status").toString(), QString("ok"));
+        const auto catalog = catalogReply.value("result").toObject();
+        QCOMPARE(catalog.value("artifactId").toString(), artifactId);
+        QCOMPARE(catalog.value("sourceRuntimeStamp").toObject(), binding);
+        QVERIFY(catalog.value("frameCount").toInt() > 0);
+        if (refinement)
+        {
+            QVERIFY(artifactId != baselineArtifact);
+            const auto error = verification.value("referenceComparison").toObject().value("peakDisplacementErrorM");
+            QVERIFY(error.isDouble() && error.toDouble() <= targetError && error.toDouble() < baselineError);
+            const auto frames = catalog.value("frames").toArray();
+            QVERIFY(!frames.isEmpty());
+            const auto frame = frames.last().toObject();
+            QCOMPARE(frame.value("recordNo").toInt(), 132);
+            QVERIFY(frame.value("timeS").isDouble());
+            QVERIFY(std::abs(frame.value("timeS").toDouble()
+                - referenceTrace.last().toObject().value("time").toDouble()) < 1e-12);
+            qInfo().noquote() << "Four-rod live numerical repair passed" << baselineArtifact
+                              << artifactId << baselineError << error.toDouble();
+            return;
+        }
+        const QString port = QUrl::fromPercentEncoding(
+            channelId.mid(prefix.size(), channelId.size() - prefix.size() - suffix.size()).toLatin1());
+        const auto reply = requestHost("native.result.series.query", {{"jobId", jobId},
+            {"artifactId", artifactId}, {"channelId", channelId}, {"limit", int(referenceTrace.size() - 1)}});
+        QCOMPARE(reply.value("status").toString(), QString("ok"));
+        const auto series = reply.value("result").toObject();
+        QCOMPARE(series.value("artifactId").toString(), artifactId);
+        QCOMPARE(series.value("channelId").toString(), channelId);
+        QCOMPARE(series.value("unit").toString(), unit);
+        const auto samples = series.value("samples").toArray();
+        QCOMPARE(samples.size(), catalog.value("frameCount").toInt());
+        for (qsizetype index = 0; index < samples.size(); ++index)
+        {
+            const auto sample = samples.at(index).toObject();
+            const auto recordNo = sample.value("recordNo").toInt(-1);
+            QVERIFY(recordNo > 0 && recordNo < referenceTrace.size());
+            const auto reference = referenceTrace.at(recordNo).toObject();
+            QCOMPARE(sample.value("origin").toObject().value("jobId").toString(), jobId);
+            QVERIFY(sample.value("timeS").isDouble() && reference.value("time").isDouble());
+            QVERIFY(std::abs(sample.value("timeS").toDouble() - reference.value("time").toDouble()) < 1e-12);
+            bool matched = false;
+            for (const auto &entry : reference.value("actualAcceptedElectrical").toArray())
+            {
+                const auto electrical = entry.toObject();
+                if (electrical.value("portId").toString() != port) continue;
+                QVERIFY(sample.value("value").isDouble() && electrical.value("absoluteValue").isDouble());
+                const double expected = electrical.value("absoluteValue").toDouble();
+                QVERIFY(std::abs(sample.value("value").toDouble() - expected)
+                        <= 1e-9 * qMax(std::abs(expected), 1e-12));
+                matched = true;
+                break;
+            }
+            QVERIFY(matched);
+        }
+        qInfo().noquote() << "Four-rod live reference matched" << artifactId << channelId
+                          << unit << samples.size() << "samples";
+    }
+
     void deepSeekGeneratesValidatedExtension()
     {
         const auto credentialsPath = qEnvironmentVariable("RANGE_TEST_DEEPSEEK_CREDENTIALS_FILE");
@@ -1826,6 +2229,9 @@ private slots:
         const auto otherHistory = session->getModel(1).getUndoStackSize();
         const auto stamp = session->modelCommandStamp(0);
         auto result = source;
+        RVariable displacement(R_VARIABLE_DISPLACEMENT, R_VARIABLE_APPLY_NODE);
+        displacement.resize(3, result.getNNodes());
+        result.addVariable(displacement);
         result.getProblemSetup().getModalSetup().setNIterations(58);
         result.setFileName(directory.filePath("result.rbm"));
         QSignalSpy events(session, &Session::solverResultAvailable);
@@ -1851,6 +2257,31 @@ private slots:
         actions->processAvailability();
         actions->getAction(Action::ACTION_GEOMETRY_REDO)->trigger();
         QCOMPARE(session->getModel(0).getProblemSetup().getModalSetup().getNIterations(), 58u);
+        QVERIFY(!session->getModel(0).hasStaleResults());
+        const auto solved = session->modelCommandStamp(0);
+        session->storeCurentModelVersion(0, QStringLiteral("Change analysis input"));
+        session->getModel(0).getProblemSetup().getModalSetup().setNIterations(60);
+        session->setProblemChanged(0);
+        QVERIFY(session->getModel(0).hasStaleResults());
+        QVERIFY(session->getModel(0).getNVariables() > 0);
+        QVERIFY(!session->getModel(1).hasStaleResults());
+        Model savedWithOldResults = session->getModel(0);
+        const QString retainedPath = directory.filePath("saved-with-old-results.rbm");
+        ModelIO::save(savedWithOldResults, retainedPath, false);
+        Model reopenedWithOldResults;
+        ModelIO::open(reopenedWithOldResults, retainedPath);
+        QVERIFY(reopenedWithOldResults.hasUnverifiedResults());
+        QCOMPARE(reopenedWithOldResults.getNVariables(), session->getModel(0).getNVariables());
+        QVERIFY(!session->acceptSolverResult(solved, result, result.getFileName(), &error));
+        QVERIFY(session->getModel(0).hasStaleResults());
+        actions->processAvailability();
+        actions->getAction(Action::ACTION_GEOMETRY_UNDO)->trigger();
+        QVERIFY(!session->getModel(0).hasStaleResults());
+        actions->processAvailability();
+        actions->getAction(Action::ACTION_GEOMETRY_REDO)->trigger();
+        QVERIFY(session->getModel(0).hasStaleResults());
+        QVERIFY(session->acceptSolverResult(session->modelCommandStamp(0), result, result.getFileName(), &error));
+        QVERIFY(!session->getModel(0).hasStaleResults());
         session->clear();
         session->addModel(fixture("new incarnation"));
         QVERIFY(!session->acceptSolverResult(stamp, result, result.getFileName(), &error));

@@ -182,21 +182,41 @@ protected:
 
         const QString horizontalTitle = axisTitle(dataset->xLabel, dataset->xUnit);
         const QString verticalTitle = axisTitle(dataset->yLabel, dataset->yUnit);
+        const auto drawXTick = [&](double normalizedX) {
+            const qreal px = area.left() + (normalizedX - xMinimum) / (xMaximum - xMinimum) * area.width();
+            painter.setPen(QPen(grid, 1, Qt::DotLine));
+            painter.drawLine(QPointF(px, area.top()), QPointF(px, area.bottom()));
+            painter.setPen(text);
+            const QString value = dataset->indexAxis ? QString::number(normalizedX * xScale, 'f', 0)
+                                                      : axisValue(normalizedX, xScale);
+            painter.drawText(QRectF(px - 42, area.bottom() + 4, 84, 16), Qt::AlignCenter, value);
+        };
         for (int tick = 0; tick <= 4; ++tick)
         {
             const double fraction = tick / 4.0;
-            const double normalizedX = xMinimum + fraction * (xMaximum - xMinimum);
             const double normalizedY = yMaximum - fraction * (yMaximum - yMinimum);
-            const qreal px = area.left() + fraction * area.width();
             const qreal py = area.top() + fraction * area.height();
             painter.setPen(QPen(grid, 1, Qt::DotLine));
-            painter.drawLine(QPointF(px, area.top()), QPointF(px, area.bottom()));
             painter.drawLine(QPointF(area.left(), py), QPointF(area.right(), py));
             painter.setPen(text);
             painter.drawText(QRectF(32, py - 8, area.left() - 41, 16), Qt::AlignRight | Qt::AlignVCenter,
                              axisValue(normalizedY, yScale));
-            painter.drawText(QRectF(px - 42, area.bottom() + 4, 84, 16), Qt::AlignHCenter | Qt::AlignVCenter,
-                             axisValue(normalizedX, xScale));
+            if (!dataset->indexAxis)
+                drawXTick(xMinimum + fraction * (xMaximum - xMinimum));
+        }
+        if (dataset->indexAxis)
+        {
+            const double target = qMax(1.0, (xMaximum - xMinimum) * xScale / 4.0);
+            const double magnitude = std::pow(10.0, std::floor(std::log10(target)));
+            const double mantissa = target / magnitude;
+            const double step = (mantissa <= 1.0 ? 1.0 : mantissa <= 2.0 ? 2.0 : mantissa <= 5.0 ? 5.0 : 10.0) * magnitude;
+            const double first = std::ceil(qMax(0.0, xMinimum * xScale) / step) * step;
+            for (int tick = 0; tick <= 4; ++tick)
+            {
+                const double normalizedX = (first + tick * step) / xScale;
+                if (normalizedX > xMaximum) break;
+                drawXTick(normalizedX);
+            }
         }
         painter.setPen(palette().color(QPalette::Mid));
         painter.drawRect(area);
@@ -539,7 +559,7 @@ private:
     std::array<QColor, kMaximumTraces> traceColors() const
     {
         if (palette().color(QPalette::Base).lightness() < 128)
-            return {QColor("#56b4e9"), QColor("#e69f00"), QColor("#009e73"), QColor("#cc79a7")};
+            return {QColor("#3987e5"), QColor("#e69f00"), QColor("#009e73"), QColor("#cc79a7")};
         return {QColor("#0072b2"), QColor("#d55e00"), QColor("#009e73"), QColor("#882255")};
     }
 
@@ -653,7 +673,8 @@ private:
             + QStringLiteral("<br>") + ordinalName.toHtmlEscaped()
             + QStringLiteral(" = ") + QString::number(trace.originalOrdinals[nearestPoint])
             + QStringLiteral("<br>source = ") + trace.sourceId.toHtmlEscaped()
-            + QStringLiteral("<br>artifact SHA-256 = ") + trace.artifactSha256.toHtmlEscaped();
+            + (dataset->parsedSnapshot ? tr("<br>parsed snapshot SHA-256 = ") : QStringLiteral("<br>artifact SHA-256 = "))
+            + trace.artifactSha256.toHtmlEscaped();
         QToolTip::showText(mapToGlobal(cursorPosition), html, this);
     }
 };
@@ -834,6 +855,9 @@ bool SeriesPlotWidget::validateDataset(const Dataset &candidate, QString *error)
             const QPointF &point = trace.points[index];
             if (!std::isfinite(point.x()) || !std::isfinite(point.y()))
                 return reject(QStringLiteral("Displayed sample coordinates must be finite."));
+            if (candidate.indexAxis && (point.x() < 0.0 || point.x() > std::numeric_limits<quint32>::max()
+                                        || std::floor(point.x()) != point.x()))
+                return reject(QStringLiteral("Index-axis samples must use nonnegative 32-bit integer coordinates."));
             if (ordinals.contains(trace.originalOrdinals[index]))
                 return reject(QStringLiteral("Original sample ordinals must be unique within each trace."));
             ordinals.insert(trace.originalOrdinals[index]);
@@ -847,7 +871,7 @@ bool SeriesPlotWidget::validateDataset(const Dataset &candidate, QString *error)
 
 bool SeriesPlotWidget::samePlotIdentity(const Dataset &left, const Dataset &right)
 {
-    if (left.viewKind != right.viewKind || left.xUnit != right.xUnit || left.yUnit != right.yUnit
+    if (left.viewKind != right.viewKind || left.parsedSnapshot != right.parsedSnapshot || left.indexAxis != right.indexAxis || left.xUnit != right.xUnit || left.yUnit != right.yUnit
         || left.traces.size() != right.traces.size())
         return false;
     for (int index = 0; index < left.traces.size(); ++index)
@@ -860,6 +884,7 @@ void SeriesPlotWidget::presentDataset(const Dataset &nextDataset)
 {
     const bool preserveView = datasetAvailable && samePlotIdentity(displayedDataset, nextDataset);
     displayedDataset = nextDataset;
+    setAccessibleName(displayedDataset.parsedSnapshot ? tr("Recorded series snapshot plot") : tr("Verified series plot"));
     datasetAvailable = true;
     ++displayedGeneration;
     canvas->setDataset(&displayedDataset, preserveView, displayedGeneration);

@@ -7,6 +7,8 @@
 #include "solver_manager.h"
 #include "trusted_artifact_paths.h"
 #include <rmodel_command_service.h>
+#include <rpiezo_agent_contract.h>
+#include <rpiezo_experiment_service.h>
 #include <rmodel_command_session.h>
 #include <rproject_catalog.h>
 #include <rtrusted_experiment_service.h>
@@ -37,6 +39,8 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QThread>
+#include <QThreadPool>
+#include <QPointer>
 #include <QUuid>
 #include <cmath>
 #include <limits>
@@ -1411,6 +1415,8 @@ bool proposeAuthorizedMeshRefinement(const QJsonObject &problemSpec,
 
 struct ModelCommandHost::State
 {
+    QThreadPool piezoInspectionPool;
+    bool piezoInspectionRunning = false;
     MeshJobController *meshController = nullptr;
     std::unique_ptr<RTrustedExperimentService> experiments;
     QString experimentRoot;
@@ -1637,6 +1643,8 @@ ModelCommandHost::ModelCommandHost(Session *session) : QObject(session), state(s
 
 ModelCommandHost::~ModelCommandHost()
 {
+    // Workers only own detached data and queue their completion on this host.
+    state->piezoInspectionPool.waitForDone();
     // Session members may already have been destroyed; only owned snapshots
     // are safe to visit while QObject tears down its children.
     for (auto &[identity, entry] : state->entries)
@@ -1937,16 +1945,16 @@ void ModelCommandHost::finalizeExperimentJob(const QString &jobId)
         }
         if (!persisted)
         {
-            boundDiagnosis.insert(QStringLiteral("status"), QStringLiteral("persistence_failed"));
-            boundDiagnosis.insert(QStringLiteral("persisted"), false);
-            if (!withinSizeLimit) boundDiagnosis.insert(QStringLiteral("packageOmitted"), true);
             if (persistenceError.isEmpty())
                 persistenceError = QStringLiteral("The failure diagnosis could not be committed to the durable native-job registry.");
-            if (manager.nativeJobs.contains(jobId))
-                manager.nativeJobs[jobId].insert(QStringLiteral("trustedFailureDiagnosis"), boundDiagnosis);
+            // A failed diagnostic commit must not change the accepted in-memory
+            // job record. Keep the failure visible in the separate diagnostic
+            // channel without making RAM disagree with the durable record.
             manager.nativeJobDiagnostics.insert(jobId,
                 QJsonObject{{QStringLiteral("code"), QStringLiteral("TRUSTED_FAILURE_DIAGNOSIS_PERSIST_FAILED")},
                             {QStringLiteral("message"), persistenceError.left(1024)},
+                            {QStringLiteral("persisted"), false},
+                            {QStringLiteral("packageOmitted"), !withinSizeLimit},
                             {QStringLiteral("packageSha256"), packageSha},
                             {QStringLiteral("packageBytes"), double(packageBytes.size())},
                             {QStringLiteral("recordRef"), manager.nativeJobRecordPaths.value(jobId)}});
@@ -2532,6 +2540,7 @@ QJsonObject ModelCommandHost::handleReadOnly(const QJsonObject &request, const Q
     const QSet<QString> reads{QStringLiteral("capabilities.query"), QStringLiteral("context.query"),
         QStringLiteral("events.read"), QStringLiteral("project.query"), QStringLiteral("document.project.query"),
         QStringLiteral("document.targets.query"), QStringLiteral("document.inputs.query"),
+        QStringLiteral("piezo.experiment.query"),
         QStringLiteral("document.source.validate"), QStringLiteral("native.jobs.query"),
         QStringLiteral("native.job.query"), QStringLiteral("native.job.recovery.query"),
         QStringLiteral("native.result.catalog.query"), QStringLiteral("native.result.channels.query"),
@@ -2624,6 +2633,24 @@ QJsonObject ModelCommandHost::handleReadOnly(const QJsonObject &request, const Q
 }
 
 QJsonObject ModelCommandHost::handle(const QJsonObject &request)
+{
+    return handleImpl(request, {});
+}
+
+void ModelCommandHost::inspectPiezoDesignAsync(const QJsonObject &request, PiezoInspectionCallback completed)
+{
+    Q_ASSERT(completed);
+    if (request.value("operation") != QJsonValue("piezo.design.inspect"))
+    {
+        completed(hostRejected(request.value("requestId"), "INVALID_REQUEST", tr("Expected a piezo design probe.")));
+        return;
+    }
+    const auto reply = handleImpl(request, completed);
+    if (!reply.isEmpty())
+        completed(reply);
+}
+
+QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspectionCallback completed)
 {
     const QJsonValue requestId = request.value(QStringLiteral("requestId"));
     QString durableIntentId;
@@ -2869,6 +2896,9 @@ QJsonObject ModelCommandHost::handle(const QJsonObject &request)
     };
 
     const QJsonArray hostCommands{
+        QJsonObject{{"id","piezo.configure-experiment"},{"version",1},{"requiresPreview",true},
+            {"requiresHostApproval",true},{"requiresManualApproval",true},{"approval","one-whole-experiment-preview"},
+            {"agentContract",RPiezoAgentContract::capabilities()}},
         QJsonObject{{"id", "experiment.run"}, {"version", 1}, {"requiresPreview", true},
             {"requiresHostApproval", true}, {"history", "none"},
             {"arguments", QJsonObject{{"problemSpec", "trusted mechanics ProblemSpec"},
@@ -2938,6 +2968,121 @@ QJsonObject ModelCommandHost::handle(const QJsonObject &request)
                 {QStringLiteral("sessionEpoch"), immutableEpoch},
                 {QStringLiteral("revision"), immutableStamp.value(QStringLiteral("revision"))}});
     };
+
+    if (operation == QStringLiteral("piezo.experiment.query") || operation == QStringLiteral("piezo.design.inspect"))
+    {
+        const bool inspect=operation==QStringLiteral("piezo.design.inspect");
+        const QSet<QString> baseKeys{"target","expectedDocumentRevision"};
+        auto expectedKeys=baseKeys;
+        if(inspect)expectedKeys.insert("recipe");
+        else {expectedKeys.insert("mode");if(parameters.value("mode")==QJsonValue("example"))expectedKeys.insert("family");}
+        QString documentId,epoch;quint64 revision=0;
+        if(!exactKeys(parameters,expectedKeys)||!targetFieldsValid(&documentId,&epoch)
+            ||!unsignedInteger(parameters.value("expectedDocumentRevision"),&revision)
+            ||(inspect&&!parameters.value("recipe").isObject())
+            ||(!inspect&&parameters.value("mode")!=QJsonValue("current")&&parameters.value("mode")!=QJsonValue("example")))
+            return invalid("INVALID_PARAMETERS",tr("Piezo reads require an exact source target, revision and supported mode/recipe."));
+        if(epoch!=state->sessionEpoch)return invalid("STALE_SESSION",tr("The piezo source belongs to another Host session."));
+        if(isMutationBlocked()||activeModalInteraction())return invalid("MODEL_BUSY",tr("Finish the current document interaction before piezo inspection."));
+        RModel model;QPair<QString,quint64> stamp;uint modelID=RConstants::eod;bool live=false;QString error;
+        if(!readFixedDocument(documentId,&model,&stamp,&modelID,&live,&error))return invalid("DOCUMENT_UNAVAILABLE",error);
+        if(!live)return invalid("MODEL_BUSY",tr("Piezo inspection requires a live source, not a cached snapshot."));
+        if(stamp.second!=revision)return invalid("STALE_REVISION",tr("Query the current document revision before piezo inspection."));
+        // Bound the source before reconstructing large declarations or launching
+        // the actual numerical backend. Templates are checked separately below.
+        if(model.getNNodes()>uint(RPiezoAgentContract::MaximumDesignDofs/3)||model.getNElements()>512)
+            return invalid("PIEZO_AGENT_DESIGN_LIMIT",tr("This source exceeds the bounded interactive Agent surface; use the workbench."));
+        const QString before=RModelCommandService::stateFingerprint(model);
+        QJsonObject result{{"contract",RPiezoAgentContract::capabilities()},
+            {"target",parameters.value("target")},{"runtimeStamp",sourceStampJson(stamp,state->sessionEpoch)},
+            {"sourceModelSha256",before},{"stateAvailability","live"},{"stateFreshness","locked-live"},
+            {"configurationApplied",false},{"independentResultVerified",false}};
+        const auto finish = [this, requestId, documentId, epoch, stamp, before, inspect](const QJsonObject &result) {
+            {
+                TrySessionLock guard(session);
+                if(!guard.ownsLock())return hostRejected(requestId, "MODEL_BUSY",tr("The source is busy during final piezo readback."));
+                const uint current=session->findModelByCommandIdentity(documentId);
+                if(epoch!=state->sessionEpoch||isMutationBlocked()||activeModalInteraction()||current==RConstants::eod
+                    ||(inspect&&session->hasDocumentDraft(current))
+                    ||session->modelCommandStamp(current)!=stamp
+                    ||RModelCommandService::stateFingerprint(session->getModel(current))!=before)
+                    return hostRejected(requestId, "STALE_REVISION",tr("The source changed during piezo inspection; discard this result and query again."));
+            }
+            if(QJsonDocument(result).toJson(QJsonDocument::Compact).size()>RPiezoAgentContract::MaximumResponseBytes)
+                return hostRejected(requestId, "PIEZO_AGENT_RESPONSE_LIMIT",tr("Piezo readback exceeds the bounded Agent response; use the workbench."));
+            return hostResponse(requestId, "ok", "OK", result);
+        };
+        try {
+            QJsonObject recipe;
+            if(inspect)recipe=parameters.value("recipe").toObject();
+            else if(parameters.value("mode")==QJsonValue("example")) {
+                const auto family=parameters.value("family").toString();
+                if(!parameters.value("family").isString()||!QStringList{"axialRod","planarBeam","flatPlate","solid3D"}.contains(family))
+                    return invalid("INVALID_PARAMETERS",tr("Choose an explicit supported piezo family."));
+                recipe=RPiezoExperimentService::exampleRecipe(model,family);
+                result["recipeOrigin"]="editable-example-not-applied";
+                result["physicalInputsRequireConfirmation"]=true;
+            } else {
+                recipe=RPiezoExperimentService::recipeFromModel(model);
+                const auto &setup=model.getProblemSetup();
+                const bool configured=setup.getStructuralPiezoAxialSetup().enabled||setup.getStructuralPiezoLayeredSetup().enabled;
+                result["recipeOrigin"]="current-accepted-document";result["configurationApplied"]=configured;
+                if(recipe.isEmpty())result["configurationStatus"]=configured?"invalid":"not_configured";
+            }
+            if(!recipe.isEmpty()) {
+                const auto valid=RPiezoAgentContract::validateSourceBudget(model,recipe);
+                if(!valid.valid) {
+                    if(inspect)return invalid(valid.code,valid.message);
+                    // Never return external executable/function paths to a model
+                    // and never silently replace a restricted current recipe.
+                    result["configurationStatus"]="restricted";result["editableByAgent"]=false;
+                    result["restrictionCode"]=valid.code;result["message"]="The current/example declaration is outside the bounded Agent contract. Use the workbench; no replacement recipe was inferred.";
+                } else if(inspect) {
+                    if(session->hasDocumentDraft(modelID))return invalid("DRAFT_CONFLICT",tr("Resolve the document draft before numerical design inspection."));
+                    if (state->piezoInspectionRunning)
+                        return invalid("MODEL_BUSY", tr("A piezo design probe is already running."));
+                    if (completed)
+                    {
+                        state->piezoInspectionRunning = true;
+                        const QPointer<ModelCommandHost> owner(this);
+                        state->piezoInspectionPool.start(
+                            [this, owner, requestId, model = std::move(model), recipe, result,
+                             finish, completed = std::move(completed)]() mutable {
+                                QJsonObject failure;
+                                try
+                                {
+                                    result["inspection"] = RPiezoAgentContract::inspectDesign(model, recipe);
+                                }
+                                catch (const RError &error)
+                                {
+                                    failure = hostRejected(requestId, "PIEZO_INSPECTION_FAILED", error.getMessage().left(2048));
+                                }
+                                catch (const std::exception &error)
+                                {
+                                    failure = hostRejected(requestId, "PIEZO_INSPECTION_FAILED", QString::fromUtf8(error.what()).left(2048));
+                                }
+                                QMetaObject::invokeMethod(this,
+                                    [owner, result, failure, finish, completed = std::move(completed)] {
+                                        if (!owner) return;
+                                        owner->state->piezoInspectionRunning = false;
+                                        const auto checked = finish(result);
+                                        completed(failure.isEmpty() || checked.value("status") != QJsonValue("ok")
+                                                      ? checked : failure);
+                                    }, Qt::QueuedConnection);
+                            });
+                        return {};
+                    }
+                    result["inspection"]=RPiezoAgentContract::inspectDesign(model,recipe);
+                    result["configurationApplied"]=false;
+                } else {
+                    result["configurationStatus"]="available";result["editableByAgent"]=true;
+                    result["recipe"]=recipe;result["catalog"]=RPiezoAgentContract::catalog(model,recipe);
+                }
+            } else if(!result.contains("configurationStatus"))result["configurationStatus"]="unsupported";
+        } catch(const RError &failure) {return invalid("PIEZO_INSPECTION_FAILED",failure.getMessage().left(2048));}
+          catch(const std::exception &failure) {return invalid("PIEZO_INSPECTION_FAILED",QString::fromUtf8(failure.what()).left(2048));}
+        return finish(result);
+    }
 
     if (operation == QStringLiteral("document.targets.query")
         || operation == QStringLiteral("document.inputs.query"))
@@ -3059,6 +3204,31 @@ QJsonObject ModelCommandHost::handle(const QJsonObject &request)
         qualification.remove("checkpointPath");
         qualification.remove("checkpointDirectory");
         return ok(qualification);
+    }
+
+    if (operation == QStringLiteral("native.result.piezoVerification.query"))
+    {
+        if (!exactKeys(parameters, {"jobId", "artifactId"})
+            || !validToken(parameters.value("jobId")) || !validToken(parameters.value("artifactId")))
+            return invalid("INVALID_PARAMETERS", tr("Verification requires the registered job and terminal artifact IDs."));
+        const auto jobId = parameters.value("jobId").toString();
+        const auto job = nativeJob(jobId);
+        if (job.value("state") != QJsonValue("succeeded") || !job.value("resultArtifactVerified").toBool()
+            || !job.value("resultManifestVerified").toBool()
+            || job.value("resultArtifactId") != parameters.value("artifactId"))
+            return invalid("RESULT_UNAVAILABLE", tr("Verification requires the exact verified terminal artifact."));
+        const auto result = SolverManager::getInstance().nativeResultQuery(jobId, "piezoVerification",
+            {{"artifactId", parameters.value("artifactId")}});
+        if (!result.value("valid").toBool())
+            return invalid(result.value("code").toString(), result.value("message").toString());
+        if (result.value("jobId") != parameters.value("jobId")
+            || result.value("artifactId") != parameters.value("artifactId")
+            || result.value("manifestSha256") != job.value("resultManifestSha256")
+            || result.value("inputSnapshotSha256") != job.value("inputSnapshotSha256")
+            || result.value("inputPackageSha256") != job.value("inputPackageSha256")
+            || result.value("sourceRuntimeStamp") != job.value("sourceRuntimeStamp"))
+            return invalid("RESULT_SOURCE_MISMATCH", tr("Verification evidence differs from the registered solve source."));
+        return ok(result);
     }
 
     if (operation == QStringLiteral("native.result.catalog.query")
@@ -3651,6 +3821,10 @@ QJsonObject ModelCommandHost::handle(const QJsonObject &request)
     {
         if (!parameters.isEmpty()) return invalid(QStringLiteral("INVALID_PARAMETERS"), tr("capabilities.query takes an empty parameters object."));
         QJsonArray operations{
+            QJsonObject{{"id","piezo.experiment.query"},{"version",1},{"readOnly",true},{"identity","exact-source-revision"},
+                {"contract",RPiezoAgentContract::capabilities()}},
+            QJsonObject{{"id","piezo.design.inspect"},{"version",1},{"readOnly",false},{"changesDocument",false},
+                {"compute","bounded-no-controller-no-damping-full-modal-probe"}},
             QJsonObject{{"id", "experiment.run"}, {"version", 1}, {"requiresPreview", true}, {"requiresHostApproval", true}},
             QJsonObject{{"id", "experiment.query"}, {"version", 1}, {"readOnly", true}},
             QJsonObject{{"id", "analysis.inspect"}, {"version", 1}, {"readOnly", true},
@@ -3684,6 +3858,9 @@ QJsonObject ModelCommandHost::handle(const QJsonObject &request)
                 {QStringLiteral("identity"), QStringLiteral("registered-job-artifact-and-channel")}},
             QJsonObject{{QStringLiteral("id"), QStringLiteral("document.undo")}, {QStringLiteral("version"), 1}, {QStringLiteral("requiresHostApproval"), true}},
             QJsonObject{{QStringLiteral("id"), QStringLiteral("document.redo")}, {QStringLiteral("version"), 1}, {QStringLiteral("requiresHostApproval"), true}}};
+        operations.append(QJsonObject{{"id", "native.result.piezoVerification.query"}, {"version", 1},
+            {"readOnly", true}, {"identity", "registered-terminal-job-and-artifact"},
+            {"scope", "axial-accepted-endpoints"}});
         for (const QString &quantity : {QStringLiteral("catalog"), QStringLiteral("channels"),
                                        QStringLiteral("series"), QStringLiteral("summary")})
             operations.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("native.result.") + quantity + QStringLiteral(".query")},
@@ -3895,8 +4072,17 @@ QJsonObject ModelCommandHost::handle(const QJsonObject &request)
         const QJsonObject arguments = parameters.value(QStringLiteral("arguments")).toObject();
         const bool cancelCommand = command == QStringLiteral("analysis.cancel");
         const bool hasTarget = parameters.contains(QStringLiteral("target"));
-        const QSet<QString> standardKeys{QStringLiteral("target"), QStringLiteral("expectedDocumentRevision"),
+        QSet<QString> standardKeys{QStringLiteral("target"), QStringLiteral("expectedDocumentRevision"),
             QStringLiteral("command"), QStringLiteral("commandVersion"), QStringLiteral("arguments")};
+        const bool agentGuarded=parameters.contains("agentContractVersion")
+            &&(command==QStringLiteral("piezo.configure-experiment")||command==QStringLiteral("analysis.run"));
+        const bool agentPiezo=agentGuarded&&command==QStringLiteral("piezo.configure-experiment");
+        if(agentGuarded) {
+            if(!parameters.value("agentContractVersion").isDouble()||parameters.value("agentContractVersion").toDouble()!=RPiezoAgentContract::Version)
+                return invalid("INVALID_PARAMETERS",tr("Unknown piezo Agent contract version."));
+            if(agentPiezo){const auto safe=RPiezoAgentContract::validate(arguments);if(!safe.valid)return invalid(safe.code,safe.message);}
+            standardKeys.insert("agentContractVersion");
+        }
         const QSet<QString> detachedCancelKeys{QStringLiteral("command"), QStringLiteral("commandVersion"),
             QStringLiteral("arguments")};
         if (command == "experiment.run")
@@ -4200,6 +4386,17 @@ QJsonObject ModelCommandHost::handle(const QJsonObject &request)
         QJsonObject runValidation;
         if (runCommand)
         {
+            if(agentGuarded) {
+                TrySessionLock sourceGuard(session);
+                if(!sourceGuard.ownsLock()||session->modelCommandStamp(modelID)!=stamp)
+                    return invalid("MODEL_BUSY",tr("The source is busy before Agent run validation."));
+                const auto &source=session->getModel(modelID);const auto &setup=source.getProblemSetup();
+                if(setup.getStructuralPiezoAxialSetup().enabled||setup.getStructuralPiezoLayeredSetup().enabled) {
+                    const auto recipe=RPiezoExperimentService::recipeFromModel(source);
+                    const auto safe=RPiezoAgentContract::validateSourceBudget(source,recipe);
+                    if(!safe.valid)return invalid(safe.code,safe.message);
+                }
+            }
             runValidation = SolverManager::getInstance().validateRun(modelID);
             if (runValidation.value(QStringLiteral("sourceStamp")).toObject()
                 != sourceStampJson(stamp, state->sessionEpoch))
@@ -4260,6 +4457,10 @@ QJsonObject ModelCommandHost::handle(const QJsonObject &request)
 
             if (isCoreEditCommand(command))
             {
+                if(agentPiezo) {
+                    const auto safe=RPiezoAgentContract::validateSourceBudget(model,arguments);
+                    if(!safe.valid)return invalid(safe.code,safe.message);
+                }
                 const auto core = RModelCommandService::preview(model, command, arguments,
                     documentId, QString::number(stamp.second));
                 if (!core.valid)
@@ -4268,6 +4469,12 @@ QJsonObject ModelCommandHost::handle(const QJsonObject &request)
                 preview.hasSupportedDelta = true;
                 preview.arguments = core.normalizedArguments;
                 before = core.before;
+                if(agentPiezo) {
+                    const auto previous=RPiezoExperimentService::recipeFromModel(model);
+                    if(previous.isEmpty())before["previousRecipeStatus"]="not_configured_or_invalid";
+                    else if(RPiezoAgentContract::validate(previous).valid){before["previousRecipeStatus"]="available";before["recipe"]=previous;}
+                    else before["previousRecipeStatus"]="outside-Agent-contract-use-workbench";
+                }
                 after = core.after;
                 changedPaths = command == QStringLiteral("analysis.modal.configure")
                     ? QJsonArray{QStringLiteral("analysis.modal")}
@@ -4411,6 +4618,9 @@ QJsonObject ModelCommandHost::handle(const QJsonObject &request)
         for (const QString &field : {QStringLiteral("report"), QStringLiteral("bindingReadSet"),
                                     QStringLiteral("units"), QStringLiteral("invalidation")})
             if (nativePreview.contains(field)) result.insert(field, nativePreview.value(field));
+        if(command==QStringLiteral("piezo.configure-experiment")) {
+            result["requiresHostApproval"]=true;result["requiresManualApproval"]=true;
+        }
         if (runCommand)
         {
             result.insert(QStringLiteral("validation"), preview.validation);
@@ -5124,7 +5334,7 @@ QJsonObject ModelCommandHost::handle(const QJsonObject &request)
                              || preview.delta.kind == RModelCommandService::Delta::Kind::MeshRebind
                              || preview.delta.kind == RModelCommandService::Delta::Kind::PiezoExperiment))
         {
-            session->setModelChanged(modelID);
+            session->setModelInputsChanged(modelID);
         }
         else if (coreEdit)
         {

@@ -151,13 +151,8 @@ catch {
         if ($terminalBytes.Length -gt 65536) { throw 'Fixture worker terminal exceeds the bounded JSON size.' }
         $terminalText = (New-Object Text.UTF8Encoding($false, $true)).GetString($terminalBytes)
         $terminal = $terminalText | ConvertFrom-Json -ErrorAction Stop
-        Assert-V43NoGoEnvelope $terminal 'v43 fixture worker terminal' $candidate.candidateManifestIdentitySha256
-        if ($terminal.schema -cne 'range.pc11-v43-worker-terminal/v1' -or $terminal.status -cne 'FIXTURE_COMPLETE' -or
-            $terminal.fixtureOnly -ne $true -or $terminal.candidateManifestSha256 -cne $candidate.sha256 -or
-            $terminal.supervisorToken -cne $token -or [int]$terminal.workerPid -ne [int]$processInfo.processId -or
-            [int]$terminal.supervisorPid -ne [int]$PID) {
-            throw 'v43 fixture worker terminal did not match the candidate, token, or owned worker process.'
-        }
+        Assert-V43WorkerTerminal $terminal $candidate.sha256 $candidate.candidateManifestIdentitySha256 `
+            $token ([int]$processInfo.processId) ([int]$PID)
         $terminalAccepted = $true
         if ([V43NativeLaunchBoundary]::WaitForSingleObject($processHandle, 5000) -ne 0) {
             throw 'Fixture worker did not exit after publishing its terminal receipt.'

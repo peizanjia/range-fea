@@ -126,6 +126,7 @@ private slots:
     void diagnosesZeroExcitationAndInvalidSettings();
     void diagnosesDegenerateElementsAndMissingMaterial();
     void reconcilesModelStateWithProblemSpec();
+    void rejectsAlteredInitialConditionMetadata();
     void readsLiveBoundaryConditionLocalDirection();
     void readsLiveDynamicsAndModalSettings();
     void readsLivePointAndSurfaceProperties();
@@ -734,6 +735,46 @@ void TrustedMechanicsServiceTest::reconcilesModelStateWithProblemSpec()
     QVERIFY(candidate.inspection.value("observedPhysicalStateDigest").toString().size() == 64);
     QCOMPARE(candidate.inspection.value("physicalSummaryBasis").toString(),
              QStringLiteral("normalizedProblemSpec"));
+}
+
+void TrustedMechanicsServiceTest::rejectsAlteredInitialConditionMetadata()
+{
+    const QStringList types{"displacement", "velocity", "rotation", "angularVelocity"};
+    const QStringList units{"m", "m/s", "rad", "rad/s"};
+    const QStringList mutations{"disabled", "value-unit", "key-unit", "shifted-key", "extra-sample"};
+    for (int type = 0; type < types.size(); ++type) {
+        auto input = beamSpec();
+        input["analysis"] = QJsonObject{{"kind", "linearTransient"}, {"timeStep", q(0.01, "s")},
+            {"steps", 2}, {"damping", QJsonObject{{"rayleighAlpha", q(0.0, "1/s")},
+                                                  {"rayleighBeta", q(0.0, "s")}}}};
+        input["precision"] = QJsonObject{{"responseRelative", 0.01}};
+        input["initialConditions"] = QJsonArray{QJsonObject{{"type", types[type]},
+            {"selector", QJsonObject{{"kind", "freeEnd"}}},
+            {"components", force(0.001, 0.0, 0.0, units[type])}}};
+        const auto baseline = RTrustedMechanicsService::createCandidate(input, "source", "revision");
+        QVERIFY2(baseline.valid, qPrintable(baseline.message));
+        const auto positive = RTrustedMechanicsService::diagnose(input, &baseline.model, "source", "revision");
+        QVERIFY(!hasCode(positive["issues"].toArray(), "MODEL_INITIAL_CONDITION_SPEC_MISMATCH"));
+        for (const auto &mutation : mutations) {
+            RModel changed = baseline.model;
+            RInitialCondition *initial = nullptr;
+            for (uint i = 0; i < changed.getNPoints(); ++i)
+                if (changed.getPoint(i).getNInitialConditions())
+                    initial = &changed.getPoint(i).getInitialCondition(0);
+            QVERIFY(initial);
+            auto &first = initial->getComponent(0);
+            auto &second = initial->getComponent(1);
+            if (mutation == "disabled") first.setEnabled(false);
+            else if (mutation == "value-unit") first.setUnits("incorrect-unit");
+            else if (mutation == "key-unit") static_cast<RValueTable &>(first).setKeyUnits("ms");
+            else if (mutation == "shifted-key") { second.clear(); second.add(0.25, 0.0); }
+            else second.add(0.25, 1.0);
+            const auto negative = RTrustedMechanicsService::diagnose(input, &changed, "source", "revision");
+            QVERIFY2(hasCode(negative["issues"].toArray(), "MODEL_INITIAL_CONDITION_SPEC_MISMATCH"),
+                     qPrintable(types[type] + ": " + mutation));
+            QCOMPARE(negative["status"].toString(), QStringLiteral("error"));
+        }
+    }
 }
 
 void TrustedMechanicsServiceTest::readsLiveBoundaryConditionLocalDirection()

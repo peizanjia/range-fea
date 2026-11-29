@@ -156,6 +156,10 @@ class Session : public QObject
         bool openProject(const QString &workspace, QString *error = nullptr);
         QString projectWorkspace() const;
         QJsonObject projectContext() const;
+        bool openProjectDocument(const QString &projectId, const QString &persistentDocumentId,
+                                 bool frozenCopy, QString *error = nullptr,
+                                 const QJsonObject &expectedDocument = {});
+        uint findOpenProjectModel(const QString &persistentDocumentId) const;
         QJsonObject documentProjectContext(uint modelID) const;
         QJsonObject createDocumentSnapshot(uint modelID, QString *error = nullptr);
         bool canMutateDocument(uint modelID, QString *error = nullptr);
@@ -211,6 +215,10 @@ class Session : public QObject
 
         //! Set model to the list at given position.
         void setModel(uint position, const Model &model);
+
+        //! Publish a mesh only while its document still matches the captured source.
+        bool publishGeneratedMesh(const QPair<QString, quint64> &sourceStamp, const QString &sessionEpoch,
+                                  const Model &mesh, QString *error);
 
         //! Remove model from the list.
         void removeModel(uint position);
@@ -270,6 +278,7 @@ class Session : public QObject
 
         //! Emit signal that model has changed.
         void setModelChanged(uint modelID);
+        void setModelInputsChanged(uint modelID);
 
         //! Emit signal that model has been renamed.
         void setModelRenamed(uint modelID);
@@ -514,11 +523,14 @@ class Session : public QObject
 
     protected:
 
-        void addModelInternal(const Model &model,
-                              const std::optional<RProjectCatalog::SourceBinding> &sourceBinding);
+        QString addModelInternal(const Model &model,
+                                 const std::optional<RProjectCatalog::SourceBinding> &sourceBinding,
+                                 QString *immediateError = nullptr,
+                                 const RProjectCatalog::Document *projectDocument = nullptr);
         void attachProjectDocument(uint modelID, const QString &runtimeIdentity,
                                    const std::optional<RProjectCatalog::SourceBinding> &sourceBinding,
-                                   const QString &unverifiedSourcePath);
+                                   const QString &unverifiedSourcePath,
+                                   const RProjectCatalog::DocumentInstanceLeasePtr &lease = {});
         void flushProjectCatalogUpdates();
         bool advanceModelCommandStamp(uint modelID, const QPair<QString, quint64> *expected,
                                       QPair<QString, quint64> *changed);

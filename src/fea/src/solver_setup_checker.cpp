@@ -131,8 +131,18 @@ void SolverSetupChecker::checkMaterials(QStringList &warnings, QStringList &erro
 
 void SolverSetupChecker::checkBoundaryConditions(QStringList &warnings, QStringList &errors) const
 {
+    const auto hasEnabledComponent = [](const RBoundaryCondition &condition)
+    {
+        for (uint i = 0; i < condition.size(); ++i)
+        {
+            if (condition.getComponent(i).getEnabled())
+                return true;
+        }
+        return false;
+    };
     bool hasExplicit = false;
     bool hasImplicit = false;
+    int inactiveConditions = 0;
 
     std::vector<RProblemType> problemTypes = RProblem::getTypes(this->rModel.getProblemTaskTree().getProblemTypeMask());
 
@@ -142,7 +152,15 @@ void SolverSetupChecker::checkBoundaryConditions(QStringList &warnings, QStringL
 
         for (uint j=0;j<pElementGroup->getNBoundaryConditions();j++)
         {
-            if (pElementGroup->getBoundaryCondition(j).getExplicit())
+            const auto &condition = pElementGroup->getBoundaryCondition(j);
+            if (!hasEnabledComponent(condition))
+            {
+                if (inactiveConditions++ < 5)
+                    warnings.append(QObject::tr("%1 on %2 has no enabled components and will be ignored.")
+                        .arg(RBoundaryCondition::getName(condition.getType()), pElementGroup->getName()));
+                continue;
+            }
+            if (condition.getExplicit())
             {
                 hasExplicit = true;
             }
@@ -153,9 +171,14 @@ void SolverSetupChecker::checkBoundaryConditions(QStringList &warnings, QStringL
         }
     }
 
+    if (inactiveConditions > 5)
+        warnings.append(QObject::tr("Additional boundary conditions with no enabled components: %1.")
+            .arg(inactiveConditions - 5));
+
     if (!hasExplicit && !hasImplicit)
     {
-        errors.append(QObject::tr("No boundary condition assigned."));
+        errors.append(inactiveConditions == 0 ? QObject::tr("No boundary condition assigned.")
+                                               : QObject::tr("No active boundary condition assigned."));
         return;
     }
 
@@ -180,7 +203,8 @@ void SolverSetupChecker::checkBoundaryConditions(QStringList &warnings, QStringL
             {
                 const RElementGroup *pElementGroup = this->rModel.getElementGroupPtr(k);
 
-                if (pElementGroup->hasBoundaryCondition(conditionTypes[j]))
+                if (pElementGroup->hasBoundaryCondition(conditionTypes[j]) &&
+                    hasEnabledComponent(pElementGroup->getBoundaryCondition(conditionTypes[j])))
                 {
                     if (RBoundaryCondition::getExplicit(conditionTypes[j]))
                     {

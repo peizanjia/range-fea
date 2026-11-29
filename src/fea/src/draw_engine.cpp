@@ -35,9 +35,13 @@ void DrawEngine::stop()
 void DrawEngine::processObjects(const QList<uint> &modelIDs, bool mergeNearNodes, double tolerance, bool findNearest)
 {
     R_LOG_TRACE_IN;
+    auto *session = Application::instance()->getSession();
     for (int i=0;i<modelIDs.size();i++)
     {
-        Application::instance()->getSession()->storeCurentModelVersion(modelIDs[i],tr("Draw object"));
+        const uint modelID = modelIDs[i];
+        auto &target = session->getModel(modelID);
+        const bool selectedEmptyModel = target.isEmpty() && target.isSelected();
+        session->storeCurentModelVersion(modelID,tr("Draw object"));
         for (int j=0;j<this->objects.size();j++)
         {
             // Change alpha of each entity to 255
@@ -50,9 +54,11 @@ void DrawEngine::processObjects(const QList<uint> &modelIDs, bool mergeNearNodes
                 a = 255;
                 rEntityGroup->getData().setColor(r,g,b,a);
             }
-            Application::instance()->getSession()->getModel(modelIDs[i]).insertModel(this->objects[j]->getModel(),mergeNearNodes,tolerance,findNearest);
+            target.insertModel(this->objects[j]->getModel(),mergeNearNodes,tolerance,findNearest);
         }
-        Application::instance()->getSession()->setModelChanged(modelIDs[i]);
+        session->setModelInputsChanged(modelID);
+        if (selectedEmptyModel && !session->isModelSelected(modelID))
+            session->setModelSelected(modelID,true);
     }
     qDeleteAll(this->objects);
     this->objects.clear();

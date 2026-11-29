@@ -6,7 +6,10 @@
 #include <QComboBox>
 #include <QTreeWidget>
 
+#include "graph_data.h"
+
 #include <rml_monitoring_point.h>
+#include "series_plot_widget.h"
 
 class MonitoringPointGraphDialog : public QDialog
 {
@@ -15,8 +18,16 @@ class MonitoringPointGraphDialog : public QDialog
 
     protected:
 
+        //! Source identity retained verbatim for display and export.
+        QString sourceFileName;
+
         //! Monitoring points agregated structure.
-        QMap< RMonitoringPoint,QVector<RRVector> > data;
+        struct Sample
+        {
+            uint index;
+            RRVector values;
+        };
+        QMap<RMonitoringPoint,QVector<Sample>> data;
         //! Monitoring points combo box.
         QComboBox *monitoringPointsCombo;
         //! Monitoring point values tree widget.
@@ -37,6 +48,14 @@ class MonitoringPointGraphDialog : public QDialog
 
         //! Populate values tree widget.
         void populateValuesTree();
+
+        //! Labels and graph for the selected recorded history.
+        QStringList valueLabels() const;
+        GraphData selectedGraphData() const;
+        SeriesPlotWidget::Dataset selectedPlotDataset(int component) const;
+
+        //! Atomically export the selected history, reporting failures to the caller.
+        bool exportCsv(const QString &fileName, QString *errorMessage) const;
 
         //! Dislpay graph dialog.
         void displayInGraph();
