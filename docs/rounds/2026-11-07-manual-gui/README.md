@@ -51,6 +51,7 @@
 
 ## 计划与交接
 
+- [原型差距与 GUI 界面重构计划](plans/COURSEWORK_GUI_REDESIGN.md)
 - [课程演示界面分阶段交付计划](plans/COURSEWORK_GUI_DELIVERY_20261129.md)
 - [课程演示 GUI 交互与验收记录](COURSEWORK_GUI_EXECUTION.md)
 - [GUI_WORKFLOW_OPTIMIZATION_PLAN.md](plans/GUI_WORKFLOW_OPTIMIZATION_PLAN.md)
