@@ -42,3 +42,11 @@
 ## 界面差距复核
 
 对照 `b340282` 的源码、已保存实机截图和 11 月 26 日的效果图。当前工作区入口打开已有停靠页。竖排面板、视口渐变和分散的操作面板构成主要视觉差距。之前的七组回归作为功能证据登记。主窗口布局、主题和上下文交互按[界面重构验收细则](plans/COURSEWORK_GUI_REDESIGN.md)另行验收。本次复核使用既有截图和日志。
+
+## 界面验收效果图
+
+2026-11-29 发布六张设计效果图，涵盖静力设置、位移云图、振型动画、压电控制、工况对比和窄窗。每张图及其操作验收条件均已嵌入[界面重构计划](plans/COURSEWORK_GUI_REDESIGN.md#效果图与验收目标)。
+
+- **静力与模态来源。** `artifacts/coursework-gui-20261129-execution/` 中的 `beam-static/model-00000.rbm` 和 `modal/beam-00001.rbm` 至 `modal/beam-00004.rbm`。使用四面体模型的外表面、节点位移和振型，静力位移模量峰值约 1.162 mm。模态显示幅值为原型的可视化设置。
+- **压电来源。** `artifacts/manual-gui-workflow-audit-20261107/demo-final/fixtures/` 中的 `cantilever-MPC.rbm` 与 `cantilever-{none,LQR,MPC}.csv`。示意梁按端口和网格位置绘制。三组曲线取节点 5 的 Z 向位移，各 1,661 个共同采样时刻。LQR 和 MPC 相对未控位移 RMS 降低 30.02% 和 34.67%。两条 MPC 电压曲线读取请求值与实际施加值。
+- **原型验证。** 在离线浏览器检查了两种尺寸、深浅主题、模型树选择与属性联动、工作区切换、第四阶振型选择和对比游标联动。交互原型和渲染检查记录位于 `artifacts/coursework-gui-visual-targets/`。Qt 实机验收从阶段 0 的同场景基线截图开始。
