@@ -3,11 +3,17 @@
 #include <QVBoxLayout>
 #include <QToolBar>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QLabel>
+#include <QLocale>
+#include <QSignalBlocker>
+#include <QSlider>
 #include <QSpinBox>
 #include <QFile>
 #include <QFileInfo>
 #include <QTimer>
+
+#include <cmath>
 
 #include <rbl_job_manager.h>
 #include <rbl_progress.h>
@@ -46,21 +52,22 @@ ModelRecordsSelector::ModelRecordsSelector(QWidget *parent)
 
     QList<QAction*> actions;
 
-    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_first.svg"),"First",this));
+    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_first.svg"),tr("First frame"),this));
     QObject::connect(actions.last(), &QAction::triggered, this->tree, &ModelRecordsTree::markFirst);
 
-    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_backward.svg"),"Backward",this));
+    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_backward.svg"),tr("Previous frame"),this));
     QObject::connect(actions.last(), &QAction::triggered, this->tree, &ModelRecordsTree::markPrevious);
 
-    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_play.svg"),"Play",this));
+    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_play.svg"),tr("Play"),this));
     // Start playback at the selected "From" record (jumpToFirst = true); pausing ignores it.
     QObject::connect(actions.last(), &QAction::triggered, this, [this](){ this->playToggle(true); });
     this->playAction = actions.last();
+    this->playAction->setObjectName("resultPlaybackToggle");
 
-    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_forward.svg"),"Forward",this));
+    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_forward.svg"),tr("Next frame"),this));
     QObject::connect(actions.last(), &QAction::triggered, this->tree, &ModelRecordsTree::markNext);
 
-    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_last.svg"),"Last",this));
+    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_last.svg"),tr("Last frame"),this));
     QObject::connect(actions.last(), &QAction::triggered, this->tree, &ModelRecordsTree::markLast);
 
     toolBar->addActions(actions);
@@ -71,11 +78,29 @@ ModelRecordsSelector::ModelRecordsSelector(QWidget *parent)
 
     actions.clear();
 
-    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_record.svg"),"Record",this));
+    actions.append(new QAction(QIcon(":/icons/media/pixmaps/range-play_record.svg"),tr("Record video"),this));
     QObject::connect(actions.last(), &QAction::triggered, this, &ModelRecordsSelector::onRecordVideo);
     this->recordAction = actions.last();
+    this->recordAction->setObjectName("resultVideoRecord");
 
     toolBar->addActions(actions);
+
+    this->frameSlider = new QSlider(Qt::Horizontal, this);
+    this->frameSlider->setObjectName("resultFrameSlider");
+    this->frameSlider->setAccessibleName(tr("Result frame"));
+    this->frameSlider->setTracking(false);
+    this->frameSlider->setToolTip(tr("Seek through result files for the selected model"));
+    layout->addWidget(this->frameSlider);
+    connect(this->frameSlider, &QSlider::valueChanged, this, [this](int position) {
+        if (this->frameSlider->isEnabled() && position >= 0 && position < this->frameRecords.size())
+            this->tree->markRecord(this->frameRecords.at(position));
+    });
+
+    this->frameStatus = new QLabel(this);
+    this->frameStatus->setObjectName("resultFrameStatus");
+    this->frameStatus->setContentsMargins(4, 0, 4, 0);
+    this->frameStatus->setWordWrap(true);
+    layout->addWidget(this->frameStatus);
 
     QToolBar *rangeToolBar = new QToolBar;
     layout->addWidget(rangeToolBar);
@@ -93,6 +118,14 @@ ModelRecordsSelector::ModelRecordsSelector(QWidget *parent)
     this->endSpin->setPrefix(tr("To") + " ");
     this->endSpin->setToolTip(tr("Last record to play / record"));
     rangeToolBar->addWidget(this->endSpin);
+
+    this->playbackSpeed = new QComboBox(this);
+    this->playbackSpeed->setObjectName("resultPlaybackSpeed");
+    this->playbackSpeed->setAccessibleName(tr("Playback speed"));
+    this->playbackSpeed->setToolTip(tr("Display speed in frames per second. Physical time and video encoding settings are independent."));
+    for (int framesPerSecond : {1, 2, 5, 10})
+        this->playbackSpeed->addItem(tr("%1 fps").arg(framesPerSecond), 1000 / framesPerSecond);
+    rangeToolBar->addWidget(this->playbackSpeed);
 
     // Keep the end record at or after the start record.
     QObject::connect(this->startSpin,
@@ -207,17 +240,51 @@ void ModelRecordsSelector::onRecordMarked(uint modelID, const QString &recordFil
 {
     RLogger::info("Selected record: \'%s\'\n", recordFileName.toUtf8().constData());
 
-    RJob *updateJob = new ModelIO(MODEL_IO_UPDATE, recordFileName, &Application::instance()->getSession()->getModel(modelID));
+    auto *session = Application::instance()->getSession();
+    const QString modelIdentity = session->modelCommandStamp(modelID).first;
+    RJob *updateJob = new ModelIO(MODEL_IO_UPDATE, recordFileName, &session->getModel(modelID));
     const quint64 generation = this->playbackGeneration;
     ++this->pendingRecordUpdates;
+    ++this->activeRecordLoads;
+    this->loadedFrameStamp = {};
+    this->loadedFrameFile.clear();
+    this->failedFrameIdentity.clear();
+    this->failedFrameFile.clear();
+    this->updateTimeline();
 
     QObject::connect(updateJob,
                      &RJob::finished,
                      this,
-                     [this, modelID, generation]() { this->onUpdateJobFinished(modelID, generation); });
-    QObject::connect(updateJob, &RJob::failed, this, [this, generation]() {
+                     [this, session, modelIdentity, recordFileName, generation]() {
+        --this->activeRecordLoads;
+        if (generation != this->playbackGeneration)
+        {
+            this->updateTimeline();
+            return;
+        }
+        const uint currentID = session->findModelByCommandIdentity(modelIdentity);
+        if (currentID == RConstants::eod)
+        {
+            this->stopPlayback(tr("The result model closed while its frame was loading."));
+            return;
+        }
+        if (session->getModel(currentID).getFileName() == recordFileName)
+        {
+            this->loadedFrameStamp = session->modelCommandStamp(currentID);
+            this->loadedFrameFile = recordFileName;
+        }
+        this->onUpdateJobFinished(currentID, generation);
+    });
+    QObject::connect(updateJob, &RJob::failed, this, [this, modelIdentity, recordFileName, generation]() {
+        --this->activeRecordLoads;
         if (generation == this->playbackGeneration)
+        {
+            this->failedFrameIdentity = modelIdentity;
+            this->failedFrameFile = recordFileName;
             this->stopPlayback(tr("The selected result record could not be loaded."));
+        }
+        else
+            this->updateTimeline();
     });
 
     RJobManager::getInstance().submit(updateJob);
@@ -226,7 +293,7 @@ void ModelRecordsSelector::onRecordMarked(uint modelID, const QString &recordFil
 void ModelRecordsSelector::onRecordFinished()
 {
     const quint64 generation = this->playbackGeneration;
-    QTimer::singleShot(this->recordIndicator ? 0 : 1000, this, [this, generation]() {
+    QTimer::singleShot(this->recordIndicator ? 0 : this->playbackSpeed->currentData().toInt(), this, [this, generation]() {
         if (generation == this->playbackGeneration && this->markNextIndicator)
             this->loadNextRecord();
     });
@@ -237,6 +304,7 @@ void ModelRecordsSelector::finishRecordUpdate(quint64 generation)
     if (generation != this->playbackGeneration || this->pendingRecordUpdates == 0)
         return;
     --this->pendingRecordUpdates;
+    this->updateTimeline();
     if (this->pendingRecordUpdates == 0 && this->markNextIndicator)
         emit this->recordFinished();
 }
@@ -251,9 +319,9 @@ void ModelRecordsSelector::stopPlayback(const QString &error)
     this->recordIndicator = false;
     this->tree->setEnabled(true);
     this->playAction->setIcon(QIcon(":/icons/media/pixmaps/range-play_play.svg"));
-    this->playAction->setText("Play");
-    this->recordAction->setEnabled(true);
+    this->playAction->setText(tr("Play"));
     Application::instance()->getMainWindow()->progressAutoHideEnable();
+    this->updateTimeline();
 }
 
 void ModelRecordsSelector::onUpdateJobFinished(uint modelID, quint64 generation)
@@ -348,20 +416,82 @@ void ModelRecordsSelector::updateRecordRange()
     {
         this->endSpin->setValue(int(last));
     }
+    this->updateTimeline();
+}
+
+void ModelRecordsSelector::updateTimeline()
+{
+    const bool loading = this->activeRecordLoads != 0;
+    this->playAction->setEnabled(this->markNextIndicator || !loading);
+    this->recordAction->setEnabled(!this->markNextIndicator && !loading);
+
+    const auto *session = Application::instance()->getSession();
+    const QList<uint> selectedModels = session->getSelectedModelIDs();
+    this->frameRecords.clear();
+    if (selectedModels.size() == 1)
+        this->frameRecords = this->tree->getRecordNumbers(selectedModels.first());
+
+    const QSignalBlocker blocker(this->frameSlider);
+    this->frameSlider->setRange(0, qMax(0, int(this->frameRecords.size()) - 1));
+    this->frameSlider->setEnabled(this->frameRecords.size() > 1 &&
+                                  !this->markNextIndicator && !loading);
+    if (this->frameRecords.isEmpty())
+    {
+        this->frameStatus->setText(selectedModels.size() == 1
+                                  ? tr("No result frames available")
+                                  : tr("Select one model to use the frame timeline"));
+        return;
+    }
+
+    const uint record = this->tree->getMarkedRecordNumber();
+    const qsizetype position = this->frameRecords.indexOf(record);
+    this->frameSlider->setValue(position < 0 ? 0 : int(position));
+    if (position < 0)
+    {
+        this->frameStatus->setText(tr("%1 frames available").arg(this->frameRecords.size()));
+        return;
+    }
+    QString status = tr("Frame %1 / %2 · Record %3").arg(position + 1).arg(this->frameRecords.size()).arg(record);
+    const uint modelID = selectedModels.first();
+    const auto &model = session->getModel(modelID);
+    const auto &time = model.getTimeSolver();
+    const auto &mode = model.getProblemSetup().getModalSetup();
+    const auto stamp = session->modelCommandStamp(modelID);
+    const QString recordFileName = RFileUtils::getFileNameWithTimeStep(model.getFileName(), record);
+    if (loading)
+        status += tr(" · Loading");
+    else if (this->failedFrameIdentity == stamp.first && this->failedFrameFile == recordFileName)
+        status += tr(" · Load failed");
+    else if (this->loadedFrameStamp == stamp && this->loadedFrameFile == recordFileName)
+    {
+        status += tr(" · Loaded");
+        if (time.getEnabled() && time.getCurrentTimeStep() == record - 1 && std::isfinite(time.getComputedTime()))
+            status += tr(" · Time %1 s").arg(QLocale().toString(time.getComputedTime(), 'g', 9));
+        else if (!time.getEnabled() && (model.getProblemTaskTree().getProblemTypeMask() & R_PROBLEM_STRESS_MODAL)
+                 && mode.getMode() == record - 1)
+            status += tr(" · Mode %1 (%2 Hz)").arg(record).arg(QLocale().toString(mode.getFrequency(), 'g', 9));
+    }
+    else
+        status += tr(" · Selected");
+    this->frameStatus->setText(status);
 }
 
 void ModelRecordsSelector::playToggle(bool jumpToFirst)
 {
     if (!this->markNextIndicator)
     {
+        if (this->activeRecordLoads != 0 ||
+            !this->tree->getRecordCountInRange(uint(this->startSpin->value()), uint(this->endSpin->value())))
+            return;
         ++this->playbackGeneration;
         this->pendingRecordUpdates = 0;
         this->markNextIndicator = true;
         this->tree->setEnabled(false);
         Application::instance()->getMainWindow()->progressAutoHideDisable();
         this->playAction->setIcon(QIcon(":/icons/media/pixmaps/range-play_pause.svg"));
-        this->playAction->setText("Pause");
+        this->playAction->setText(tr("Pause"));
 
+        this->updateTimeline();
         this->loadNextRecord(jumpToFirst);
     }
     else
@@ -407,15 +537,19 @@ void ModelRecordsSelector::loadNextRecord(bool jumpToFirst)
 
 void ModelRecordsSelector::onRecordVideo()
 {
+    if (this->markNextIndicator || this->activeRecordLoads != 0)
+        return;
     uint numberOfRecords = this->tree->getRecordCountInRange(uint(this->startSpin->value()),
                                                              uint(this->endSpin->value()));
+    if (numberOfRecords == 0)
+        return;
     VideoSettingsDialog videoSettingsDialog(this->videoSettings,numberOfRecords);
-    if (videoSettingsDialog.exec() == QDialog::Accepted)
+    if (videoSettingsDialog.exec() == QDialog::Accepted && !this->markNextIndicator &&
+        this->activeRecordLoads == 0 &&
+        this->tree->getRecordCountInRange(uint(this->startSpin->value()), uint(this->endSpin->value())) != 0)
     {
-        if (this->markNextIndicator) this->stopPlayback();
         this->videoSettings = videoSettingsDialog.getVideoSettings();
         this->recordIndicator = true;
-        this->recordAction->setDisabled(true);
         this->playToggle(true);
     }
 }

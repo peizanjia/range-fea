@@ -304,11 +304,12 @@ private slots:
 
     void actualTwoJobNativeCurvesReferenceAndCompleteCsvThroughGui()
     {
-#if defined(RANGE_SERIES_PACKAGE) && defined(RANGE_SERIES_SOLVER) && defined(RANGE_SERIES_NATIVE) && defined(RANGE_SERIES_EXAMPLES)
+#if defined(RANGE_SERIES_PACKAGE) && defined(RANGE_SERIES_SOLVER) && defined(RANGE_SERIES_NATIVE) && defined(RANGE_SERIES_NATIVE_RESULTS) && defined(RANGE_SERIES_EXAMPLES)
         QTemporaryDir actualFixture; QVERIFY(actualFixture.isValid());
         auto actual = WorkflowProcess::defaultConfiguration(actualFixture.path()+"/workspace");
         actual.python=QString::fromUtf8(RANGE_SERIES_PYTHON); actual.packageDirectory=QString::fromUtf8(RANGE_SERIES_PACKAGE);
         actual.solver=QString::fromUtf8(RANGE_SERIES_SOLVER); actual.native=QString::fromUtf8(RANGE_SERIES_NATIVE);
+        actual.nativeResults=QString::fromUtf8(RANGE_SERIES_NATIVE_RESULTS);
         actual.examples=QString::fromUtf8(RANGE_SERIES_EXAMPLES);
         QProcess bootstrap; auto env=QProcessEnvironment::systemEnvironment(); env.insert("PYTHONPATH",actual.packageDirectory);
         env.insert("PYTHONNOUSERSITE","1"); bootstrap.setProcessEnvironment(env);
@@ -343,7 +344,9 @@ private slots:
             const auto configured=execute("workflow.configure",{{"dt",.005},{"steps",20},{"targetDamping",damping},{"sourceId",source.value("sourceId")}});
             QCOMPARE(configured.value("state").toString(),QString("succeeded"));
             const auto job=execute("workflow.run",{{"mode","both"},{"independentReference",true}});
-            QCOMPARE(job.value("state").toString(),QString("succeeded")); nativeJobs<<job.value("jobId").toString();
+            QVERIFY2(job.value("state").toString() == QStringLiteral("succeeded"),
+                     qPrintable(QJsonDocument(job).toJson(QJsonDocument::Compact)));
+            nativeJobs << job.value("jobId").toString();
         }
         w.refresh(); auto *jobChoice=control<QComboBox>(w,"seriesJobChoice");
         auto *modeChoice=control<QComboBox>(w,"seriesModeChoice"); auto *channelChoice=control<QComboBox>(w,"seriesChannelChoice");

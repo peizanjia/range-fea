@@ -6,6 +6,7 @@
 #include <QStatusBar>
 #include <QSplitter>
 #include <QScrollBar>
+#include <QToolButton>
 #include <QHBoxLayout>
 #include <QScrollArea>
 #include <QSet>
@@ -332,11 +333,99 @@ MainWindow::MainWindow(Session *session,
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
     solverDockTabWidget->addTab(scrollable(new ExtensionWidget(workflowWidget->transport(), solverDockTabWidget), "extensionsTabScroll"), tr("Extensions"));
 
+    auto *workspaceToolbar = findChild<QToolBar *>("workspaceToolBar");
+    const auto workspaceMenu = [workspaceToolbar](const QString &name, const QString &label) {
+        auto *button = new QToolButton(workspaceToolbar);
+        button->setObjectName(name);
+        button->setText(label);
+        button->setAccessibleName(label);
+        button->setMinimumHeight(28);
+        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        button->setPopupMode(QToolButton::InstantPopup);
+        button->setAutoRaise(true);
+        auto *menu = new QMenu(button);
+        button->setMenu(menu);
+        workspaceToolbar->addWidget(button);
+        return menu;
+    };
+    const auto dockPage = [](QMenu *menu, const QString &label, QDockWidget *dock,
+                             QTabWidget *tabs, QWidget *content) {
+        menu->addAction(label, dock, [dock, tabs, content] {
+            for (int index = 0; index < tabs->count(); ++index)
+            {
+                const auto *page = qobject_cast<QScrollArea *>(tabs->widget(index));
+                if (page && page->widget() == content)
+                {
+                    tabs->setCurrentIndex(index);
+                    break;
+                }
+            }
+            dock->show();
+            dock->raise();
+        });
+    };
+    const auto addModelPage = [&](QMenu *menu, const QString &label, QWidget *page) {
+        dockPage(menu, label, modelDock, modelDockTabWidget, page);
+    };
+    const auto addSolverPage = [&](QMenu *menu, const QString &label, QWidget *page) {
+        dockPage(menu, label, solverDock, solverDockTabWidget, page);
+    };
+    const auto showControl = [controlDock](auto showPage) {
+        controlDock->show();
+        controlDock->raise();
+        showPage();
+    };
+
+    auto *modelMenu = workspaceMenu("workspaceModel", tr("Model"));
+    addModelPage(modelMenu, tr("Model tree"), modelsTab);
+    addModelPage(modelMenu, tr("Documents"), documentsTab);
+    addSolverPage(modelMenu, tr("Materials"), materialTab);
+
+    auto *meshMenu = workspaceMenu("workspaceMesh", tr("Mesh"));
+    meshMenu->addAction(this->actionList->getAction(Action::ACTION_GEOMETRY_VOLUME_GENERATE_TETRAHEDRA));
+    meshMenu->addAction(tr("Mesh candidates"), workflowWidget, [=] {
+        showControl([=] { workflowWidget->showMeshCandidates(); });
+    });
+
+    auto *physicsMenu = workspaceMenu("workspacePhysics", tr("Physics"));
+    addSolverPage(physicsMenu, tr("Boundary conditions"), bcTab);
+    addSolverPage(physicsMenu, tr("Initial conditions"), icTab);
+    addSolverPage(physicsMenu, tr("Environment conditions"), ecTab);
+    physicsMenu->addAction(tr("Piezo control"), workflowWidget, [=] {
+        showControl([=] { workflowWidget->showPiezoControl(); });
+    });
+
+    auto *studyMenu = workspaceMenu("workspaceStudy", tr("Study"));
+    addSolverPage(studyMenu, tr("Analysis setup"), problemTab);
+    studyMenu->addAction(this->actionList->getAction(Action::ACTION_SOLVER_START));
+    studyMenu->addAction(this->actionList->getAction(Action::ACTION_SOLVER_STOP));
+    studyMenu->addAction(this->actionList->getAction(Action::ACTION_REPORT_SOLVER_LOG));
+
+    auto *resultMenu = workspaceMenu("workspaceResults", tr("Results"));
+    addSolverPage(resultMenu, tr("Contours and deformation"), resultsTab);
+    addModelPage(resultMenu, tr("Animation and records"), recordsTab);
+    resultMenu->addAction(tr("Compare curves"), workflowWidget, [=] {
+        showControl([=] { workflowWidget->showCurveComparison(); });
+    });
+    resultMenu->addAction(tr("Native job results"), workflowWidget, [=] {
+        showControl([=] { workflowWidget->showDocumentResults(); });
+    });
+    resultMenu->addAction(this->actionList->getAction(Action::ACTION_REPORT_MONITORING_POINT_GRAPH));
+    resultMenu->addSeparator();
+    resultMenu->addAction(this->actionList->getAction(Action::ACTION_GEOMETRY_CUT_CREATE));
+    resultMenu->addAction(this->actionList->getAction(Action::ACTION_GEOMETRY_ISO_CREATE));
+    resultMenu->addAction(this->actionList->getAction(Action::ACTION_REPORT_CREATE_REPORT));
+
     this->restoreGeometry(this->applicationSettings->value("mainWindow/geometry").toByteArray());
     const bool restoredLayout = this->restoreState(this->applicationSettings->value("mainWindow/windowState").toByteArray());
     // Feature panels have their own dock surfaces: the conversation composer
     // stays visible and the control monitor can use the full viewport width.
     auto *panelsMenu = menuBar()->addMenu(tr("Panels"));
+    auto *toolbarsMenu = panelsMenu->addMenu(tr("Toolbars"));
+    for (const char *name : {"mainToolBar", "workspaceToolBar", "drawToolBar", "surfaceToolBar"})
+    {
+        toolbarsMenu->addAction(findChild<QToolBar *>(name)->toggleViewAction());
+    }
 #if RANGE_ENABLE_AGENT
     for (auto *dock : {modelDock, solverDock, agentDock, controlDock})
 #else
@@ -351,6 +440,8 @@ MainWindow::MainWindow(Session *session,
     }
     if (!restoredLayout)
     {
+        findChild<QToolBar *>("drawToolBar")->hide();
+        findChild<QToolBar *>("surfaceToolBar")->hide();
 #if RANGE_ENABLE_AGENT
         if (evaluationSlotBinding.enabled)
         {
@@ -791,35 +882,24 @@ void MainWindow::createToolBars()
     mainToolBar->addAction(this->actionList->getAction(Action::ACTION_MODEL_NEW));
     mainToolBar->addAction(this->actionList->getAction(Action::ACTION_MODEL_OPEN));
     mainToolBar->addAction(this->actionList->getAction(Action::ACTION_MODEL_SAVE));
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_MODEL_CLOSE));
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_APPLICATION_QUIT));
     mainToolBar->addSeparator();
     mainToolBar->addAction(this->actionList->getAction(Action::ACTION_GEOMETRY_UNDO));
     mainToolBar->addAction(this->actionList->getAction(Action::ACTION_GEOMETRY_REDO));
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_GEOMETRY_TRANSFORM));
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_GEOMETRY_VOLUME_GENERATE_TETRAHEDRA));
-    mainToolBar->addSeparator();
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_PROBLEM_TASK_FLOW));
-    mainToolBar->addSeparator();
     mainToolBar->addAction(this->actionList->getAction(Action::ACTION_SOLVER_START));
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_SOLVER_STOP));
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_SOLVER_KILL));
     mainToolBar->addSeparator();
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_REPORT_CONVERGENCE_GRAPH));
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_REPORT_CREATE_REPORT));
-    mainToolBar->addSeparator();
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_MODEL_RELOAD_RESULTS));
 
     QWidget* spacer = new QWidget();
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     mainToolBar->addWidget(spacer);
 
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_CLOUD_FILE_MANAGER));
     mainToolBar->addSeparator();
     mainToolBar->addAction(this->actionList->getAction(Action::ACTION_APPLICATION_SETTINGS));
     mainToolBar->addSeparator();
     mainToolBar->addAction(this->actionList->getAction(Action::ACTION_APPLICATION_HELP));
-    mainToolBar->addAction(this->actionList->getAction(Action::ACTION_APPLICATION_ABOUT));
+
+    auto *workspaceToolbar = new QToolBar(tr("Workspaces"), this);
+    workspaceToolbar->setObjectName("workspaceToolBar");
+    this->addToolBar(Qt::TopToolBarArea, workspaceToolbar);
 
     this->addToolBarBreak();
 

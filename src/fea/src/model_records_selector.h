@@ -8,6 +8,10 @@
 #include "model_records_tree.h"
 #include "video_settings.h"
 
+class QComboBox;
+class QLabel;
+class QSlider;
+
 class ModelRecordsSelector : public QWidget
 {
 
@@ -35,6 +39,21 @@ class ModelRecordsSelector : public QWidget
         QSpinBox *endSpin;
         //! Video settings.
         VideoSettings videoSettings;
+
+    private:
+
+        QSlider *frameSlider;
+        QLabel *frameStatus;
+        QComboBox *playbackSpeed;
+        QList<uint> frameRecords;
+        QPair<QString, quint64> loadedFrameStamp;
+        QString loadedFrameFile;
+        QString failedFrameIdentity;
+        QString failedFrameFile;
+        uint activeRecordLoads = 0;
+
+        //! Sync timeline positions and metadata with the selected model.
+        void updateTimeline();
 
     public:
 

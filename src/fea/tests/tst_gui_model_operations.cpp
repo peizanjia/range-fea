@@ -1,6 +1,7 @@
 #include <QtTest>
 
 #include <QApplication>
+#include <QAction>
 #include <QCoreApplication>
 #include <QComboBox>
 #include <QCryptographicHash>
@@ -12,6 +13,8 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QLabel>
+#include <QMenu>
+#include <QToolButton>
 #include <QPushButton>
 #include <QJsonDocument>
 #include <QLockFile>
@@ -407,6 +410,48 @@ private:
     }
 
 private slots:
+    void resultsWorkspaceOpensExistingPanels()
+    {
+        auto *window = Application::instance()->getMainWindow();
+        QVERIFY(window);
+        for (const char *name : {"workspaceModel", "workspaceMesh", "workspacePhysics",
+                                 "workspaceStudy", "workspaceResults"})
+        {
+            auto *button = window->findChild<QToolButton *>(name);
+            QVERIFY(button && button->menu() && !button->menu()->actions().isEmpty());
+        }
+        auto *button = window->findChild<QToolButton *>("workspaceResults");
+        const auto actions = button->menu()->actions();
+        QVERIFY(actions.size() >= 4);
+        auto *solverDock = window->findChild<QDockWidget *>("solverDock");
+        auto *modelDock = window->findChild<QDockWidget *>("modelDock");
+        auto *controlDock = window->findChild<QDockWidget *>("controlDock");
+        QVERIFY(solverDock && modelDock && controlDock);
+        auto *solverTabs = qobject_cast<QTabWidget *>(solverDock->widget());
+        auto *modelTabs = qobject_cast<QTabWidget *>(modelDock->widget());
+        auto *workflowTabs = controlDock->findChild<QTabWidget *>("workflowPages");
+        QVERIFY(solverTabs && modelTabs && workflowTabs);
+        const auto previousSolver = solverTabs->currentIndex();
+        const auto previousModel = modelTabs->currentIndex();
+        const auto previousWorkflow = workflowTabs->currentIndex();
+        const auto previousVisibility = controlDock->isHidden();
+        auto restore = qScopeGuard([&] {
+            solverTabs->setCurrentIndex(previousSolver);
+            modelTabs->setCurrentIndex(previousModel);
+            workflowTabs->setCurrentIndex(previousWorkflow);
+            controlDock->setVisible(!previousVisibility);
+        });
+        actions[0]->trigger();
+        QCOMPARE(solverTabs->currentWidget()->objectName(), QStringLiteral("resultsTabScroll"));
+        actions[1]->trigger();
+        QCOMPARE(modelTabs->currentWidget()->objectName(), QStringLiteral("recordsTabScroll"));
+        actions[2]->trigger();
+        QCOMPARE(workflowTabs->tabText(workflowTabs->currentIndex()), QStringLiteral("Compare curves"));
+        QVERIFY(!controlDock->isHidden());
+        actions[3]->trigger();
+        QCOMPARE(workflowTabs->tabText(workflowTabs->currentIndex()), QStringLiteral("Document FE output"));
+    }
+
     void convergenceReportPreservesLogAndHandlesSignedSamples()
     {
         QTemporaryDir directory(QDir::tempPath() + "/convergence-report-XXXXXX");

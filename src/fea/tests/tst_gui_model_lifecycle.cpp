@@ -1,11 +1,14 @@
 #include <QtTest>
 #include <QFile>
+#include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QSemaphore>
 #include <QSpinBox>
+#include <QSlider>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
@@ -36,6 +39,7 @@
 #endif
 #include <rbl_utils.h>
 #include <rgl_logger_handler.h>
+#include <rml_file_utils.h>
 #include "application.h"
 #include "central_tab_widget.h"
 #include "action.h"
@@ -308,6 +312,87 @@ private slots:
             if (event[0].toUInt() == 0 && event[1].value<REntityGroupType>() == R_ENTITY_GROUP_VECTOR_FIELD)
                 refreshedDerivedField = true;
         QVERIFY(refreshedDerivedField);
+    }
+
+    void recordTimelineSeeksSparseFramesAndShowsPhysicalTime()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString source = directory.filePath("transient.rbm");
+        auto model = fixture("Sparse transient frames");
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        auto &time = model.getTimeSolver();
+        time.setEnabled(true);
+        time.setTimes({0.0, 0.25, 0.5, 0.75});
+        time.setCurrentTimeStep(3);
+        time.setComputedTime(0.8);
+        model.write(source, true);
+        time.setCurrentTimeStep(0);
+        time.setComputedTime(0.0);
+        model.write(source, true);
+        const QString lastFile = RFileUtils::getFileNameWithTimeStep(source, 4);
+        QVERIFY(QFileInfo::exists(lastFile));
+
+        auto *session = Application::instance()->getSession();
+        session->readModels({source});
+        QTRY_COMPARE_WITH_TIMEOUT(session->getNModels(), 1u, 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!ModelCommandHost::isBusy(), 15000);
+        session->setModelSelected(0, true);
+
+        ModelRecordsSelector selector;
+        auto *tree = selector.findChild<ModelRecordsTree *>();
+        auto *slider = selector.findChild<QSlider *>("resultFrameSlider");
+        auto *status = selector.findChild<QLabel *>("resultFrameStatus");
+        auto *speed = selector.findChild<QComboBox *>("resultPlaybackSpeed");
+        auto *play = selector.findChild<QAction *>("resultPlaybackToggle");
+        auto *record = selector.findChild<QAction *>("resultVideoRecord");
+        QVERIFY(tree && slider && status && speed && play && record);
+        QCOMPARE(tree->getRecordNumbers(0), (QList<uint>{1u, 4u}));
+        QVERIFY(slider->isEnabled());
+        QVERIFY(!slider->hasTracking());
+        QCOMPARE(slider->maximum(), 1);
+        QCOMPARE(slider->value(), 0);
+        QCOMPARE(speed->currentData().toInt(), 1000);
+        speed->setCurrentIndex(speed->findData(200));
+        QCOMPARE(speed->currentData().toInt(), 200);
+
+        QSignalSpy selected(tree, &ModelRecordsTree::recordMarked);
+        slider->setValue(1);
+        QCOMPARE(selected.count(), 1);
+        QCOMPARE(selected.first().at(1).toString(), lastFile);
+        QVERIFY(!play->isEnabled());
+        QVERIFY(!record->isEnabled());
+        QVERIFY(status->text().contains(ModelRecordsSelector::tr(" · Loading")));
+        play->trigger();
+        record->trigger();
+        QCOMPARE(selected.count(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(slider->isEnabled(), 15000);
+        QVERIFY(play->isEnabled());
+        QVERIFY(record->isEnabled());
+        QCOMPARE(session->getModel(0).getTimeSolver().getCurrentTimeStep(), 3u);
+        QVERIFY(status->text().contains(ModelRecordsSelector::tr("Frame %1 / %2 · Record %3").arg(2).arg(2).arg(4)));
+        QVERIFY(status->text().contains(ModelRecordsSelector::tr(" · Time %1 s").arg(QLocale().toString(0.8, 'g', 9))));
+
+        slider->setValue(0);
+        QTRY_VERIFY_WITH_TIMEOUT(slider->isEnabled(), 15000);
+        QCOMPARE(session->getModel(0).getTimeSolver().getCurrentTimeStep(), 0u);
+        QVERIFY(status->text().contains(ModelRecordsSelector::tr("Frame %1 / %2 · Record %3").arg(1).arg(2).arg(1)));
+        QVERIFY(status->text().contains(ModelRecordsSelector::tr(" · Time %1 s").arg(QLocale().toString(0.0, 'g', 9))));
+
+        // The stale tree row can outlive a removed record. Do not report that
+        // frame's physical time when its load is rejected.
+        QSignalSpy failed(&RJobManager::getInstance(), &RJobManager::jobFailed);
+        QVERIFY(QFile::remove(lastFile));
+        slider->setValue(1);
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!ModelCommandHost::isBusy(), 15000);
+        QCOMPARE(session->getModel(0).getTimeSolver().getCurrentTimeStep(), 0u);
+        QVERIFY(status->text().contains(ModelRecordsSelector::tr(" · Load failed")));
+        QVERIFY(!status->text().contains(ModelRecordsSelector::tr(" · Time %1 s").arg(QLocale().toString(0.8, 'g', 9))));
+
+        session->addModel(fixture("Other model"));
+        session->setModelSelected(1, true);
+        QVERIFY(!slider->isEnabled());
     }
 
     void recordVideoWaitsForEachRenderedAndSavedFrame()
@@ -2711,6 +2796,16 @@ int runTrustedFailureSolver(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+    // This executable also acts as the deterministic failing solver in GUI tests.
+    if (argc == 2 && QByteArray(argv[1]) == "--task-transport-capabilities")
+    {
+#ifdef Q_OS_LINUX
+        std::fputs("range-task-transport:abstract-v1\n", stdout);
+#else
+        std::fputs("range-task-transport:filesystem-v1\n", stdout);
+#endif
+        return 0;
+    }
     if (argc > 1 && QByteArray(argv[1]).startsWith("--file="))
         return runTrustedFailureSolver(argc, argv);
     lifecycleBootTrace("main entered");

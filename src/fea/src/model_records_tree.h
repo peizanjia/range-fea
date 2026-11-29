@@ -32,6 +32,9 @@ class ModelRecordsTree : public QTreeWidget
         //! Constructor.
         explicit ModelRecordsTree(QWidget *parent = nullptr);
 
+        //! Return the displayed record numbers for one model, in frame order.
+        QList<uint> getRecordNumbers(uint modelID) const;
+
         //! Return true if marked record is first.
         bool isFirst();
 

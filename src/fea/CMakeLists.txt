@@ -750,7 +750,7 @@ if(RANGE_BUILD_TESTS)
     set_source_files_properties(tests/tst_runtime_control_widget.cpp PROPERTIES COMPILE_DEFINITIONS
         "RANGE_RUNTIME_PYTHON=\"${_range_python3_executable_cmake}\";RANGE_RUNTIME_WIDGET_BOOTSTRAP=\"${CMAKE_SOURCE_DIR}/range-workflow/tests/runtime_widget_bootstrap.py\";RANGE_RUNTIME_PACKAGE=\"${CMAKE_SOURCE_DIR}/range-workflow/python\";RANGE_RUNTIME_SOLVER=\"$<TARGET_FILE:fea-solver>\";RANGE_RUNTIME_NATIVE=\"$<TARGET_FILE:range-workflow-native>\";RANGE_RUNTIME_EXAMPLES=\"${CMAKE_SOURCE_DIR}/fea-solver/examples/stage9\"")
     set_source_files_properties(tests/tst_series_workbench_widget.cpp PROPERTIES COMPILE_DEFINITIONS
-        "RANGE_SERIES_PYTHON=\"${_range_python3_executable_cmake}\";RANGE_SERIES_WIDGET_BOOTSTRAP=\"${CMAKE_SOURCE_DIR}/range-workflow/tests/series_widget_bootstrap.py\";RANGE_SERIES_PACKAGE=\"${CMAKE_SOURCE_DIR}/range-workflow/python\";RANGE_SERIES_SOLVER=\"$<TARGET_FILE:fea-solver>\";RANGE_SERIES_NATIVE=\"$<TARGET_FILE:range-workflow-native>\";RANGE_SERIES_EXAMPLES=\"${CMAKE_SOURCE_DIR}/fea-solver/examples/stage9\"")
+        "RANGE_SERIES_PYTHON=\"${_range_python3_executable_cmake}\";RANGE_SERIES_WIDGET_BOOTSTRAP=\"${CMAKE_SOURCE_DIR}/range-workflow/tests/series_widget_bootstrap.py\";RANGE_SERIES_PACKAGE=\"${CMAKE_SOURCE_DIR}/range-workflow/python\";RANGE_SERIES_SOLVER=\"$<TARGET_FILE:fea-solver>\";RANGE_SERIES_NATIVE=\"$<TARGET_FILE:range-workflow-native>\";RANGE_SERIES_NATIVE_RESULTS=\"$<TARGET_FILE:range-native-results>\";RANGE_SERIES_EXAMPLES=\"${CMAKE_SOURCE_DIR}/fea-solver/examples/stage9\"")
     set(_wf14_test_python "${_range_python3_executable_cmake}")
     if(RANGE_PRIVATE_PYTHON_DIRECTORY)
         set(_wf14_test_python "${RANGE_PRIVATE_PYTHON_DIRECTORY_CMAKE}/python.exe")

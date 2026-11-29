@@ -40,6 +40,9 @@ public:
 
 public slots:
     void showPiezoControl();
+    void showMeshCandidates();
+    void showCurveComparison();
+    void showDocumentResults();
     void previewCommand(const QString &command, const QJsonObject &arguments);
     void applyPreview();
     void refreshJobs();
@@ -60,6 +63,8 @@ private:
     WorkflowProcess service;
     QTimer refreshTimer;
     QTabWidget *pages;
+    QWidget *curveComparison = nullptr;
+    QWidget *nativeDocumentPage = nullptr;
     ControlMonitorWidget *monitor;
     NativeResultsWidget *workflowNativeResults;
     NativeResultsWidget *documentNativeResults;

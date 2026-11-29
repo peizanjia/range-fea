@@ -73,8 +73,8 @@ WorkflowWidget::WorkflowWidget(QWidget *parent) : QWidget(parent), service(this)
     workflowNativeResults->setWorkflow(&service);
     nativeLayout->addWidget(workflowNativeResults);
     pages->addTab(nativePage, tr("Workflow FE output"));
-    auto *documentPage = new QWidget;
-    auto *nativeDocumentLayout = new QVBoxLayout(documentPage);
+    nativeDocumentPage = new QWidget;
+    auto *nativeDocumentLayout = new QVBoxLayout(nativeDocumentPage);
     nativeJobChoice = new QComboBox;
     nativeJobChoice->setObjectName("nativeResultJobChoice");
     nativeDocumentLayout->addWidget(nativeJobChoice);
@@ -101,7 +101,7 @@ WorkflowWidget::WorkflowWidget(QWidget *parent) : QWidget(parent), service(this)
     documentNativeResults = new NativeResultsWidget;
     documentNativeResults->setObjectName("documentNativeResults");
     nativeDocumentLayout->addWidget(documentNativeResults);
-    pages->addTab(documentPage, tr("Document FE output"));
+    pages->addTab(nativeDocumentPage, tr("Document FE output"));
     connect(nativeMode, &QComboBox::currentIndexChanged, this, [this] {
         if (const auto *item = jobTree->currentItem())
             workflowNativeResults->setWorkflowJob(item->data(0, Qt::UserRole).toString(), nativeMode->currentData().toString());
@@ -371,7 +371,8 @@ WorkflowWidget::WorkflowWidget(QWidget *parent) : QWidget(parent), service(this)
     connect(initialRuntimePause, &QCheckBox::toggled, this, invalidatePreview);
     pages->addTab(new TaskPlanWidget(&service), tr("Task plans"));
     pages->addTab(new RuntimeControlWidget(&service), tr("Run parameters"));
-    pages->addTab(new SeriesWorkbenchWidget(&service), tr("Compare curves"));
+    curveComparison = new SeriesWorkbenchWidget(&service);
+    pages->addTab(curveComparison, tr("Compare curves"));
     geometryCommands = new GeometryCommandWidget;
     pages->addTab(geometryCommands, tr("Geometry commands"));
     meshCommands = new MeshCommandWidget;
@@ -447,6 +448,21 @@ void WorkflowWidget::showPiezoControl()
             dock->raise();
             break;
         }
+}
+
+void WorkflowWidget::showMeshCandidates()
+{
+    pages->setCurrentWidget(meshCommands);
+}
+
+void WorkflowWidget::showCurveComparison()
+{
+    pages->setCurrentWidget(curveComparison);
+}
+
+void WorkflowWidget::showDocumentResults()
+{
+    pages->setCurrentWidget(nativeDocumentPage);
 }
 
 void WorkflowWidget::setSession(Session *value)

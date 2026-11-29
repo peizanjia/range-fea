@@ -141,6 +141,23 @@ ModelRecordsTree::ModelRecordsTree(QWidget *parent)
                      &ModelRecordsTree::onDirectoryChanged);
 }
 
+QList<uint> ModelRecordsTree::getRecordNumbers(uint modelID) const
+{
+    QList<uint> numbers;
+    for (int i = 0; i < this->topLevelItemCount(); ++i)
+    {
+        const auto *modelItem = this->topLevelItem(i);
+        if (modelItem->data(ModelID, Qt::UserRole).toUInt() != modelID)
+            continue;
+        for (int j = 0; j < modelItem->childCount(); ++j)
+        {
+            numbers.append(modelItem->child(j)->data(RecordNumber, Qt::DisplayRole).toUInt());
+        }
+        break;
+    }
+    return numbers;
+}
+
 bool ModelRecordsTree::isFirst()
 {
     R_LOG_TRACE;
