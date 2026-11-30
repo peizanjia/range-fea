@@ -15,8 +15,10 @@
 #include <QJsonParseError>
 #include <QLabel>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSplitter>
@@ -156,9 +158,8 @@ public:
             if (column < 0) return {};
             value = owner->sources[slot]->columns[column][row];
         } else {
-            const QString channel = QStringLiteral("piezo:action:%1:%2").arg(owner->actuatorChoice->currentText(),
-                col == 5 ? QStringLiteral("requested") : QStringLiteral("applied"));
-            const int column = owner->channelColumn(2, channel);
+            const auto [requested, applied] = owner->voltageColumns(*owner->sources[2], owner->actuatorChoice->currentText());
+            const int column = col == 5 ? requested : applied;
             if (column < 0) return {};
             value = owner->sources[2]->columns[column][row];
         }
@@ -298,8 +299,8 @@ std::shared_ptr<PiezoComparisonWidget::Source> PiezoComparisonWidget::readCsv(co
     if (input.error() != QFile::NoError || !input.atEnd() || bytes.size() > MaximumBytes)
         return reject(tr("CSV could not be read within the 64 MiB limit."));
     const qsizetype metadataEnd = bytes.indexOf('\n');
-    if (!bytes.startsWith("# ") || metadataEnd < 0 || metadataEnd > 1024 * 1024)
-        return reject(tr("Expected a bounded '# {…}' metadata line from an accepted-trace CSV."));
+    if (!bytes.startsWith("# ") || metadataEnd < 0 || metadataEnd > 4 * 1024 * 1024)
+        return reject(tr("Expected a bounded '# {…}' metadata line from an accepted-result CSV."));
     QJsonParseError parseError;
     const auto document = QJsonDocument::fromJson(bytes.mid(2, metadataEnd - 2), &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) return reject(tr("CSV metadata is not a JSON object."));
@@ -307,30 +308,74 @@ std::shared_ptr<PiezoComparisonWidget::Source> PiezoComparisonWidget::readCsv(co
     source->path = QFileInfo(path).canonicalFilePath();
     source->metadata = document.object();
     const auto &metadata = source->metadata;
-    if (metadata.value("schema").toString() != QStringLiteral("range.piezo-accepted-trace-timeseries/v1"))
-        return reject(tr("Unsupported CSV schema; use an accepted-trace timeseries/v1 export."));
-    for (const auto &key : {"csvPayloadSha256", "baseModelSha256", "artifactSha256"})
-        if (!isHash(metadata.value(QLatin1String(key)).toString())) return reject(tr("Missing or invalid %1 metadata.").arg(QLatin1String(key)));
+    const QString schema = metadata.value("schema").toString();
+    source->hasStateHashes = schema == "range.piezo-accepted-trace-timeseries/v1";
+    if (!source->hasStateHashes && schema != "range.piezo-accepted-timeseries/v1")
+        return reject(tr("Use a native accepted-trace or accepted-record CSV export."));
+    const QStringList requiredHashes = source->hasStateHashes
+        ? QStringList{"csvPayloadSha256", "baseModelSha256", "artifactSha256"}
+        : QStringList{"csvPayloadSha256", "sourceFingerprint"};
+    for (const auto &key : requiredHashes)
+        if (!isHash(metadata.value(key).toString())) return reject(tr("Missing or invalid %1 metadata.").arg(key));
     source->payloadHash = QString::fromLatin1(QCryptographicHash::hash(bytes.mid(metadataEnd + 1), QCryptographicHash::Sha256).toHex());
     if (source->payloadHash != metadata.value("csvPayloadSha256").toString()) return reject(tr("CSV payload SHA-256 mismatch; source was not replaced."));
     const double dt = metadata.value("dt").toDouble(std::numeric_limits<double>::quiet_NaN());
-    if (!std::isfinite(dt) || dt <= 0.0 || metadata.value("family").toString().isEmpty()
-        || metadata.value("modelFamily").toString().isEmpty()) return reject(tr("Missing model family or positive finite time step."));
+    if ((source->hasStateHashes && (!std::isfinite(dt) || dt <= 0.0))
+        || metadata.value("family").toString().isEmpty() || metadata.value("modelFamily").toString().isEmpty())
+        return reject(tr("Missing model family or positive finite trace time step."));
     const qsizetype headerEnd = bytes.indexOf('\n', metadataEnd + 1);
     if (headerEnd < 0 || !csvRow(bytes.mid(metadataEnd + 1, headerEnd - metadataEnd - 1), source->headers))
         return reject(tr("CSV header is missing or malformed."));
-    const QStringList fixed{QStringLiteral("completedFE [1]"), QStringLiteral("time [s]"), QStringLiteral("controlTick [1]"),
-        QStringLiteral("controlPhase [1]"), QStringLiteral("stateSha256")};
-    if (source->headers.mid(0, 5) != fixed) return reject(tr("CSV requires FE step, physical time [s], tick, phase and state hash columns."));
-    const auto channels = metadata.value("channels").toArray();
-    if (channels.isEmpty() || channels.size() + 5 != source->headers.size()) return reject(tr("CSV channel catalog does not match the header."));
-    QStringList channelIds;
-    for (int i = 0; i < channels.size(); ++i) {
-        const auto channel = channels[i].toObject();
-        const QString id = channel.value("channelId").toString(), unit = channel.value("unit").toString();
-        if (id.isEmpty() || id.size() > 400 || unit.isEmpty() || unit.size() > 32 || channelIds.contains(id)
-            || source->headers[i + 5] != id + " [" + unit + ']') return reject(tr("CSV channel identities or units are missing, duplicated or inconsistent."));
-        channelIds.append(id);
+    const QStringList fixed{"completedFE [1]", "time [s]", "controlTick [1]", "controlPhase [1]"};
+    if (source->headers.mid(0, 4) != fixed || source->headers.size() <= 4
+        || (source->hasStateHashes && source->headers[4] != "stateSha256"))
+        return reject(tr("Missing FE step, physical time [s], control clock or trace state hash column."));
+    QSet<QString> headers(source->headers.cbegin(), source->headers.cend());
+    if (headers.size() != source->headers.size() || headers.contains(QString()))
+        return reject(tr("CSV column names must be nonempty and unique."));
+    const auto records = metadata.value("records").toArray();
+    QSet<int> displacementColumns;
+    if (source->hasStateHashes) {
+        const auto channels = metadata.value("channels").toArray();
+        if (channels.isEmpty() || channels.size() + 5 != source->headers.size()) return reject(tr("CSV channel catalog does not match the header."));
+        QSet<QString> channelIds;
+        for (int i = 0; i < channels.size(); ++i) {
+            const auto channel = channels[i].toObject();
+            const QString id = channel.value("channelId").toString(), unit = channel.value("unit").toString();
+            if (id.isEmpty() || id.size() > 400 || unit.isEmpty() || unit.size() > 32 || channelIds.contains(id)
+                || source->headers[i + 5] != id + " [" + unit + ']') return reject(tr("CSV channel identities or units are missing, duplicated or inconsistent."));
+            channelIds.insert(id);
+            const QString quantity = channel.value("quantity").toString();
+            const bool displacement = quantity == "displacement" && unit == "m";
+            const QString port = channel.value("portId").toString(), action = channel.value("axis").toString();
+            const QString actionId = QStringLiteral("piezo:action:%1:%2").arg(QString::fromLatin1(QUrl::toPercentEncoding(port)), action);
+            if (displacement) displacementColumns.insert(i + 5);
+            if (displacement || (!port.isEmpty() && quantity == "voltageAction" && unit == "V" && id == actionId))
+                source->channels.append({id, i + 5, displacement, port, action});
+        }
+    } else {
+        const QRegularExpression displacementPattern(R"(^node:(0|[1-9][0-9]*):([XYZ]):q\.absolute \[m\]$)");
+        const QRegularExpression actionPattern(R"(^action:(.+):(heldRequested|applied) \[V\]$)");
+        QSet<QString> nodeIds;
+        for (const auto &item : metadata.value("physicalNodeIds").toArray()) {
+            const double id = item.toDouble(-1);
+            if (id < 0 || id > std::numeric_limits<uint>::max() || id != std::floor(id))
+                return reject(tr("Accepted records have an invalid physical node identifier."));
+            nodeIds.insert(QString::number(uint(id)));
+        }
+        for (int column = 4; column < source->headers.size(); ++column) {
+            const auto displacement = displacementPattern.match(source->headers[column]);
+            if (displacement.hasMatch()) {
+                const QString node = displacement.captured(1);
+                if (!nodeIds.contains(node)) return reject(tr("Displacement column does not name a declared physical node."));
+                const QString id = QStringLiteral("node:%1:displacement:%2").arg(node, displacement.captured(2));
+                source->channels.append({id, column, true, {}, {}});
+                displacementColumns.insert(column);
+            }
+            const auto action = actionPattern.match(source->headers[column]);
+            if (action.hasMatch())
+                source->channels.append({source->headers[column], column, false, action.captured(1), action.captured(2)});
+        }
     }
     source->columns.resize(source->headers.size());
     qsizetype position = headerEnd + 1;
@@ -340,31 +385,39 @@ std::shared_ptr<PiezoComparisonWidget::Source> PiezoComparisonWidget::readCsv(co
         QStringList cells;
         if (!csvRow(bytes.mid(position, end - position), cells) || cells.size() != source->headers.size())
             return reject(tr("Malformed or missing CSV values at sample %1.").arg(source->count() + 1));
-        if (source->count() >= MaximumRows || (source->count() + 1) * cells.size() > MaximumCells)
+        const qsizetype row = source->count();
+        if (row >= MaximumRows || (row + 1) * cells.size() > MaximumCells)
             return reject(tr("CSV exceeds 200,000 samples or 4,000,000 cells."));
-        if (!isHash(cells[4])) return reject(tr("Invalid state hash at sample %1.").arg(source->count() + 1));
+        if (source->hasStateHashes && !isHash(cells[4])) return reject(tr("Invalid state hash at sample %1.").arg(row + 1));
         for (int col = 0; col < cells.size(); ++col) {
-            if (col == 4) continue;
+            if (source->hasStateHashes && col == 4) continue;
             bool ok = false;
             const double value = cells[col].toDouble(&ok);
-            if (!ok || !std::isfinite(value)) return reject(tr("Missing or nonfinite numeric value at sample %1, column %2.").arg(source->count() + 1).arg(col + 1));
+            if (!ok || !std::isfinite(value)) return reject(tr("Missing or nonfinite numeric value at sample %1, column %2.").arg(row + 1).arg(col + 1));
             if ((col == 0 || col == 2 || col == 3) && (value < 0.0 || value > 9007199254740991.0 || value != std::floor(value)))
                 return reject(tr("Step, tick and phase must be exactly representable nonnegative integers."));
             if ((col == 0 || col == 2 || col == 3) && !std::all_of(cells[col].cbegin(), cells[col].cend(), [](QChar c) {
                     return c >= QLatin1Char('0') && c <= QLatin1Char('9');
                 })) return reject(tr("Step, tick and phase must use integer CSV fields."));
-            if (col >= 5 && channels[col - 5].toObject().value("quantity").toString() == "displacement"
-                && channels[col - 5].toObject().value("unit").toString() == "m" && !std::isfinite(value * 1000.0))
+            if (displacementColumns.contains(col) && !std::isfinite(value * 1000.0))
                 return reject(tr("Displacement cannot be represented in mm."));
             source->columns[col].append(value);
         }
-        if (source->count() > 0 && (source->columns[0].last() <= source->columns[0][source->count() - 1]
-            || source->columns[1].last() <= source->columns[1][source->count() - 1]))
+        if (row > 0 && (source->columns[0][row] <= source->columns[0][row - 1]
+            || source->columns[1][row] <= source->columns[1][row - 1]))
             return reject(tr("FE steps and physical times must increase strictly; no interpolation is performed."));
-        source->stateHashes.append(cells[4]);
+        if (source->hasStateHashes) source->stateHashes.append(cells[4]);
+        else {
+            if (row >= records.size()) return reject(tr("Accepted record metadata is missing for sample %1.").arg(row + 1));
+            const auto record = records.at(row).toObject();
+            if (record.value("completedFE").toDouble(-1) != source->columns[0][row]
+                || !isHash(record.value("sha256").toString()))
+                return reject(tr("Accepted record identity differs from sample %1.").arg(row + 1));
+        }
         position = end + 1;
     }
     if (source->count() < 2 || metadata.value("recordCount").toDouble(-1) != double(source->count())
+        || (!source->hasStateHashes && records.size() != source->count())
         || metadata.value("firstTime").toDouble(std::numeric_limits<double>::quiet_NaN()) != source->columns[1].first()
         || metadata.value("lastTime").toDouble(std::numeric_limits<double>::quiet_NaN()) != source->columns[1].last())
         return reject(tr("CSV needs at least two samples and matching recordCount/firstTime/lastTime metadata."));
@@ -379,11 +432,8 @@ QStringList PiezoComparisonWidget::commonDisplacements(const std::array<std::sha
     for (const auto &source : candidate) {
         if (!source) continue;
         QStringList available;
-        for (const auto &value : source->metadata.value("channels").toArray()) {
-            const auto channel = value.toObject();
-            if (channel.value("quantity").toString() == "displacement" && channel.value("unit").toString() == "m")
-                available.append(channel.value("channelId").toString());
-        }
+        for (const auto &channel : source->channels)
+            if (channel.displacement) available.append(channel.id);
         if (first) { common = available; first = false; }
         else common.removeIf([&available](const QString &id) { return !available.contains(id); });
     }
@@ -393,12 +443,18 @@ QStringList PiezoComparisonWidget::commonDisplacements(const std::array<std::sha
 bool PiezoComparisonWidget::compatible(const std::array<std::shared_ptr<const Source>, 3> &candidate, QString *error) const
 {
     const Source *reference = nullptr;
+    const Source *traceReference = nullptr;
     for (const auto &source : candidate) {
         if (!source) continue;
+        if (source->hasStateHashes) {
+            if (traceReference && (source->metadata.value("family") != traceReference->metadata.value("family")
+                                  || source->metadata.value("dt") != traceReference->metadata.value("dt")))
+                return fail(error, tr("Imported trace family or time step differs from the current sources."));
+            traceReference = source.get();
+        }
         if (!reference) { reference = source.get(); continue; }
-        for (const auto &key : {"family", "modelFamily", "dt"})
-            if (source->metadata.value(QLatin1String(key)) != reference->metadata.value(QLatin1String(key)))
-                return fail(error, tr("Imported %1 differs from the current sources. Previous comparison retained.").arg(QLatin1String(key)));
+        if (source->metadata.value("modelFamily") != reference->metadata.value("modelFamily"))
+            return fail(error, tr("Imported modelFamily differs from the current sources. Previous comparison retained."));
         if (source->columns[0] != reference->columns[0] || source->columns[1] != reference->columns[1])
             return fail(error, tr("FE steps or physical times differ. Import files with identical sample grids; no interpolation is performed."));
     }
@@ -421,8 +477,13 @@ bool PiezoComparisonWidget::importCsv(Slot slot, const QString &path, QString *e
             sources = std::move(candidate);
             const QString fileName = QFileInfo(source->path).fileName();
             sourceLabels[index]->setText(tr("%1 · %2 samples").arg(fileName.left(70)).arg(source->count()));
-            sourceLabels[index]->setToolTip(tr("Imported path: %1\nPayload SHA-256: %2\nReported artifact SHA-256: %3\nReported model SHA-256: %4")
-                .arg(source->path, source->payloadHash, source->metadata.value("artifactSha256").toString(), source->metadata.value("baseModelSha256").toString()));
+            QString provenance = tr("Imported path: %1\nPayload SHA-256: %2").arg(source->path, source->payloadHash);
+            if (source->hasStateHashes)
+                provenance += tr("\nReported artifact SHA-256: %1\nReported model SHA-256: %2")
+                    .arg(source->metadata.value("artifactSha256").toString(), source->metadata.value("baseModelSha256").toString());
+            else
+                provenance += tr("\nReported experiment fingerprint: %1").arg(source->metadata.value("sourceFingerprint").toString());
+            sourceLabels[index]->setToolTip(provenance);
             refreshChoices();
             diagnostic->setText(tr("%1 imported; CSV payload integrity checked.").arg(SlotNames[index]));
             if (error) error->clear();
@@ -435,35 +496,27 @@ bool PiezoComparisonWidget::importCsv(Slot slot, const QString &path, QString *e
 
 void PiezoComparisonWidget::chooseSource(Slot slot)
 {
-    const QString path = QFileDialog::getOpenFileName(this, tr("Import %1 accepted-trace CSV").arg(SlotNames[int(slot)]), QString(), tr("CSV files (*.csv)"));
+    const QString path = QFileDialog::getOpenFileName(this, tr("Import %1 accepted-result CSV").arg(SlotNames[int(slot)]), QString(), tr("CSV files (*.csv)"));
     if (!path.isEmpty()) importCsv(slot, path);
 }
 
 int PiezoComparisonWidget::channelColumn(int slot, const QString &channelId) const
 {
     if (slot < 0 || slot >= 3 || !sources[slot]) return -1;
-    const auto channels = sources[slot]->metadata.value("channels").toArray();
-    for (int i = 0; i < channels.size(); ++i)
-        if (channels[i].toObject().value("channelId").toString() == channelId) return i + 5;
+    for (const auto &channel : sources[slot]->channels)
+        if (channel.displacement && channel.id == channelId) return channel.column;
     return -1;
 }
 
 QPair<int,int> PiezoComparisonWidget::voltageColumns(const Source &source, const QString &port)
 {
-    const QString prefix = QStringLiteral("piezo:action:%1:").arg(QString::fromLatin1(QUrl::toPercentEncoding(port)));
     int requested = -1, held = -1, applied = -1;
-    const auto channels = source.metadata.value("channels").toArray();
-    for (int i = 0; i < channels.size(); ++i)
+    for (const auto &channel : source.channels)
     {
-        const auto channel = channels[i].toObject();
-        if (channel.value("portId").toString() != port || channel.value("unit") != "V"
-            || channel.value("quantity") != "voltageAction")
-            continue;
-        const QString axis = channel.value("axis").toString();
-        if (channel.value("channelId").toString() != prefix + axis) continue;
-        if (axis == "requested") requested = i + 5;
-        else if (axis == "heldRequested") held = i + 5;
-        else if (axis == "applied") applied = i + 5;
+        if (channel.displacement || channel.port != port) continue;
+        if (channel.action == "requested") requested = channel.column;
+        else if (channel.action == "heldRequested") held = channel.column;
+        else if (channel.action == "applied") applied = channel.column;
     }
     return {held >= 0 ? held : requested, applied};
 }
@@ -471,9 +524,9 @@ QPair<int,int> PiezoComparisonWidget::voltageColumns(const Source &source, const
 QStringList PiezoComparisonWidget::supportedActuators(const Source &source)
 {
     QStringList ports;
-    for (const auto &value : source.metadata.value("channels").toArray())
+    for (const auto &channel : source.channels)
     {
-        const QString port = value.toObject().value("portId").toString();
+        const QString &port = channel.port;
         if (port.isEmpty() || ports.contains(port)) continue;
         const auto [request, applied] = voltageColumns(source,port);
         if (request >= 0 && applied >= 0) ports.append(port);
@@ -646,7 +699,7 @@ bool PiezoComparisonWidget::exportCsv(const QString &path, QString *error) const
         QByteArray line = real(sources[0]->columns[0][row]) + ',' + real(sources[0]->columns[1][row]);
         for (const auto &source : sources)
             for (int col = 0; col < source->headers.size(); ++col)
-                line += ',' + (col == 4 ? quoted(source->stateHashes[row]) : real(source->columns[col][row]));
+                line += ',' + (source->hasStateHashes && col == 4 ? quoted(source->stateHashes[row]) : real(source->columns[col][row]));
         if (!put(line + '\n')) return fail(error, tr("Cannot write comparison sample %1.").arg(row + 1));
     }
     if (!output.commit()) return fail(error, tr("Cannot publish comparison CSV: %1").arg(output.errorString()));

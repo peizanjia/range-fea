@@ -37,6 +37,21 @@ QByteArray fixture(int count = 3, double factor = 1.0, double timeOffset = 0.0)
     return "# " + QJsonDocument(metadata).toJson(QJsonDocument::Compact) + '\n' + payload;
 }
 
+QByteArray acceptedRecords()
+{
+    QByteArray payload = "completedFE [1],time [s],controlTick [1],controlPhase [1],"
+        "node:5:Z:q.absolute [m],action:drive patch:heldRequested [V],action:drive patch:applied [V]\n"
+        "0,0,0,0,0.001,0,0\n1,0.01,1,0,0.002,9,4\n2,0.02,2,0,0.003,8,5\n";
+    QJsonArray records;
+    for (int step = 0; step < 3; ++step)
+        records.append(QJsonObject{{"completedFE",step}, {"sha256",QString(64,'e')}});
+    const QJsonObject metadata{{"schema","range.piezo-accepted-timeseries/v1"}, {"family","planarBeam"},
+        {"modelFamily","planarBeam"}, {"recordCount",3}, {"firstTime",0}, {"lastTime",0.02},
+        {"records",records}, {"physicalNodeIds",QJsonArray{5}}, {"sourceFingerprint",QString(64,'a')},
+        {"csvPayloadSha256",QString::fromLatin1(QCryptographicHash::hash(payload,QCryptographicHash::Sha256).toHex())}};
+    return "# " + QJsonDocument(metadata).toJson(QJsonDocument::Compact) + '\n' + payload;
+}
+
 QByteArray edited(QByteArray bytes, const QByteArray &from, const QByteArray &to, bool rehash = true)
 {
     const int first = bytes.indexOf('\n');
@@ -138,6 +153,40 @@ private slots:
         QVERIFY(error.contains("overwrite"));
     }
 
+    void acceptedRecordAndTraceUseTheSamePhysicalChannels()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        PiezoComparisonWidget widget;
+        QString error;
+        QVERIFY2(widget.importCsv(PiezoComparisonWidget::Slot::Baseline,
+                                 writeFile(directory,"baseline-records.csv",acceptedRecords()),&error),qPrintable(error));
+        QVERIFY2(widget.importCsv(PiezoComparisonWidget::Slot::Lqr,
+                                 writeFile(directory,"lqr-trace.csv",fixture()),&error),qPrintable(error));
+        QVERIFY2(widget.importCsv(PiezoComparisonWidget::Slot::Mpc,
+                                 writeFile(directory,"mpc-records.csv",acceptedRecords()),&error),qPrintable(error));
+        auto *voltage = widget.findChild<SeriesPlotWidget *>("comparisonVoltagePlot");
+        auto *table = widget.findChild<QTableView *>("comparisonRawSamples")->model();
+        QCOMPARE(table->rowCount(),3);
+        QCOMPARE(voltage->dataset().traces[0].points[1],QPointF(0.01,9));
+        QCOMPARE(voltage->dataset().traces[1].points[1],QPointF(0.01,4));
+        QCOMPARE(table->index(1,5).data().toDouble(),9.0);
+        QCOMPARE(table->index(1,6).data().toDouble(),4.0);
+        const QString path = directory.filePath("snapshot-comparison.csv");
+        QVERIFY2(widget.exportCsv(path,&error),qPrintable(error));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto output = file.readAll();
+        QVERIFY(output.contains("MPC:node:5:Z:q.absolute [m]"));
+        QVERIFY(output.contains("LQR:stateSha256"));
+        QVERIFY(!output.contains("MPC:stateSha256"));
+        auto invalid = acceptedRecords();
+        invalid.replace(QByteArray(64,'e'),"bad hash");
+        QVERIFY(!widget.importCsv(PiezoComparisonWidget::Slot::Mpc,writeFile(directory,"bad-record.csv",invalid),&error));
+        QVERIFY2(error.contains("record identity"),qPrintable(error));
+        QCOMPARE(voltage->dataset().traces[0].points[1],QPointF(0.01,9));
+    }
+
     void invalidReplacementRetainsPriorComparison_data()
     {
         QTest::addColumn<QByteArray>("bytes");
@@ -191,6 +240,26 @@ private slots:
         QTest::qWait(50);
         const QString output = qEnvironmentVariable("RANGE_PIEZO_COMPARISON_SCREENSHOT");
         if (!output.isEmpty()) QVERIFY(widget.grab().save(output));
+    }
+
+    void recomputedNativeRecordsSmoke()
+    {
+        const QString fixturePath = qEnvironmentVariable("RANGE_PIEZO_COMPARISON_RECORD_FIXTURES");
+        if (fixturePath.isEmpty()) QSKIP("Opt-in native-record fixtures were not supplied.");
+        const QDir fixtureDirectory(fixturePath);
+        PiezoComparisonWidget widget;
+        QString error;
+        const QStringList names{"none","LQR","MPC"};
+        for (int i = 0; i < names.size(); ++i)
+            QVERIFY2(widget.importCsv(PiezoComparisonWidget::Slot(i),fixtureDirectory.filePath("cantilever-" + names[i] + ".csv"),&error),qPrintable(error));
+        QVERIFY(widget.canExport());
+        auto *raw = widget.findChild<QTableView *>("comparisonRawSamples")->model();
+        QCOMPARE(raw->rowCount(),1660);
+        QCOMPARE(raw->index(0,1).data().toDouble(),0.0002);
+        QCOMPARE(raw->index(1659,1).data().toDouble(),0.332);
+        auto *metrics = widget.findChild<QTableWidget *>("comparisonMetrics");
+        QCOMPARE(metrics->item(1,2)->text(),QString("-30.07%"));
+        QCOMPARE(metrics->item(2,2)->text(),QString("-34.73%"));
     }
 };
 

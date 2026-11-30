@@ -18,7 +18,7 @@ class QTableView;
 class SeriesPlotWidget;
 class PiezoComparisonTableModel;
 
-//! Offline comparison of explicitly assigned, imported accepted-trace CSVs.
+//! Offline comparison of explicitly assigned, imported accepted-result CSVs.
 //! CSV integrity and metadata compatibility do not authenticate native artifacts.
 class PiezoComparisonWidget : public QWidget
 {
@@ -42,15 +42,26 @@ signals:
     void exportAvailabilityChanged(bool available);
 
 private:
+    struct Channel
+    {
+        QString id;
+        int column = -1;
+        bool displacement = false;
+        QString port;
+        QString action;
+    };
+
     struct Source
     {
         QString path;
         QString payloadHash;
         QJsonObject metadata;
         QStringList headers;
+        QList<Channel> channels;
         QVector<QVector<double>> columns; // stateSha256 column is stored separately
         QStringList stateHashes;
-        qsizetype count() const { return stateHashes.size(); }
+        bool hasStateHashes = false;
+        qsizetype count() const { return columns.isEmpty() ? 0 : columns.first().size(); }
     };
     friend class PiezoComparisonTableModel;
     std::array<std::shared_ptr<const Source>, 3> sources;
