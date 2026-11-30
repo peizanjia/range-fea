@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 import numpy as np
 import scipy
@@ -33,9 +34,14 @@ def sha256(path):
 
 
 def run(command, directory, environment, log):
+    started = time.perf_counter()
+    usage = log.with_suffix(log.suffix + ".usage")
     with log.open("w") as output:
-        subprocess.run(command, cwd=directory, env=environment, stdout=output,
+        subprocess.run(["/usr/bin/time", "-f", "%M", "-o", str(usage), *map(str, command)],
+                       cwd=directory, env=environment, stdout=output,
                        stderr=subprocess.STDOUT, timeout=120, check=True)
+    return {"wall_seconds": time.perf_counter() - started,
+            "peak_rss_kib": int(usage.read_text().strip())}
 
 
 def build_writer(flags, archives, build, output, environment):
@@ -78,10 +84,15 @@ class NativeStudy:
         self.mesh_evidence = {}
 
     def fields(self, name, mesh):
+        started = time.perf_counter()
         validate_mesh(mesh)
+        assembly_started = time.perf_counter()
         forms = element_forms(mesh)
+        assembly_seconds = time.perf_counter() - assembly_started
         stiffness, force, goals, dofs = forms
+        independent_started = time.perf_counter()
         independent, independent_goals, count, _ = solve(mesh, forms)
+        independent_seconds = time.perf_counter() - independent_started
         loads = np.zeros_like(independent)
         np.add.at(loads, dofs, np.concatenate((force[:, :, None], goals), axis=2))
         native = np.empty_like(independent)
@@ -95,12 +106,12 @@ class NativeStudy:
             mesh_path, model, extracted = (case / filename for filename in
                                            ("mesh.dat", "problem.rbm", "displacements.csv"))
             write_mesh(mesh_path, mesh, loads[:, index].reshape(-1, 2))
-            run([self.writer, "create", mesh_path, model], case, self.environment, case / "write.log")
+            write_cost = run([self.writer, "create", mesh_path, model], case, self.environment, case / "write.log")
             frozen_input = case / "input.rbm"
             shutil.copyfile(model, frozen_input)
-            run([self.solver, f"--file={model}", "--nthreads=1"],
+            solve_cost = run([self.solver, f"--file={model}", "--nthreads=1"],
                 case, self.environment, case / "solve.log")
-            run([self.writer, "extract", model, extracted],
+            extract_cost = run([self.writer, "extract", model, extracted],
                 case, self.environment, case / "extract.log")
             payload = case / "problem-00000.rbm"  # Static step zero in the native solver.
 
@@ -123,6 +134,7 @@ class NativeStudy:
                 "relative_free_equilibrium_residual": relative_residual,
                 "input_sha256": sha256(frozen_input), "result_link_sha256": sha256(model),
                 "result_payload_sha256": sha256(payload), "nodal_output_sha256": sha256(extracted),
+                "cost": {"write": write_cost, "solve": solve_cost, "extract": extract_cost},
             })
 
         native_goals = loads[:, 1:].T @ native[:, 0]
@@ -133,6 +145,14 @@ class NativeStudy:
             "independent_goals": independent_goals.tolist(),
             "native_absolute_goal_errors": abs(native_goals - self.exact).tolist(),
             "solves": measurements,
+            "cost": {"wall_seconds": time.perf_counter() - started,
+                     "assembly_seconds": assembly_seconds,
+                     "independent_validation_solve_seconds": independent_seconds,
+                     "native_primal_seconds": measurements[0]["cost"]["solve"]["wall_seconds"],
+                     "native_adjoint_seconds": sum(item["cost"]["solve"]["wall_seconds"]
+                                                    for item in measurements[1:]),
+                     "native_peak_rss_kib": max(item["cost"][phase]["peak_rss_kib"]
+                                                for item in measurements for phase in ("write", "solve", "extract"))},
         }
         return native, native_goals, forms
 

@@ -13,7 +13,7 @@ from range_workflow import piezo_control_design as control
 from range_workflow import piezo_design as design
 
 
-def rollout(plant):
+def rollout(plant, feedback_trace=None):
     matrix = lambda key: np.array(plant[key], dtype=float)
     mass, stiffness, damping, inputs = map(matrix, ("M", "K", "C", "B"))
     source = design.SourceIdentity(plant["sourceFingerprint"],
@@ -73,8 +73,17 @@ def rollout(plant):
     for index in range(count):
         if index % stride == 0:
             feedback = state
+            if feedback_trace is not None:
+                full_q = np.array([feedback_trace[key][index] for key in ("qX", "qY")])
+                full_v = np.array([feedback_trace[key][index] for key in ("vX", "vY")])
+                feedback = np.r_[modes.Phi.T @ mass @ full_q, modes.Phi.T @ mass @ full_v]
             if observer is not None:
                 measurement = (sample.Cy @ state + sample.Dy @ applied)[indices]
+                if feedback_trace is not None:
+                    # Independently assemble the actual nonlinear chord sensor,
+                    # including direct electrical feedthrough at the left boundary.
+                    length_change = np.hypot(full_q[0] - 1., .5 + full_q[1]) - np.sqrt(1.25)
+                    measurement = np.array([.5 * applied[0] - 2. * length_change])
                 prior = control.observer_correction(observer, sample, prior, measurement, applied).corrected_state
                 feedback = prior
             if kind == "LQR":
@@ -87,6 +96,10 @@ def rollout(plant):
         if kind != "none":
             bounded = np.clip(requested, lower, upper)
             applied = np.clip(bounded, applied - delta / stride, applied + delta / stride)
+        if feedback_trace is not None:
+            # The native plant owns the applied interval; only its feedback action
+            # is independently reconstructed here, not a second closed loop.
+            applied = np.array([feedback_trace["appliedV"][index + 1]])
         state = substep.A @ state + substep.B @ applied
         if observer is not None:
             prior = substep.A @ prior + substep.B @ applied

@@ -49,3 +49,47 @@ python3 -B scripts/benchmark/nonlinear-piezo/run.py --sensor-only \
 The observer subtracts the direct voltage term from the charge reading. Its modal process covariance has diagonal entries of 10⁻⁶, with a charge measurement covariance of 10⁻⁶ C². These are tuning parameters for the ideal synthetic readout. The sensor-only LQR uses a voltage effort weight of 0.025, selected after preliminary trials with the same synthetic oblique truss. MPC retains its 0.01 voltage effort weight. The LQR weight change needs to be accounted for in comparisons against the full-state-feedback run.
 
 `*-observer.csv` records the left-boundary charge, innovation and corrected modal state at every native control tick. Verification independently computes charge from the current chord and applied voltage, then replays the estimator correction and prediction against the trace. The ROM-first reduction gate and the nonlinear native FE checks also apply to sensor-only runs. This mode uses an ideal charge readout with the synthetic scalar law. Real drive electronics, feedthrough calibration and measurement noise require separate validation.
+
+## Frozen small/large disturbance study
+
+`--small-disturbance` selects a 0.001 m initial apex Y displacement; omitting it
+preserves the 0.1 m recipe. All members, the balanced workpoint, initial velocity,
+observation point, 0.01 s FE grid, 0.05 s control grid, and 6 s window stay fixed.
+Each fresh run writes `study-contract.json` before generating or comparing any
+trajectory. Its free-response (`none`) gates are a fixed-full-tangent Y RMS
+trajectory difference of at most 5% for the small disturbance, and at least 10%
+for the large disturbance, normalized by the independent nonlinear Y RMS over
+all 601 frames. Below a reference RMS of 1e-12 m, the predeclared absolute gap
+budget is 1e-8 m. The small free response must keep the cable taut; the large
+response must show slackening and retension. These gates qualify this synthetic
+workpoint and window, not a general linearization bound.
+
+```bash
+python3 -B scripts/benchmark/nonlinear-piezo/run.py --small-disturbance \
+  --libraries build/coursework-gui --build build/nonlinear-piezo-next-20261130 \
+  --output artifacts/coursework-next-20261130/nonlinear-small \
+  --python artifacts/piezo-current-20261105/python/bin/python3
+```
+
+The original CSV columns and case basenames are preserved. Native histories append
+`amplitudeLimited` and `slewLimited` flags for every accepted interval. A row's
+`appliedV` is held from the previous row's time to that row's time. Both the full
+fixed tangent and one-mode fixed-tangent replay use precisely that voltage, not
+the independent closed-loop ROM voltage. `*-controller-comparison.csv` records
+the left-boundary FE state, previous applied voltage, actual first-interval
+voltage, and independently reconstructed native request at every control tick.
+The verification recomputes native feedback actions using the same production
+controller functions against independently assembled modal projections or
+nonlinear charge measurements. This validates input/state plumbing, limits and
+hold timing; it is not a second independent controller optimization algorithm.
+
+`verification.json` includes the normalized model gap, initial projection error,
+limit counts, feedback reconstruction error and all original refinement metrics.
+Step/time grids are checked exactly between native, refined and independent ROM
+histories; the original grid is additionally checked against `step * dt`.
+`identities.json` hashes the complete CSV, model, fixture, export, contract and
+verification outputs as well as native build/Python inputs. Verification-only
+reruns write `verification-identities.json` and leave the original run identity
+available for comparison. The 100 mm sensor LQR retains its historical 0.025
+voltage weight; the full-state LQR uses 0.01, so these are not a matched
+single-factor feedback experiment.

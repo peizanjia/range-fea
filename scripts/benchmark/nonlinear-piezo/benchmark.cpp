@@ -12,6 +12,7 @@
 #include <piezo_axial_backend_bridge.h>
 #include <rstructural_piezo_axial_native_run.h>
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -24,7 +25,7 @@ using Inputs = RStructuralTrussDynamicsInputs;
 constexpr double dt = .01;
 constexpr uint steps = 600;
 constexpr uint stride = 5;
-constexpr double amplitude = .1;
+constexpr double defaultAmplitude = .1;
 constexpr double rigidity = 40.;
 constexpr double coupling = 2.;
 constexpr double cableTension = 1.;
@@ -62,7 +63,7 @@ RBoundaryCondition support(bool x, bool y, bool z)
     return condition;
 }
 
-RModel sourceModel(const QString &kind, bool sensorOnly)
+RModel sourceModel(const QString &kind, bool sensorOnly, double amplitude)
 {
     RModel model;
     model.setName("Synthetic oblique rod-piezo-cable nonlinear " + kind
@@ -220,7 +221,7 @@ struct Output {
         stream.setRealNumberPrecision(17);
         stream << "step,timeS,qX,qY,vX,vY,aX,aY,requestedV,appliedV,kineticJ,storedJ,electricalWorkJ,"
                   "dampingJ,externalWorkJ,energyBalanceJ,residualNorm,maxTangentChangeRel,cableTaut,"
-                  "cableN,maxIterations\n";
+                  "cableN,maxIterations,amplitudeLimited,slewLimited\n";
     }
     void finish()
     {
@@ -253,7 +254,8 @@ Diagnostics diagnose(const RStructuralTrussDynamics &driver, const State &state,
     return result;
 }
 void record(Output &output, uint step, const State &state, double requested, double applied,
-            const Diagnostics &diagnostics, std::size_t iterations)
+            const Diagnostics &diagnostics, std::size_t iterations, bool amplitudeLimited = false,
+            bool slewLimited = false)
 {
     const double balance = state.kineticEnergy + state.storedEnergy - state.initialTotalEnergy
         - state.cumulativeExternalWork - state.cumulativeSupportWork - state.cumulativeElectricalWork
@@ -264,7 +266,8 @@ void record(Output &output, uint step, const State &state, double requested, dou
         << state.kineticEnergy << ',' << state.storedEnergy << ',' << state.cumulativeElectricalWork << ','
         << state.cumulativeDampingDissipation << ',' << state.cumulativeExternalWork << ',' << balance << ','
         << diagnostics.residual << ',' << diagnostics.tangentChange << ',' << int(diagnostics.cableTaut) << ','
-        << diagnostics.cableForce << ',' << iterations << '\n';
+        << diagnostics.cableForce << ',' << iterations << ',' << int(amplitudeLimited) << ','
+        << int(slewLimited) << '\n';
 }
 
 class ObserverTrace
@@ -300,10 +303,10 @@ public:
 };
 
 void benchmark(const QDir &directory, const QString &kind, const QString &python, const QString &modules,
-               bool exportOnly, bool sensorOnly)
+               bool exportOnly, bool sensorOnly, double amplitude)
 {
     require(kind == "none" || kind == "LQR" || kind == "MPC", "Unknown benchmark controller");
-    auto model = sourceModel(kind, sensorOnly);
+    auto model = sourceModel(kind, sensorOnly, amplitude);
     auto bridge = PiezoAxialBackendBridge::create(model, python, modules);
     Run run(model, bridge.callbacks);
     const auto &system = run.system();
@@ -340,6 +343,7 @@ void benchmark(const QDir &directory, const QString &kind, const QString &python
     while (run.hasRemainingSteps()) {
         const bool recordObserver = observer && run.completedSteps() % stride == 0;
         const double sampleTime = run.acceptedState().time;
+        const double previousApplied = applied.empty() ? 0. : applied.back();
         double charge = 0.;
         if (recordObserver) {
             const auto &readouts = run.acceptedRuntime().readouts;
@@ -356,7 +360,9 @@ void benchmark(const QDir &directory, const QString &kind, const QString &python
             observer->append(runtime.controlTick-1, sampleTime, charge, runtime.lastFrameBytes);
         applied.push_back(runtime.lastApplied.at(0));
         record(output, run.completedSteps(), run.acceptedState(), runtime.heldRequested.at(0),
-               runtime.lastApplied.at(0), diagnose(driver, run.acceptedState(), reference), 0);
+               runtime.lastApplied.at(0), diagnose(driver, run.acceptedState(), reference), 0,
+               std::abs(runtime.heldRequested.at(0)) > 3. + 1e-12,
+               std::abs(std::clamp(runtime.heldRequested.at(0), -3., 3.) - previousApplied) > .1 + 1e-12);
     }
     output.finish();
     if (observer) observer->finish();
@@ -394,14 +400,15 @@ int main(int argc, char **argv)
     const RParallelExecutionContext execution(policy);
     try {
         const auto arguments = app.arguments();
-        require(arguments.size() >= 5, "Usage: benchmark OUTPUT KIND PYTHON MODULES [--export-only] [--sensor-only]");
-        bool exportOnly = false, sensorOnly = false;
+        require(arguments.size() >= 5, "Usage: benchmark OUTPUT KIND PYTHON MODULES [--export-only] [--sensor-only] [--small-disturbance]");
+        bool exportOnly = false, sensorOnly = false, smallDisturbance = false;
         for (const auto &option : arguments.mid(5)) {
             if (option == "--export-only" && !exportOnly) exportOnly = true;
             else if (option == "--sensor-only" && !sensorOnly) sensorOnly = true;
+            else if (option == "--small-disturbance" && !smallDisturbance) smallDisturbance = true;
             else throw std::invalid_argument("Unknown or duplicate benchmark option");
         }
-        benchmark(QDir(arguments[1]), arguments[2], arguments[3], arguments[4], exportOnly, sensorOnly);
+        benchmark(QDir(arguments[1]), arguments[2], arguments[3], arguments[4], exportOnly, sensorOnly, smallDisturbance ? .001 : defaultAmplitude);
     } catch (const RError &error) {
         std::cerr << error.getMessage().toStdString() << '\n';
         return 1;

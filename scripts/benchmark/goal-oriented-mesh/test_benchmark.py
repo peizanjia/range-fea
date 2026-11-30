@@ -4,9 +4,34 @@ import numpy as np
 from numpy.testing import assert_allclose
 
 from benchmark import benchmark, estimate, exact_goals, level, mark, refine, square_mesh, validate_mesh
+from native_study import candidate_stop, comparisons, geometry_evidence, reference_check, resultant_reference
+from benchmark import element_forms
 
 
 class GoalOrientedMeshTest(unittest.TestCase):
+    def test_candidate_preflight_rejects_without_solving(self):
+        self.assertIsNone(candidate_stop('left', 'same', 'same', 1, 1))
+        self.assertEqual(candidate_stop('outside', 'same', 'same', 1, 10), 'invalid_goal_location')
+        self.assertEqual(candidate_stop('right', 'old', 'new', 1, 10), 'stale_baseline')
+        self.assertEqual(candidate_stop('left', 'same', 'same', 11, 10), 'budget_exceeded')
+        self.assertEqual(candidate_stop('left', 'same', 'same', np.nan, 10), 'budget_exceeded')
+        self.assertEqual(candidate_stop('right', 'same', 'same', 1, 10, True), 'cancelled')
+
+    def test_equivalent_load_resultants_match_separable_reference(self):
+        mesh = square_mesh(8)
+        evidence = geometry_evidence(mesh, element_forms(mesh), resultant_reference())
+        assert_allclose(evidence['normalized_goal_weight_integrals'], [1, 1], atol=2e-10)
+        self.assertEqual(evidence['fixed_boundary_nodes'], 32)
+        self.assertTrue(evidence['orientation_area_edge_incidence_passed'])
+
+    def test_reference_agrees_with_direct_tensor_quadrature(self):
+        self.assertTrue(reference_check()['cross_check_passed'])
+
+    def test_empty_budget_stopped_histories_have_defined_comparisons(self):
+        evidence = comparisons({'uniform': [], 'goal_left': [], 'goal_right': []})
+        self.assertEqual(evidence['goal_left']['same_free_dofs'], [])
+        self.assertIsNone(evidence['goal_right']['same_goal_error'][0]['adaptive'])
+
     def test_refinement_closes_internal_edges(self):
         coarse = square_mesh(3)
         for marked in ([0], [0, 3], [0, 3, 5], range(len(coarse.cells))):

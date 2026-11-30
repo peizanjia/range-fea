@@ -45,6 +45,7 @@ def main():
     parser.add_argument("--python", type=Path, default=ROOT / "artifacts/piezo-current-20261105/python/bin/python3")
     parser.add_argument("--reuse-build", action="store_true")
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--small-disturbance", action="store_true", help="Freeze the 1 mm small-disturbance study")
     parser.add_argument("--sensor-only", action="store_true", help="Use the benchmark sensor-only feedback configuration")
     arguments = parser.parse_args()
     libraries = arguments.libraries.resolve()
@@ -79,6 +80,23 @@ def main():
                     *sorted((MODULE_ROOT / "range_workflow").rglob("*.py"))]
     python_inputs = inventory(python_files)
     native_arguments = ["--sensor-only"] if arguments.sensor_only else []
+    if arguments.small_disturbance:
+        native_arguments.append("--small-disturbance")
+    if not arguments.verify_only:
+        # Persist before model generation or any response comparison.
+        contract = {
+            "schemaVersion": 1, "initialDisplacementM": .001 if arguments.small_disturbance else .1,
+            "dtS": .01, "controlPeriodS": .05, "steps": 600, "durationS": 6.,
+            "feedbackSource": "sensor_only" if arguments.sensor_only else "full_fe",
+            "validityCase": "none", "normalization": "independent nonlinear apex Y RMS over 601 accepted frames",
+            "nearZeroReferenceRMSM": 1e-12, "nearZeroAbsoluteGapToleranceM": 1e-8,
+            "smallMaximumNormalizedTangentGap": .05, "largeMinimumNormalizedTangentGap": .10,
+            "requireSmallCableAlwaysTaut": True, "requireLargeCableSlackAndRetaut": True,
+            "minimumControlledRMSReductionPercent": 30., "maximumHalvingErrorRatio": .4,
+            "voltageLowerV": -3., "voltageUpperV": 3., "slewRateVPerS": 10.,
+            "comparisonGrid": "initial frame and all 600 accepted right boundaries; voltage[i] held on (time[i-1],time[i]]",
+        }
+        (output / "study-contract.json").write_text(json.dumps(contract, indent=2) + "\n", encoding="utf-8")
     archives = [libraries / group / f"lib{group}.a" for group in
                 ("range-application-lib", "range-solver-lib", "range-model-lib", "range-base-lib", "TetGen")]
     linked_inputs = None
@@ -149,6 +167,9 @@ def main():
         "python_inputs": python_inputs,
         "execution": "verify-only" if arguments.verify_only else "native-and-verification",
     }
+    identities["verified_outputs"] = inventory(sorted(path for path in output.iterdir()
+        if path.suffix in (".csv", ".rbm", ".json") and path.name not in
+        ("identities.json", "verification-identities.json")))
     if linked_inputs is not None:
         identities["native_build"] = linked_inputs
     receipt_name = "verification-identities.json" if arguments.verify_only else "identities.json"

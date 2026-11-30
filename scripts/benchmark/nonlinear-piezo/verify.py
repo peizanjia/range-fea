@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 from scipy.linalg import expm
 
+from rom import rollout
+
 
 def read_trace(path):
     with path.open(newline="") as file:
@@ -143,6 +145,8 @@ def verify_charge_observer(directory, kind, trace, plant, ticks):
 
 
 def verify(directory):
+    contract_path = directory / "study-contract.json"
+    contract = json.loads(contract_path.read_text()) if contract_path.exists() else None
     summaries = {}
     baseline = None
     for kind in ("none", "lqr", "mpc"):
@@ -150,6 +154,14 @@ def verify(directory):
         fixture = json.loads((directory / f"{kind}-fixture.json").read_text())
         plant = json.loads((directory / f"{kind}-export.json").read_text())
         dt, steps = fixture["dt"], fixture["steps"]
+        small = fixture["initialDisplacementM"] == .001
+        assert fixture["initialDisplacementM"] in (.001, .1), kind
+        assert dt == .01 and steps == 600, kind
+        assert plant["dt"] == dt and plant["steps"] == steps and plant["controlEveryFESteps"] == 5, kind
+        if contract is not None:
+            assert contract["initialDisplacementM"] == fixture["initialDisplacementM"], kind
+            assert contract["dtS"] == dt and contract["steps"] == steps, kind
+            assert contract["controlPeriodS"] == dt * plant["controlEveryFESteps"], kind
         assert np.array_equal(trace["step"], np.arange(steps + 1)), kind
         assert np.allclose(trace["timeS"], dt * np.arange(steps + 1), atol=1e-15, rtol=0), kind
         assert len(plant["M"]) == 2 and len(plant["design"]["selectedModes"]) == 1, kind
@@ -167,6 +179,7 @@ def verify(directory):
         for subdivisions in (2, 4):
             refined = read_trace(directory / f"{kind}-refine{subdivisions}.csv")
             assert np.array_equal(refined["step"], trace["step"]), kind
+            assert np.array_equal(refined["timeS"], trace["timeS"]), kind
             assert np.array_equal(refined["appliedV"], trace["appliedV"]), kind
             refined_states = np.stack([refined[key] for key in ("qX", "qY", "vX", "vY")], axis=1)
             error = np.linalg.norm(refined_states[:, :2] - reference[:, :2], axis=1).max()
@@ -198,7 +211,16 @@ def verify(directory):
         modal = fixed_tangent(plant, initial, applied, dt, selected=True)
         nonlinear_linear_gap = rms(reference[:, 1] - fixed[:, 1])
         # This threshold requires a resolved geometric effect well above time discretization.
-        assert nonlinear_linear_gap > 5 * rms(native[:, 1] - reference[:, 1]), kind
+        if not small:
+            assert nonlinear_linear_gap > 5 * rms(native[:, 1] - reference[:, 1]), kind
+        reference_rms = rms(reference[:, 1])
+        normalized_gap = nonlinear_linear_gap / reference_rms if reference_rms > 1e-12 else None
+        if kind == "none":
+            if small:
+                assert np.all(trace["cableTaut"] == 1), kind
+                assert nonlinear_linear_gap <= (.05 * reference_rms if normalized_gap is not None else 1e-8), kind
+            else:
+                assert normalized_gap is not None and normalized_gap >= .10, kind
         summary = {
             "acceptedFESteps": steps,
             "fullFreeDOFs": 2,
@@ -223,6 +245,12 @@ def verify(directory):
             "quarterStepVelocityErrorRatio": refinement_velocity_errors[1] / refinement_velocity_errors[0],
             "nativeVsIndependentNonlinearYRMSM": rms(native[:, 1] - reference[:, 1]),
             "nonlinearVsFixedFullTangentYRMSM": nonlinear_linear_gap,
+            "independentNonlinearYRMSM": reference_rms,
+            "nonlinearVsFixedFullTangentYNormalizedGap": normalized_gap,
+            "initialDisplacementM": fixture["initialDisplacementM"],
+            "modelValidityGateApplied": kind == "none",
+            "modelValidityGatePassed": True if kind == "none" else None,
+            "modelValidityRegime": "small" if small else "large",
             "fixedROMVsFixedFullTangentYRMSM": rms(modal[:, 1] - fixed[:, 1]),
             "peakRelativeTangentChange": float(np.max(trace["maxTangentChangeRel"])),
             "slackAcceptedStates": int(np.sum(trace["cableTaut"] == 0)),
@@ -232,6 +260,26 @@ def verify(directory):
         }
         independent_rom = read_trace(directory / f"{kind}-independent-rom.csv")
         assert np.array_equal(independent_rom["step"], trace["step"]), kind
+        assert np.array_equal(independent_rom["timeS"], trace["timeS"]), kind
+        previous = trace["appliedV"][:-1]
+        bounded = np.clip(trace["requestedV"][1:], -3., 3.)
+        expected_applied = np.clip(bounded, previous - .1, previous + .1)
+        np.testing.assert_allclose(applied, expected_applied, rtol=0, atol=1e-12)
+        amplitude_limited = np.abs(trace["requestedV"][1:]) > 3. + 1e-12
+        slew_limited = np.abs(bounded - previous) > .1 + 1e-12
+        summary["amplitudeLimitedIntervals"] = int(np.sum(amplitude_limited))
+        summary["slewLimitedIntervals"] = int(np.sum(slew_limited))
+        summary["peakAppliedLimitReconstructionErrorV"] = float(np.max(np.abs(applied - expected_applied)))
+        for field, expected in (("amplitudeLimited", amplitude_limited), ("slewLimited", slew_limited)):
+            if field in trace:
+                np.testing.assert_array_equal(trace[field][1:], expected.astype(float))
+        for left in range(0, steps, plant["controlEveryFESteps"]):
+            held = trace["requestedV"][left + 1:left + 1 + plant["controlEveryFESteps"]]
+            np.testing.assert_array_equal(held, np.full(len(held), held[0]))
+        feedback_check = rollout(plant, feedback_trace=trace)
+        request_error = np.max(np.abs(feedback_check[:, -2] - trace["requestedV"]))
+        assert request_error < 1e-8, (kind, request_error)
+        summary["peakRecomputedFeedbackRequestErrorV"] = float(request_error)
         ticks = np.arange(0, steps, plant["controlEveryFESteps"]) + 1
         configuration = plant["configuration"]["controller"]
         summary["feedbackSource"] = configuration.get("stateSource", "none")
@@ -245,18 +293,25 @@ def verify(directory):
             trace["requestedV"][ticks] - independent_rom["requestedV"][ticks])
         summary["initialROMProjectionDisplacementErrorM"] = float(np.hypot(
             independent_rom["qX"][0] - native[0, 0], independent_rom["qY"][0] - native[0, 1]))
-        assert summary["slackAcceptedStates"] > 0 and summary["tautAcceptedStates"] > 0, kind
+        if not small:
+            assert summary["slackAcceptedStates"] > 0 and summary["tautAcceptedStates"] > 0, kind
+            transitions = np.diff(trace["cableTaut"])
+            assert np.any(transitions < 0) and np.any(transitions > 0), kind
         if kind != "none":
             assert summary["apexYRMSReductionPercent"] >= 30., kind
             assert 100 * (1 - summary["independentROMYRMSM"] / summaries["none"]["independentROMYRMSM"]) >= 30., kind
         with (directory / f"{kind}-controller-comparison.csv").open("w", newline="") as file:
             writer = csv.writer(file)
             writer.writerow(["controlTick", "leftTimeS", "nativeRequestedV", "independentROMRequestedV",
-                             "nativePreviousAppliedV", "independentROMPreviousAppliedV"])
+                             "nativePreviousAppliedV", "independentROMPreviousAppliedV",
+                             "nativeAppliedV", "recomputedNativeRequestedV", "nativeLeftQX", "nativeLeftQY",
+                             "nativeLeftVX", "nativeLeftVY", "amplitudeLimited", "slewLimited"])
             for tick, index in enumerate(ticks):
                 writer.writerow([tick, trace["timeS"][index - 1], trace["requestedV"][index],
                                  independent_rom["requestedV"][index], trace["appliedV"][index - 1],
-                                 independent_rom["appliedV"][index - 1]])
+                                 independent_rom["appliedV"][index - 1], trace["appliedV"][index],
+                                 feedback_check[index, -2], *native[index - 1],
+                                 int(amplitude_limited[index - 1]), int(slew_limited[index - 1])])
         summaries[kind] = summary
         write_comparison(directory / f"{kind}-comparison.csv", trace["timeS"], native, reference, fixed, modal)
     return summaries
