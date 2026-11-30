@@ -54,6 +54,7 @@
 - [原型差距与 GUI 界面重构计划](plans/COURSEWORK_GUI_REDESIGN.md)
 - [课程演示界面分阶段交付计划](plans/COURSEWORK_GUI_DELIVERY_20261129.md)
 - [课程演示 GUI 交互与验收记录](COURSEWORK_GUI_EXECUTION.md)
+- [课程交付续作与创新开发计划](../2026-11-19-coursework-innovations/COURSEWORK_NEXT_ITERATION.md)
 - [GUI_WORKFLOW_OPTIMIZATION_PLAN.md](plans/GUI_WORKFLOW_OPTIMIZATION_PLAN.md)
 - [GUI_WORKFLOW_OPTIMIZATION_HANDOFF_20261111.md](handoff/GUI_WORKFLOW_OPTIMIZATION_HANDOFF_20261111.md)
 - [README.md](../../../artifacts/manual-gui-workflow-audit-20261107/README.md)

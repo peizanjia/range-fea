@@ -1,5 +1,7 @@
 # 2026-11-19 课程创新算例与验证
 
+[课程交付续作与创新开发计划](COURSEWORK_NEXT_ITERATION.md)在已复算基准上安排 GUI 验收、非线性压电对照和目标导向试算。
+
 11 月 18 日的三个根仓库提交补充了五材料平面应变、局部应力收敛及结构化 QUAD4 的计算证据。原生平面应变使用小变形线弹性公式。专用混合 TRUSS1 则使用当前构形装配杆和索的内力与切线，可在全阶计算中检验几何非线性及索的仅受拉特性。[平面应变验证](../2026-11-18-coursework-plane-strain/README.md) · [网格研究](../2026-11-18-coursework-plane-strain/MESH_STUDY.md) · [TRUSS1 装配](../../../src/range-solver-lib/include/rstructural_truss_assembly.h)
 
 本轮代码为课程验证入口，位于 `scripts/benchmark/`。试算结果位于本机 `artifacts/coursework-innovations-20261119/`。
