@@ -304,7 +304,7 @@ public:
 };
 
 void benchmark(const QDir &directory, const QString &kind, const QString &python, const QString &modules,
-               bool exportOnly, bool sensorOnly, double amplitude, uint caseSteps)
+               bool exportOnly, bool sensorOnly, double amplitude, uint caseSteps, bool nativeMpc = false)
 {
     require(kind == "none" || kind == "LQR" || kind == "MPC", "Unknown benchmark controller");
     auto model = sourceModel(kind, sensorOnly, amplitude, caseSteps);
@@ -367,6 +367,10 @@ void benchmark(const QDir &directory, const QString &kind, const QString &python
     }
     output.finish();
     if (observer) observer->finish();
+    if (nativeMpc) {
+        std::cout << kind.toStdString() << " completed " << caseSteps << " native FE accepted steps\n";
+        return;
+    }
     // Replay the exact coarse accepted voltage over two/four nonlinear FE substeps.
     // Each refinement is independently initialized from the same source state.
     for (uint subdivisions : {2u, 4u}) {
@@ -401,18 +405,32 @@ int main(int argc, char **argv)
     const RParallelExecutionContext execution(policy);
     try {
         const auto arguments = app.arguments();
-        require(arguments.size() >= 5, "Usage: benchmark OUTPUT KIND PYTHON MODULES [--export-only] [--sensor-only] [--small-disturbance] [--classroom-preview]");
+        require(arguments.size() >= 5, "Usage: benchmark OUTPUT KIND PYTHON MODULES [--export-only] [--sensor-only] [--small-disturbance] [--classroom-preview] [--native-mpc-amplitude-mm MM]");
         bool exportOnly = false, sensorOnly = false, smallDisturbance = false, preview = false;
-        for (const auto &option : arguments.mid(5)) {
+        bool nativeMpc = false;
+        double amplitude = defaultAmplitude;
+        for (int index = 5; index < arguments.size(); ++index) {
+            const auto &option = arguments[index];
             if (option == "--export-only" && !exportOnly) exportOnly = true;
             else if (option == "--sensor-only" && !sensorOnly) sensorOnly = true;
             else if (option == "--small-disturbance" && !smallDisturbance) smallDisturbance = true;
             else if (option == "--classroom-preview" && !preview) preview = true;
+            else if (option == "--native-mpc-amplitude-mm" && !nativeMpc) {
+                require(++index < arguments.size(), "Missing native MPC amplitude in mm");
+                bool valid = false;
+                const double millimetres = arguments[index].toDouble(&valid);
+                require(valid && std::isfinite(millimetres) && millimetres > 0. && millimetres <= 100.,
+                        "Native MPC amplitude must be finite and in (0, 100] mm");
+                amplitude = millimetres / 1000.;
+                nativeMpc = true;
+            }
             else throw std::invalid_argument("Unknown or duplicate benchmark option");
         }
         require(!preview || exportOnly, "The classroom preview exports a model for an independent native job");
-        benchmark(QDir(arguments[1]), arguments[2], arguments[3], arguments[4], exportOnly, sensorOnly,
-                  smallDisturbance ? .001 : defaultAmplitude, preview ? previewSteps : steps);
+        require(!nativeMpc || (!smallDisturbance && !preview && arguments[2] == "MPC"),
+                "Native MPC amplitude requires MPC and excludes small disturbance/preview modes");
+        benchmark(QDir(arguments[1]), arguments[2], arguments[3], arguments[4], exportOnly, sensorOnly || nativeMpc,
+                  smallDisturbance ? .001 : amplitude, preview ? previewSteps : steps, nativeMpc);
     } catch (const RError &error) {
         std::cerr << error.getMessage().toStdString() << '\n';
         return 1;

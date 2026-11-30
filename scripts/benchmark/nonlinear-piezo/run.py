@@ -1,5 +1,7 @@
 """Build and run the bounded nonlinear native-FE/ROM benchmark inside this checkout."""
 import argparse
+import csv
+import math
 import hashlib
 import json
 import os
@@ -37,6 +39,47 @@ def inventory(paths):
     return {str(path.resolve()): sha256(path) for path in paths}
 
 
+
+def clean_empty_runtime(temporary, profile):
+    # Empty task-owned profiles and temporary paths are reproducible.
+    for path in (temporary, *sorted(profile.glob("*")), profile):
+        if path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+
+
+def verify_native_mpc(output, amplitude_mm):
+    def rows(name):
+        with (output / name).open(newline="") as stream:
+            result = [{key: float(value) for key, value in row.items()} for row in csv.DictReader(stream)]
+        if not result or not all(math.isfinite(value) for row in result for value in row.values()):
+            raise RuntimeError(f"Empty or nonfinite native trace: {name}")
+        return result
+
+    trace = rows("mpc.csv")
+    observer = rows("mpc-observer.csv")
+    if len(trace) != 601 or len(observer) != 120:
+        raise RuntimeError("Native MPC requires 601 FE frames and 120 observer corrections")
+    if any(row["step"] != index or abs(row["timeS"] - .01 * index) > 1e-14
+           for index, row in enumerate(trace)):
+        raise RuntimeError("Incomplete native accepted-step grid")
+    if any(row["controlTick"] != index or abs(row["timeS"] - .05 * index) > 1e-14
+           for index, row in enumerate(observer)):
+        raise RuntimeError("Incomplete native observer control grid")
+    if trace[0]["qX"] != 0 or trace[0]["qY"] != amplitude_mm / 1000.:
+        raise RuntimeError("Native amplitude differs from requested initial state")
+    peak_voltage = max(abs(row["appliedV"]) for row in trace)
+    peak_delta = max(abs(right["appliedV"] - left["appliedV"]) for left, right in zip(trace, trace[1:]))
+    if peak_voltage > 3 + 1e-12 or peak_delta > .1 + 1e-12:
+        raise RuntimeError("Native MPC exceeded voltage or FE-step slew limits")
+    if any(row["cableTaut"] not in (0, 1) or row["cableN"] < -1e-12 for row in trace):
+        raise RuntimeError("Invalid cable state or compressive cable force")
+    slack = sum(left["cableTaut"] == 1 and right["cableTaut"] == 0 for left, right in zip(trace, trace[1:]))
+    retaut = sum(left["cableTaut"] == 0 and right["cableTaut"] == 1 for left, right in zip(trace, trace[1:]))
+    return {"acceptedSteps": 600, "observerCorrections": 120,
+            "peakAppliedVoltageV": peak_voltage, "peakAppliedStepDeltaV": peak_delta,
+            "slackTransitions": slack, "retautTransitions": retaut}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--libraries", type=Path, default=ROOT / "build/linux-review")
@@ -49,7 +92,17 @@ def main():
                         help="Export a 20-step model to run in the desktop solver")
     parser.add_argument("--small-disturbance", action="store_true", help="Freeze the 1 mm small-disturbance study")
     parser.add_argument("--sensor-only", action="store_true", help="Use the benchmark sensor-only feedback configuration")
+    parser.add_argument("--native-mpc-amplitude-mm", type=float,
+                        help="Run only native sensor-only MPC at an amplitude in (0, 100] mm; requires fresh --output")
     arguments = parser.parse_args()
+    native_mpc = arguments.native_mpc_amplitude_mm is not None
+    if native_mpc:
+        if (not math.isfinite(arguments.native_mpc_amplitude_mm)
+                or not 0 < arguments.native_mpc_amplitude_mm <= 100):
+            parser.error("--native-mpc-amplitude-mm must be finite and in (0, 100] mm")
+        if not arguments.output or arguments.verify_only or arguments.small_disturbance or arguments.classroom_preview:
+            parser.error("--native-mpc-amplitude-mm requires explicit fresh --output and excludes --verify-only, --small-disturbance and --classroom-preview")
+        arguments.sensor_only = True
     if arguments.classroom_preview and (arguments.verify_only or not arguments.output):
         parser.error("--classroom-preview requires an explicit new --output and cannot use --verify-only")
     libraries = arguments.libraries.resolve()
@@ -84,9 +137,11 @@ def main():
                     *sorted((MODULE_ROOT / "range_workflow").rglob("*.py"))]
     python_inputs = inventory(python_files)
     native_arguments = ["--sensor-only"] if arguments.sensor_only else []
+    if native_mpc:
+        native_arguments += ["--native-mpc-amplitude-mm", str(arguments.native_mpc_amplitude_mm)]
     if arguments.small_disturbance:
         native_arguments.append("--small-disturbance")
-    if not arguments.verify_only and not arguments.classroom_preview:
+    if not arguments.verify_only and not arguments.classroom_preview and not native_mpc:
         # Persist before model generation or any response comparison.
         contract = {
             "schemaVersion": 1, "initialDisplacementM": .001 if arguments.small_disturbance else .1,
@@ -127,7 +182,7 @@ def main():
             linked_inputs = json.loads(build_receipt.read_text(encoding="utf-8"))
             if linked_inputs != {"compile_inputs": compile_identity, "executable_sha256": sha256(executable)}:
                 raise RuntimeError("The reused native executable or its recorded build inputs have changed. Rebuild it.")
-        controllers = (arguments.classroom_preview,) if arguments.classroom_preview else ("none", "LQR", "MPC")
+        controllers = ("MPC",) if native_mpc else (arguments.classroom_preview,) if arguments.classroom_preview else ("none", "LQR", "MPC")
         for kind in controllers:
             preview_arguments = ["--classroom-preview"] if arguments.classroom_preview else []
             with (output / f"{kind}-export.log").open("w") as log:
@@ -140,6 +195,27 @@ def main():
                        "model_files": inventory(sorted(output.glob("*-initial.rbm")))}
             (output / "identities.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
             print(output / f"{arguments.classroom_preview.lower()}-initial.rbm")
+            return
+        if native_mpc:
+            with (output / "MPC.log").open("w") as log:
+                subprocess.run([str(executable), str(output), "MPC", str(runtime), str(MODULE_ROOT),
+                                *native_arguments], check=True, cwd=ROOT, env=environment,
+                               stdout=log, stderr=subprocess.STDOUT)
+            validation = verify_native_mpc(output, arguments.native_mpc_amplitude_mm)
+            if inventory(python_files) != python_inputs:
+                raise RuntimeError("Python benchmark inputs changed during the run")
+            receipt = {
+                "execution": "native-sensor-only-mpc", "native_build": linked_inputs,
+                "sourceCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+                "amplitudeMm": arguments.native_mpc_amplitude_mm, "python_inputs": python_inputs,
+                "validation": validation,
+                "observerSampling": "120 actual control corrections at left boundaries, every 5 FE steps",
+                "verified_outputs": inventory(sorted(path for path in output.iterdir()
+                    if path.suffix in (".csv", ".rbm", ".json"))),
+            }
+            (output / "identities.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+            clean_empty_runtime(temporary, profile)
+            print(output / "identities.json")
             return
         # The independently controlled ROM must pass before any native FE integration.
         with (output / "rom-first.log").open("w") as log:
@@ -187,10 +263,7 @@ def main():
         identities["native_build"] = linked_inputs
     receipt_name = "verification-identities.json" if arguments.verify_only else "identities.json"
     (output / receipt_name).write_text(json.dumps(identities, indent=2) + "\n", encoding="utf-8")
-    # Empty task-owned profiles and temporary paths are reproducible.
-    for path in (temporary, *sorted(profile.glob("*")), profile):
-        if path.is_dir() and not any(path.iterdir()):
-            path.rmdir()
+    clean_empty_runtime(temporary, profile)
     print(output / "verification.json")
 
 
