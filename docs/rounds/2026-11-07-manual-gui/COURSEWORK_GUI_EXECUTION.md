@@ -70,11 +70,11 @@
 | 1 · 静力设置 | `desktop-static/final-static/` | 五工作区和上下文属性与设计一致。模型分组继续沿用原生树，载荷与支承可各自选中和核对。 |
 | 2 · 静力云图 | `rehearsal-static-b/` 下的 `solve-completed.png`、`von-mises-cut.png` 和 `beam-analysis-report.pdf` | 新解的位移云图、距坐标原点 0.25 m 的横截面、单元等效应力和色标实测。PNG 为 524×515，PDF 已重开读取网格和结果，共 11 页。 |
 | 3 · 模态动画 | `desktop-modal-release/` 下的 `mode4-dark.png` 和 `mode4-24fps.mp4` | 频率、相位变形和导出通过。模态列表与绘图幅值位于右侧属性。 |
-| 4 · 压电设置 | `desktop-piezo-final/piezo-shape.png` | 原生 BEAM1 按保存的分层截面和端口范围渲染。详细参数用独立编辑器，端口列表点击定位仍待接入。 |
+| 4 · 压电设置 | `desktop-electrodes/` 下的 `actuator-highlight.png` 和 `sensor-highlight.png` | 原生 BEAM1 按已保存的截面和端口覆盖范围渲染。选择执行器和传感器时分别高亮对应层，离开设置页恢复原色，模型文件哈希保持一致。详细参数可打开独立编辑器。 |
 | 5 · 工况对比 | `desktop-comparison-release/` 下的 `comparison-clean.png` 和 `comparison.csv` | 共用时间游标和两种单位的图轴通过。摘要与来源放在图下方。组合 CSV 共 1,661 行数据、206 列。 |
 | 6 · 窄窗 | `rehearsal-static-b/solve-preflight.png`、`desktop-static/final-hidpi/` | 窄窗默认收起树，直接发起求解并打开新结果。需要选择对象时可单击恢复树。 |
 
-两次可见窗口彩排均从已有静力梁输入开始。Linux 上完成了网格候选源预览，受监管的候选生成与发布测试适用于 Windows。正式打包机器的两次完整演练、从空白几何开始的全程操作、应用内端口定位和外部 Agent 服务仍待实机核对。
+前两次可见窗口彩排从已有有限元输入开始，第三次从空项目导入表面模型并完成网格及静力求解。Linux 上完成了网格候选源预览，受监管的候选生成与发布测试适用于 Windows。正式安装包及外部 Agent 服务仍待实机核对。
 
 九组 Linux CTest 通过，覆盖项目会话、窗口生命周期、模型操作、网格绑定、原生结果、曲线、控制对比和视频编码。网格绑定组在 Linux 检查有效的源预览和禁用的审批按钮，八个候选发布变体留在 Windows 测试。回归日志为 `final-platform-ctest.log`。
 
@@ -100,3 +100,22 @@
 新版结果面板记住每个已打开文档选过的结果变量。取消选择后再点梁或剖切，能继续查看等效应力。另一个文档使用自己的选择。切换到暂缺该变量的帧时，面板显示可用变量，返回包含该变量的帧时恢复此前选择。窗口生命周期及原生结果两组回归通过，日志为 `result-selection/ctest.log`。
 
 控制对比现在可以直接打开新版导出的原生接受状态 CSV，也支持原有紧凑轨迹 CSV。画面和样本表均显示同一端口的保持请求和实际电压。完整复算的 4,980 个接受状态经产品导出服务生成三份 CSV，实机读入后显示 1,660 个共同采样点，LQR 和 MPC 的降幅与复算表一致。由窗口导出的组合 CSV 共 755 列，对照三份输入逐项验证了原始值。新图、组合 CSV 和数据校验在 `desktop-comparison-recomputed/`，CSV 来源及曲线回归在 `coursework-solves/comparison-inputs/`。
+
+### 从导入表面到求解的实机彩排
+
+在空项目导入 `beam-surface.tmsh`，通过「网格 → Generate tetrahedra」检查封闭曲面并以最大单元体积 2×10⁻⁶ m³ 生成 1,631 个四面体。在「求解 → Analysis setup」添加 Stress analysis，从该会话的课程材料库给梁分配 Aluminium。在「物理 → Boundary conditions」给 Right 施加三向零位移，给 Load 施加 500 kg 重量。预检指出缺少材料的表面，补全后提交计算。新结果回到当前文档的云图，累计求解作业用时约 0.40 s。
+
+根据模型独立积分载荷面重量和四面体自重，三次静力结果的外载均为 −4,948.319185 N，其中自重 −44.994185 N。从支承处计算得到的节点内力扣除该处外载后，三次支承反力均为 +4,948.319185 N，竖向平衡误差低于 4×10⁻⁸ N，支承位移为零。与前两次保存的 2,293 单元网格相比，新网格的位移峰值从 1.16192 mm 变为 1.15115 mm，单元等效应力峰值从 57.2548 MPa 变为 77.8275 MPa。这两个离散结果可用于展示位移与局部峰值的网格敏感性。
+
+彩排发现，先选支承再切到载荷时，空编辑区曾残留上一对象的标签。现已在清空编辑区时同步清空作用范围，勾选新边界后直接显示该条件的参数。回归使用两个实体分别验证支承、空态和载荷编辑。第三次彩排的模型、截图及独立平衡计算见 `desktop-from-surface/`，前两次的独立结果见 `static-equilibrium.txt`。
+
+对模态梁的 2,293 个四面体和 2,250 个自由自由度，用保存的节点、单元、材料、支承和质量矩阵类型独立组装刚度、质量并求广义特征值。前四阶分别为 181.284、426.908、1,232.545 和 1,614.182 Hz，与四个原生记录的最大相对差约为 2.87×10⁻¹⁰。组装脚本、输入和校核摘要保存在 `modal-frequency-check/`。
+
+最终复跑的十组 Linux CTest 全部通过，含真实压电工作台、边界作用范围及原生作业取消。取消用例在持久化进程启动事件时发起取消，通过后仍核对取消记录、进程回收和作业状态。日志为 `release-regression/final-ctest.log`。
+
+### 课堂播放顺序
+
+1. 从 `desktop-from-surface/beam-surface.tmsh` 导入或用第三次彩排的冻结输入启动静力计算。求解结束后查看位移云图，并用已有的 `rehearsal-static-b/von-mises-cut.png` 与 PDF 核对剖切和报告。
+2. 打开 `desktop-modal-release/` 下的第四阶梁记录。进入动画页查看频率与相位，再播放或导出。四个空间记录、实际 MP4 和 PNG 帧清单可用于离线备用。
+3. 进入控制对比页，依序导入 `coursework-solves/comparison-inputs/` 下的未控、LQR 与 MPC CSV。读取节点 5 的 Z 位移、RMS 和 MPC 电压。第 1–1,660 个接受步来自本轮全阶复算。
+4. 用 `nonlinear-sensor/verification.json` 对照几何非线性与固定切线轨迹，再用 `dwr/verification.json` 展示目标量与网格。两项都有原生复算和独立参考。

@@ -191,6 +191,15 @@ void GLWidget::setModalDisplacementMultiplier(std::optional<double> multiplier)
     this->update();
 }
 
+void GLWidget::setHighlightedPiezoPort(const QString &port)
+{
+    if (port == this->highlightedPiezoPort) return;
+    this->highlightedPiezoPort = port;
+    this->glModelList.invalidateAll();
+    this->glVoidModelList.invalidateAll();
+    this->update();
+}
+
 void GLWidget::refreshTheme()
 {
     // Direct edits in Display preferences take precedence over theme following.

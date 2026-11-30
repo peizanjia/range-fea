@@ -1856,24 +1856,32 @@ private slots:
         const QString cancelExperimentId = cancelPreview.value(QStringLiteral("result")).toObject()
                                                .value(QStringLiteral("experimentId")).toString();
         QVERIFY(host->approvePreview(cancelPreviewId));
+        RTrustedExperimentService experiments(QDir(configuredDataRoot).filePath(QStringLiteral("trusted-experiments")));
+        QString cancelJobId;
+        QJsonObject activeBeforeCancel;
+        QJsonObject cancelled;
+        // Cancel on the owner thread's committed process-start event. A small
+        // model can finish before a polling wait returns to the test body.
+        const auto cancelOnStart = connect(&manager, &SolverManager::nativeJobUpdated, this,
+            [&](const QString &jobId, const QJsonObject &fields)
+        {
+            if (jobId != cancelJobId || !fields.value(QStringLiteral("processStarted")).toBool()
+                || fields.value(QStringLiteral("processExited")).toBool() || !cancelled.isEmpty())
+                return;
+            activeBeforeCancel = experiments.query(cancelExperimentId).data.value(QStringLiteral("experiment")).toObject();
+            cancelled = host->handle(hostRequest(QStringLiteral("experiment.cancel"),
+                {{QStringLiteral("experimentId"), cancelExperimentId}}));
+        });
+        const auto disconnectCancel = qScopeGuard([cancelOnStart] { QObject::disconnect(cancelOnStart); });
         const auto cancelSubmitted = commandExecute(session, cancelPreviewId,
             QStringLiteral("host-trusted-experiment-cancel-active"));
         QCOMPARE(cancelSubmitted.value(QStringLiteral("status")).toString(), QStringLiteral("accepted"));
-        const QString cancelJobId = cancelSubmitted.value(QStringLiteral("result")).toObject()
-                                        .value(QStringLiteral("jobId")).toString();
+        cancelJobId = cancelSubmitted.value(QStringLiteral("result")).toObject().value(QStringLiteral("jobId")).toString();
         QVERIFY(!cancelJobId.isEmpty());
-        QTRY_VERIFY_WITH_TIMEOUT(manager.jobQuery(cancelJobId).value(QStringLiteral("processStarted")).toBool(),
-                                 15000);
-        const QString experimentDataRoot = Application::instance()->getApplicationSettings()->getDataDir().isEmpty()
-            ? QDir::tempPath() : Application::instance()->getApplicationSettings()->getDataDir();
-        RTrustedExperimentService experiments(QDir(experimentDataRoot).filePath(QStringLiteral("trusted-experiments")));
-        const QJsonObject activeBeforeCancel = experiments.query(cancelExperimentId).data
-            .value(QStringLiteral("experiment")).toObject();
+        QTRY_VERIFY_WITH_TIMEOUT(!cancelled.isEmpty(), 15000);
         QCOMPARE(activeBeforeCancel.value(QStringLiteral("state")).toString(), QStringLiteral("solving"));
         QCOMPARE(activeBeforeCancel.value(QStringLiteral("activeAttempt")).toObject()
                      .value(QStringLiteral("status")).toString(), QStringLiteral("running"));
-        const auto cancelled = host->handle(hostRequest(QStringLiteral("experiment.cancel"),
-            {{QStringLiteral("experimentId"), cancelExperimentId}}));
         QCOMPARE(cancelled.value(QStringLiteral("status")).toString(), QStringLiteral("ok"));
         const QJsonObject cancelledSummary = cancelled.value(QStringLiteral("result")).toObject();
         QVERIFY(cancelledSummary.value(QStringLiteral("cancellationPersisted")).toBool());

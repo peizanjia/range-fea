@@ -131,6 +131,7 @@ class GLWidget : public QOpenGLWidget
         QColor lastThemeBackground;
         //! Display-only signed modal phase factor; never written to model data.
         std::optional<double> modalDisplacementMultiplier;
+        QString highlightedPiezoPort;
 
     public:
 
@@ -294,6 +295,10 @@ class GLWidget : public QOpenGLWidget
 
         //! Set signed phase factor (1 restores the stored displacement display).
         void setModalDisplacementMultiplier(std::optional<double> multiplier);
+
+        //! Highlight one saved beam electrode in the viewport.
+        void setHighlightedPiezoPort(const QString &port);
+        const QString &getHighlightedPiezoPort() const { return this->highlightedPiezoPort; }
 
         //! Refresh theme colors without changing model, camera or result state.
         void refreshTheme();

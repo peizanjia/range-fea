@@ -3,6 +3,7 @@
 #include <QActionGroup>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
@@ -709,6 +710,10 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     auto *controlPeriod = controlField(tr("Control period"));
     auto *controlHorizon = controlField(tr("Prediction / moves"));
     auto *controlPorts = controlField(tr("Electrodes"));
+    auto *electrodePicker = new QComboBox;
+    electrodePicker->setObjectName("piezoElectrodePicker");
+    electrodePicker->setAccessibleName(tr("Highlight a beam electrode"));
+    controlForm->addRow(tr("Highlight electrode"),electrodePicker);
     controlLayout->addWidget(controlSettings);
     auto *editControl = new QPushButton(tr("Edit experiment…"),controlSummary);
     controlLayout->addWidget(editControl);
@@ -721,8 +726,26 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     propertyPages->addTab(summaryScroll,tr("Piezo control"));
     connect(editControl, &QPushButton::clicked, this, [=] { openWorkflow(&WorkflowWidget::showPiezoControl); });
 
+    const auto refreshElectrodeHighlight = [=, this] {
+        const auto selected = session->getSelectedModelIDs();
+        const bool active = selected.size() == 1 && propertyPages->currentWidget() == summaryScroll
+                            && !propertiesDock->isHidden() && !electrodePicker->isHidden();
+        for (auto *subWindow : centralTabWidget->getMdiArea()->subWindowList())
+        {
+            auto *modelWindow = qobject_cast<SubWindow *>(subWindow);
+            if (!modelWindow) continue;
+            const bool match = active && modelWindow->getModelID() == selected.first();
+            modelWindow->getGlWidget()->setHighlightedPiezoPort(match ? electrodePicker->currentData().toString() : QString());
+        }
+    };
+    connect(electrodePicker,&QComboBox::currentIndexChanged,this,refreshElectrodeHighlight);
+    connect(propertiesDock,&QDockWidget::visibilityChanged,this,refreshElectrodeHighlight);
     const auto refreshControl = [=, this] {
-        if (propertyPages->currentWidget() != summaryScroll) return;
+        if (propertyPages->currentWidget() != summaryScroll)
+        {
+            refreshElectrodeHighlight();
+            return;
+        }
         const auto selected = session->getSelectedModelIDs();
         const bool hasDocument = selected.size() == 1;
         const auto recipe = hasDocument ? RPiezoExperimentService::recipeFromModel(session->getModel(selected.first()))
@@ -731,6 +754,10 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
         editControl->setEnabled(hasDocument);
         if (recipe.isEmpty())
         {
+            const QSignalBlocker block(electrodePicker);
+            electrodePicker->clear();
+            electrodePicker->setProperty("documentId",QString());
+            refreshElectrodeHighlight();
             controlSource->setText(hasDocument ? tr("This model has no saved piezo experiment.")
                                                : tr("Select one model to inspect piezo control."));
             return;
@@ -765,6 +792,29 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
             ports.append(port.value("portId").toString());
         }
         controlPorts->setText(ports.join(", "));
+        {
+            const QSignalBlocker block(electrodePicker);
+            const QString documentId = session->modelCommandStamp(selected.first()).first;
+            const QString previous = electrodePicker->property("documentId").toString() == documentId
+                ? electrodePicker->currentData().toString() : QString();
+            electrodePicker->clear();
+            electrodePicker->setProperty("documentId",documentId);
+            electrodePicker->addItem(tr("All electrodes"),QString());
+            if (recipe.value("family") == "planarBeam")
+            {
+                QSet<QString> visiblePorts;
+                for (const auto &member : recipe.value("members").toArray())
+                    for (const auto &layer : member.toObject().value("layers").toArray())
+                        visiblePorts.insert(layer.toObject().value("portId").toString());
+                for (const auto &port : ports)
+                    if (visiblePorts.contains(port)) electrodePicker->addItem(port,port);
+            }
+            const bool hasBeamElectrodes = electrodePicker->count() > 1;
+            controlForm->setRowVisible(electrodePicker,hasBeamElectrodes);
+            controlForm->setRowVisible(controlPorts,!hasBeamElectrodes);
+            electrodePicker->setCurrentIndex(qMax(0,electrodePicker->findData(previous)));
+        }
+        refreshElectrodeHighlight();
     };
     connect(propertyPages,&QTabWidget::currentChanged,this,refreshControl);
     connect(session,&Session::modelSelectionChanged,this,refreshControl);

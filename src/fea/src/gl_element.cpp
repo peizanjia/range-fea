@@ -5,6 +5,7 @@
 #include "gl_simplex_segment.h"
 #include "gl_simplex_polygon.h"
 #include "gl_simplex_tetrahedra.h"
+#include "gl_widget.h"
 
 void GLElement::_init(const GLElement *pGlElement)
 {
@@ -363,7 +364,10 @@ void GLElement::drawLayeredBeamSection(const std::vector<RR3Vector> &nodes,
                 fractions[4*end + corner] = fraction;
             }
         }
-        const QColor layerColor = layer.portId.isEmpty() ? color : QColor(190,145,67);
+        const bool highlighted = !layer.portId.isEmpty()
+            && layer.portId == this->getGLWidget()->getHighlightedPiezoPort();
+        const QColor layerColor = highlighted ? this->getGLWidget()->palette().color(QPalette::Highlight)
+            : layer.portId.isEmpty() ? color : QColor(190,145,67);
         for (const auto &face : faces)
         {
             std::vector<RR3Vector> faceNodes;
@@ -371,7 +375,7 @@ void GLElement::drawLayeredBeamSection(const std::vector<RR3Vector> &nodes,
             for (int index : face)
             {
                 faceNodes.push_back(corners[index]);
-                if (textureCoordinates.size() == 2)
+                if (!highlighted && textureCoordinates.size() == 2)
                     faceTexture.push_back(textureCoordinates[0]*(1.0-fractions[index])
                                           + textureCoordinates[1]*fractions[index]);
             }

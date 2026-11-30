@@ -338,6 +338,8 @@ void BCManagerTree::onItemChanged(QTreeWidgetItem *item, int column)
             const auto type = RBoundaryConditionType(row->data(column,Qt::UserRole).toInt());
             row->setCheckState(column,conditionState(session,currentEntityIDs,type).checkState());
         }
+        if (adding && !changes.isEmpty() && item->checkState(column) != Qt::Unchecked)
+            this->setCurrentItem(item, column, QItemSelectionModel::ClearAndSelect);
     }
     this->onItemSelectionChanged();
 }

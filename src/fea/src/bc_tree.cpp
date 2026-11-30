@@ -389,6 +389,7 @@ void BCTree::onBcSelected(RBoundaryConditionType bcType, bool applied)
         this->bc.setType(R_BOUNDARY_CONDITION_NONE);
         this->drawLocalRotationEnd();
         this->clear();
+        emit this->scopeChanged(QString());
         return;
     }
 

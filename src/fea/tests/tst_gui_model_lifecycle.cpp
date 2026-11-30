@@ -43,6 +43,8 @@
 #include "application.h"
 #include "central_tab_widget.h"
 #include "action.h"
+#include "bc_manager_tree.h"
+#include "bc_tree.h"
 #include "model_command_host.h"
 #include "model_io.h"
 #include "modal_setup_widget.h"
@@ -261,6 +263,54 @@ class TestGuiModelLifecycle : public QObject
 {
     Q_OBJECT
 private slots:
+    void boundaryConditionScopeFollowsSelectionAndNewAssignments()
+    {
+        auto *application = Application::instance();
+        auto *window = application->getMainWindow();
+        auto *modelTree = window->findChild<QTreeWidget *>("workspaceModelTree");
+        auto *conditionList = window->findChild<BCManagerTree *>();
+        auto *conditionEditor = window->findChild<BCTree *>();
+        QVERIFY(modelTree && conditionList && conditionEditor);
+
+        auto model = fixture("Boundary condition selection");
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        model.setNNodes(3);
+        model.setNode(2, RNode(2.0, 0.0, 0.0));
+        auto second = model.getElement(0);
+        second.setNodeId(0, 1);
+        second.setNodeId(1, 2);
+        model.setNElements(2);
+        model.setElement(1, second);
+        model.setNLines(2);
+        model.getLine(0).setName("Support span");
+        model.getLine(0).add(0);
+        model.getLine(1).setName("Loaded span");
+        model.getLine(1).add(1);
+        application->getSession()->addModel(model);
+
+        QSignalSpy scope(conditionEditor, &BCTree::scopeChanged);
+        const auto selection = [modelTree](const QString &name) {
+            return modelTree->findItems(name, Qt::MatchExactly | Qt::MatchRecursive);
+        };
+        const auto support = selection("Support span");
+        const auto loaded = selection("Loaded span");
+        QVERIFY(support.size() == 1 && loaded.size() == 1);
+        modelTree->setCurrentItem(support.first(), 0, QItemSelectionModel::ClearAndSelect);
+        const auto displacement = conditionList->findItems(RBoundaryCondition::getName(R_BOUNDARY_CONDITION_DISPLACEMENT), Qt::MatchExactly);
+        QCOMPARE(displacement.size(), 1);
+        displacement.first()->setCheckState(0, Qt::Checked);
+        QVERIFY(!scope.isEmpty());
+        QCOMPARE(scope.last().first().toString(), QString("Support span"));
+
+        modelTree->setCurrentItem(loaded.first(), 0, QItemSelectionModel::ClearAndSelect);
+        QVERIFY(scope.last().first().toString().isEmpty());
+        const auto weight = conditionList->findItems(RBoundaryCondition::getName(R_BOUNDARY_CONDITION_WEIGHT), Qt::MatchExactly);
+        QCOMPARE(weight.size(), 1);
+        weight.first()->setCheckState(0, Qt::Checked);
+        QCOMPARE(conditionList->currentItem(), weight.first());
+        QCOMPARE(scope.last().first().toString(), QString("Loaded span"));
+    }
+
     void resultVariableSelectionSurvivesEntityAndDocumentChanges()
     {
         auto *session = Application::instance()->getSession();
