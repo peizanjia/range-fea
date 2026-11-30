@@ -162,3 +162,7 @@ python3 -B scripts/benchmark/coursework_study.py mesh "$run/dwr-study" "$run/dwr
 - 两次新作业均以同一份 1,631 四面体梁为输入，节点位移峰值约 1.15115 mm。独立积分的总外载为 −4,948.319185 N，竖向反力误差约 2.51×10⁻⁸ N，支承位移为零。第一轮探针导出中，节点 1、静力记录 0 的位移模长为 0.0011499903535399393 m，和 XYZ 向量独立合成一致。模态样本是离线打开的已核对记录，界面保留输入关联未核验的状态。
 - 两次彩排均播放了第四阶模态，通过不同相位的几何画面核对实际变形。第二次导出的 MP4 为 30 帧、1.25 s，相应 30 张 PNG 中有 15 张不同画面。真实窗口的证据在 `rehearsal-a/`、`rehearsal-b/`。数值与视频核对分别见 `gui-export-check.json`、`rehearsal-b/modal-video-check.json`。本轮从 Linux 源码构建验证，安装包和外部 Agent 服务另有验收范围。
 - 十一组 Linux CTest 全部通过。完善静力云图入口和续算帧来源后，重新通过静力定位、续算旧帧身份、修改或关闭源模型后的核对，以及原生结果组件的定向测试。记录分别见 `final-ctest.log`、`final-native-static-test.log`、`final-native-frames-test.log` 和 `final-native-widget-test.log`。DWR 的七项脚本测试和两个文档布局测试另有日志。
+
+## 2026-12-01 原生瞬态终帧定位
+
+原生结果面板可以从选定的瞬态终帧探针定位同一 MODEL 的位移云图。Host 重新校验作业、工件、记录号和终帧摘要，返回时刻、MODEL 摘要和续算来源。较早帧仍可探查和导出，明确拒绝以终帧替代。两组原生作业测试复核了记录 400（0.4 s）的位移和云图绑定，以及续算旧帧的拒绝。结果面板的 13 项测试和原有静力显示用例也通过。旧时刻云图播放仍待接入，窗口效果另做桌面验收。本次离屏测试日志位于 `artifacts/coursework-cable-events-20261201/terminal-frame/`。

@@ -7,6 +7,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QSignalBlocker>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -64,7 +65,7 @@ struct ResultStore
                 : QJsonArray{QJsonObject{{"recordNo", 1}, {"timeS", .1}}, QJsonObject{{"recordNo", 3}, {"timeS", .3}}});
             response.insert("provenance", QJsonObject{{"completed", true}, {"frameCount", staticResult ? 1 : 2},
                 {"sourceSnapshotRef", QJsonObject{{"sourceRevision", "7"}, {"modelSha256", QString(64, 'c')}}},
-                {"nodalProbe", probe}});
+                {"terminalModel", QJsonObject{{"sha256", QString(64, 'b')}}}, {"nodalProbe", probe}});
         }
         else if (kind == "channels")
         {
@@ -177,6 +178,7 @@ void TestNativeResultsWidget::staticProbeExportsExactNodeFrameAndProvenance()
     QCOMPARE(displayed.value("jobId"), snapshot.value("jobId"));
     QCOMPARE(displayed.value("artifactId"), snapshot.value("artifactId"));
     QCOMPARE(displayed.value("channelId"), QJsonValue("node:7:displacement:X"));
+    QCOMPARE(displayed.value("recordNo"), QJsonValue(0));
     widget.setHeld(true); store.valueShift = 1; widget.refreshResults();
     QTest::qWait(30); QCOMPARE(widget.displaySnapshot(), snapshot);
 }
@@ -185,16 +187,34 @@ void TestNativeResultsWidget::transientProbeSelectsOnlyPersistedFramesAndRejects
 {
     ResultStore store; store.frameCount = 2; store.channelCount = 1;
     NativeResultsWidget widget;
-    widget.setQueryHandler([&](const auto &operation, const auto &args) { return store.read(operation, args); });
+    QJsonObject displayed;
+    widget.setQueryHandler([&](const auto &operation, const auto &args) {
+        if (operation == "native.result.display") { displayed = args; return QJsonObject{{"valid", true}}; }
+        return store.read(operation, args);
+    });
     widget.setArtifact("one", "artifact-one", "Transient");
     QTRY_VERIFY(!widget.displaySnapshot().value("summary").toObject().isEmpty());
     widget.findChild<QPushButton *>("nativeResultProbe")->click();
     QTRY_COMPARE(widget.displaySnapshot().value("probe").toObject().value("recordNo").toInt(), 3);
+    auto *field = widget.findChild<QPushButton *>("nativeResultDisplayField");
+    QVERIFY(field->isEnabled());
+    const auto terminal = widget.displaySnapshot();
+    // A held display must use its frozen record, even if the selector changes.
+    widget.setHeld(true);
     auto *frames = widget.findChild<QComboBox *>("nativeResultProbeFrame");
+    { const QSignalBlocker block(frames); frames->setCurrentIndex(0); }
+    field->click();
+    QCOMPARE(displayed.value("recordNo"), terminal.value("probe").toObject().value("recordNo"));
+    QCOMPARE(displayed.value("jobId"), terminal.value("jobId"));
+    QCOMPARE(displayed.value("artifactId"), terminal.value("artifactId"));
+    QCOMPARE(displayed.value("channelId"), QJsonValue("node:7:displacement:X"));
+    { const QSignalBlocker block(frames); frames->setCurrentIndex(1); }
+    widget.setHeld(false);
     QCOMPARE(frames->count(), 2); QCOMPARE(frames->itemData(0).toInt(), 1); QCOMPARE(frames->itemData(1).toInt(), 3);
     frames->setCurrentIndex(0);
     QTRY_COMPARE(widget.displaySnapshot().value("probe").toObject().value("recordNo").toInt(), 1);
     QCOMPARE(widget.displaySnapshot().value("probe").toObject().value("timeS").toDouble(), .1);
+    QVERIFY(!field->isEnabled());
     widget.findChild<QLineEdit *>("nativeResultProbeNode")->setText("99");
     QSignalSpy failures(&widget, &NativeResultsWidget::queryFailed);
     widget.findChild<QPushButton *>("nativeResultProbe")->click();

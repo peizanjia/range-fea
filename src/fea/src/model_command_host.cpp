@@ -3354,10 +3354,15 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
 
     if (operation == QStringLiteral("native.result.display"))
     {
-        if (!exactKeys(parameters, {"jobId", "artifactId", "channelId"})
-            || !validToken(parameters.value("jobId")) || !validToken(parameters.value("artifactId"))
-            || !validToken(parameters.value("channelId")))
-            return invalid("INVALID_PARAMETERS", tr("native.result.display requires jobId, artifactId and channelId only."));
+        QJsonObject required = parameters;
+        quint64 requestedRecord = 0;
+        const bool hasRecord = required.contains("recordNo");
+        if ((hasRecord && (!unsignedInteger(required.take("recordNo"), &requestedRecord)
+                           || requestedRecord > quint64(std::numeric_limits<int>::max())))
+            || !exactKeys(required, {"jobId", "artifactId", "channelId"})
+            || !validToken(required.value("jobId")) || !validToken(required.value("artifactId"))
+            || !validToken(required.value("channelId")))
+            return invalid("INVALID_PARAMETERS", tr("native.result.display requires jobId, artifactId, channelId and an optional stored record number."));
         if (activeModalInteraction())
             return invalid("INTERACTION_BLOCKED", tr("Close the active modal interaction before displaying a solver result."));
         if (isMutationBlocked()) return invalid("MODEL_BUSY", tr("Wait for live model tasks before displaying a solver result."));
@@ -3375,8 +3380,8 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             return invalid("ARTIFACT_IDENTITY_MISMATCH", tr("The catalog does not match the requested job and artifact."));
         if (job.value("resultArtifactId").toString() != artifactId)
             return invalid("ARTIFACT_IDENTITY_MISMATCH", tr("Field display requires the registered terminal artifact, not an earlier live snapshot."));
-        QJsonObject summary;
-        if (catalog.value("analysis").toObject().value("type") == QJsonValue("static"))
+        QJsonObject summary, selectedProbe;
+        if (hasRecord || catalog.value("analysis").toObject().value("type") == QJsonValue("static"))
         {
             const auto channel = parameters.value("channelId").toString().split(QLatin1Char(':'));
             bool nodeNumber = false;
@@ -3385,13 +3390,21 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             if (channel.size() != 4 || channel[0] != "node" || !nodeNumber || node == 0 || node == RConstants::eod
                 || channel[1] != QString::number(node) || channel[2] != "displacement"
                 || (axis != "X" && axis != "Y" && axis != "Z"))
-                return invalid("UNSUPPORTED_CHANNEL", tr("A static field display requires a physical nodal displacement channel."));
+                return invalid("UNSUPPORTED_CHANNEL", tr("A selected-frame field display requires a physical nodal displacement channel."));
             QJsonObject probeRequest = request;
             probeRequest.insert("operation", "native.result.nodal.query");
-            probeRequest.insert("parameters", QJsonObject{{"jobId", jobId}, {"artifactId", artifactId}, {"nodePhysicalId", double(node)}});
+            QJsonObject probeParameters{{"jobId", jobId}, {"artifactId", artifactId}, {"nodePhysicalId", double(node)}};
+            if (hasRecord) probeParameters.insert("recordNo", double(requestedRecord));
+            probeRequest.insert("parameters", probeParameters);
             const auto checked = handle(probeRequest);
             if (checked.value("status") != QJsonValue("ok")) return checked;
-            const auto probe = checked.value("result").toObject().value("probe").toObject();
+            selectedProbe = checked.value("result").toObject().value("probe").toObject();
+            // The contour loader opens only the registered terminal MODEL. A
+            // persisted earlier frame must never silently display that MODEL.
+            const QString terminalSha = catalog.value("terminalModel").toObject().value("sha256").toString();
+            if (terminalSha.isEmpty() || selectedProbe.value("modelSha256") != QJsonValue(terminalSha))
+                return invalid("FRAME_NOT_TERMINAL", tr("The selected frame is not the verified terminal MODEL; only the terminal frame supports contour display."));
+            const auto &probe = selectedProbe;
             summary = {{"nodePhysicalId", probe.value("nodePhysicalId")}, {"unit", probe.value("unit")},
                        {"variableId", "var-displacement"}, {"axis", axis}};
         }
@@ -3488,6 +3501,9 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         // accepted document revision and is reserved for variable edits.
         session->setDisplayPropertiesChanged(modelID, entityID.getType(), entityID.getEid());
         if (currentModel() == RConstants::eod) return invalid("RESULT_DOCUMENT_CHANGED", tr("The result document changed during field display."));
+        if (!selectedProbe.isEmpty())
+            for (const auto &key : {"recordNo", "timeS", "modelSha256", "originKind", "origin", "historyProof"})
+                result.insert(key, selectedProbe.value(key));
         result.insert("artifactId", artifactId);
         result.insert("channelId", parameters.value("channelId"));
         result.insert("nodePhysicalId", summary.value("nodePhysicalId"));

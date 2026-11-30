@@ -160,9 +160,11 @@ NativeResultsWidget::NativeResultsWidget(QWidget *parent) : QWidget(parent)
         const auto probe = snapshot.value("probe").toObject();
         if (!probe.isEmpty())
             channel = QStringLiteral("node:%1:displacement:X").arg(probe.value("nodePhysicalId").toDouble(), 0, 'f', 0);
+        QJsonObject arguments{{"jobId", snapshot.value("jobId")},
+            {"artifactId", snapshot.value("artifactId")}, {"channelId", channel}};
+        if (!probe.isEmpty()) arguments.insert("recordNo", probe.value("recordNo"));
         QJsonObject result;
-        try { result = handler("native.result.display", {{"jobId", snapshot.value("jobId")},
-            {"artifactId", snapshot.value("artifactId")}, {"channelId", channel}}); }
+        try { result = handler("native.result.display", arguments); }
         catch (...) { statusLabel->setText(tr("The native result field could not be opened.")); return; }
         if (requestGeneration != generation || snapshot.value("jobId") != QJsonValue(jobId)
             || snapshot.value("artifactId") != QJsonValue(artifactId)) return;
@@ -505,8 +507,11 @@ void NativeResultsWidget::refreshView()
     holdButton->setText(holdButton->isChecked() ? tr("Resume display") : tr("Hold snapshot"));
     holdButton->setEnabled(!points.isEmpty() || holdButton->isChecked());
     exportButton->setEnabled(!points.isEmpty() && !probePending); canvas->snapshot = snapshot; canvas->update();
-    const bool staticProbe = snapshot.value("snapshotKind") == QJsonValue("nodal-displacement") && analysis == "static";
-    fieldButton->setEnabled((!nodalMode || staticProbe) && !probePending && !workflowSource && bool(queryHandler)
+    const auto displayedProbe = snapshot.value("probe").toObject();
+    const QString terminalSha = snapshot.value("provenance").toObject().value("terminalModel").toObject().value("sha256").toString();
+    const bool terminalProbe = snapshot.value("snapshotKind") == QJsonValue("nodal-displacement")
+        && (analysis == "static" || (!terminalSha.isEmpty() && displayedProbe.value("modelSha256") == QJsonValue(terminalSha)));
+    fieldButton->setEnabled((!nodalMode || terminalProbe) && !probePending && !workflowSource && bool(queryHandler)
                            && !snapshot.value("channelId").toString().isEmpty()
                            && snapshot.value("provenance").toObject().value("completed") == QJsonValue(true));
     table->setRowCount(points.size());

@@ -1498,6 +1498,29 @@ private slots:
         QCOMPARE(laterProbe.value("origin"), laterFrame.value("origin"));
         QCOMPARE(laterProbe.value("modelSha256"), laterFrame.value("sha256"));
         QCOMPARE(probeAt(401).value("code"), QJsonValue("FRAME_NOT_FOUND"));
+        const auto displayAt = [&](int record) {
+            return session->getModelCommandHost()->handle({
+                {"apiVersion","range.host/v1"}, {"requestId",QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"operation","native.result.display"},
+                {"parameters",QJsonObject{{"jobId",restartedJob}, {"artifactId",restarted.value("resultArtifactId")},
+                    {"channelId",QString("node:%1:displacement:X").arg(historyProbe.value("nodePhysicalId").toInt())},
+                    {"recordNo",record}}}});
+        };
+        const uint beforeDisplay = session->getNModels();
+        QCOMPARE(displayAt(400).value("code"), QJsonValue("FRAME_NOT_TERMINAL"));
+        QCOMPARE(displayAt(laterFrame.value("recordNo").toInt()).value("code"), QJsonValue("FRAME_NOT_TERMINAL"));
+        QCOMPARE(displayAt(401).value("code"), QJsonValue("FRAME_NOT_FOUND"));
+        QCOMPARE(session->getNModels(), beforeDisplay);
+        const auto terminalFrame = frames.last().toObject();
+        const auto displayed = displayAt(terminalFrame.value("recordNo").toInt());
+        QVERIFY2(displayed.value("status") == "accepted", qPrintable(QJsonDocument(displayed).toJson()));
+        const auto field = displayed.value("result").toObject();
+        QCOMPARE(field.value("recordNo"), terminalFrame.value("recordNo"));
+        QCOMPARE(field.value("timeS"), terminalFrame.value("timeS"));
+        QCOMPARE(field.value("modelSha256"), terminalFrame.value("sha256"));
+        QCOMPARE(field.value("origin"), terminalFrame.value("origin"));
+        QCOMPARE(field.value("originKind"), terminalFrame.value("originKind"));
+        session->removeModel(session->findModelByCommandIdentity(field.value("documentId").toString()));
         const QJsonArray journal = restarted.value(QStringLiteral("resultFrames")).toArray();
         QCOMPARE(journal.size(), 3);
         for (int index = 0; index < journal.size(); ++index)
@@ -1902,6 +1925,21 @@ private slots:
         QCOMPARE(probe.value("timeS"), frame.value("timeS"));
         QCOMPARE(probe.value("modelSha256"), frame.value("sha256"));
         QCOMPARE(probe.value("unit"), QJsonValue("m"));
+        const QJsonObject displayed = session->getModelCommandHost()->handle({
+            {"apiVersion","range.host/v1"}, {"requestId",QUuid::createUuid().toString(QUuid::WithoutBraces)},
+            {"operation","native.result.display"},
+            {"parameters",QJsonObject{{"jobId",jobId}, {"artifactId",finished.value("resultArtifactId")},
+                {"channelId",QString("node:%1:displacement:X").arg(probe.value("nodePhysicalId").toInt())},
+                {"recordNo",400}}}});
+        QVERIFY2(displayed.value("status") == "accepted", qPrintable(QJsonDocument(displayed).toJson()));
+        const auto field = displayed.value("result").toObject();
+        QCOMPARE(field.value("recordNo"), QJsonValue(400));
+        QCOMPARE(field.value("timeS"), QJsonValue(.4));
+        QCOMPARE(field.value("modelSha256"), probe.value("modelSha256"));
+        QCOMPARE(field.value("originKind"), probe.value("originKind"));
+        QCOMPARE(field.value("origin"), probe.value("origin"));
+        QCOMPARE(field.value("historyProof"), probe.value("historyProof"));
+        session->removeModel(session->findModelByCommandIdentity(field.value("documentId").toString()));
         const QString liveId = finished.value(QStringLiteral("resultArtifactId")).toString() + QStringLiteral("-live-1");
         const QJsonObject liveCatalog = manager.nativeResultQuery(jobId, QStringLiteral("catalog"), {{QStringLiteral("artifactId"), liveId}});
         QVERIFY2(liveCatalog.value(QStringLiteral("valid")).toBool(), qPrintable(liveCatalog.value(QStringLiteral("message")).toString()));
