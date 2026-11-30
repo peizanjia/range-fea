@@ -47,6 +47,7 @@
 #include "model_io.h"
 #include "modal_setup_widget.h"
 #include "problem_tree.h"
+#include "results_variable_selector.h"
 #include "results_variable_tree.h"
 #include "solver_manager.h"
 #include "workflow_widget.h"
@@ -260,6 +261,77 @@ class TestGuiModelLifecycle : public QObject
 {
     Q_OBJECT
 private slots:
+    void resultVariableSelectionSurvivesEntityAndDocumentChanges()
+    {
+        auto *session = Application::instance()->getSession();
+        auto *window = Application::instance()->getMainWindow();
+        auto *tree = window->findChild<QTreeWidget *>("workspaceModelTree");
+        auto *selector = window->findChild<ResultsVariableSelector *>();
+        QVERIFY(tree);
+        QVERIFY(selector);
+        auto first = fixture("First result source");
+        first.setNLines(1);
+        first.getLine(0).setName("Beam span");
+        first.getLine(0).add(0);
+        RVariable displacement(R_VARIABLE_DISPLACEMENT, R_VARIABLE_APPLY_NODE);
+        displacement.resize(3, first.getNNodes());
+        first.addVariable(displacement);
+        RVariable stress(R_VARIABLE_STRESS_VON_MISES, R_VARIABLE_APPLY_ELEMENT);
+        stress.resize(1, first.getNElements());
+        first.addVariable(stress);
+        auto second = first;
+        second.setName("Second result source");
+        session->addModel(first);
+        session->addModel(second);
+        const auto firstItems = tree->findItems("First result source", Qt::MatchExactly);
+        const auto secondItems = tree->findItems("Second result source", Qt::MatchExactly);
+        QVERIFY(firstItems.size() == 1 && secondItems.size() == 1);
+        auto *firstItem = firstItems.first();
+        auto *secondItem = secondItems.first();
+        QVERIFY(firstItem->childCount() != 0);
+        auto *line = firstItem->child(0)->child(0);
+        QVERIFY(line && line->text(0) == "Beam span");
+        const auto select = [tree](QTreeWidgetItem *item) {
+            tree->setCurrentItem(item, 0, QItemSelectionModel::ClearAndSelect);
+        };
+        select(firstItem);
+        QCOMPARE(session->getSelectedModelIDs(), QList<uint>{0});
+
+        QList<RVariableType> notifications;
+        const auto connection = connect(selector, &ResultsVariableSelector::resultsVariableSelected, this,
+                [&notifications](RVariableType type) { notifications.append(type); });
+        const auto disconnectAtExit = qScopeGuard([connection] { QObject::disconnect(connection); });
+        QVERIFY(selector->setCurrentVariableType(R_VARIABLE_STRESS_VON_MISES));
+        tree->clearSelection();
+        QVERIFY(session->getSelectedModelIDs().isEmpty());
+        QCOMPARE(selector->getCurrentVariableType(), R_VARIABLE_NONE);
+        select(line);
+        QCOMPARE(selector->getCurrentVariableType(), R_VARIABLE_STRESS_VON_MISES);
+
+        notifications.clear();
+        session->setResultsChanged(0);
+        QCOMPARE(notifications, QList<RVariableType>{R_VARIABLE_STRESS_VON_MISES});
+
+        select(secondItem);
+        QCOMPARE(selector->getCurrentVariableType(), R_VARIABLE_DISPLACEMENT);
+        select(firstItem);
+        QCOMPARE(selector->getCurrentVariableType(), R_VARIABLE_STRESS_VON_MISES);
+
+        auto &current = session->getModel(0);
+        current.removeVariable(current.findVariable(R_VARIABLE_STRESS_VON_MISES));
+        session->setResultsChanged(0);
+        QCOMPARE(selector->getCurrentVariableType(), R_VARIABLE_DISPLACEMENT);
+        current.addVariable(stress);
+        session->setResultsChanged(0);
+        QCOMPARE(selector->getCurrentVariableType(), R_VARIABLE_STRESS_VON_MISES);
+
+        session->removeModel(0);
+        const auto remaining = tree->findItems("Second result source", Qt::MatchExactly);
+        QCOMPARE(remaining.size(), 1);
+        select(remaining.first());
+        QCOMPARE(selector->getCurrentVariableType(), R_VARIABLE_DISPLACEMENT);
+    }
+
     void fitDeformationShowsSelectedEntitiesWithoutChangingResults()
     {
         auto *session = Application::instance()->getSession();
