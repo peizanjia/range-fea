@@ -45,9 +45,13 @@ def main():
     parser.add_argument("--python", type=Path, default=ROOT / "artifacts/piezo-current-20261105/python/bin/python3")
     parser.add_argument("--reuse-build", action="store_true")
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--classroom-preview", choices=("LQR", "MPC"),
+                        help="Export a 20-step model to run in the desktop solver")
     parser.add_argument("--small-disturbance", action="store_true", help="Freeze the 1 mm small-disturbance study")
     parser.add_argument("--sensor-only", action="store_true", help="Use the benchmark sensor-only feedback configuration")
     arguments = parser.parse_args()
+    if arguments.classroom_preview and (arguments.verify_only or not arguments.output):
+        parser.error("--classroom-preview requires an explicit new --output and cannot use --verify-only")
     libraries = arguments.libraries.resolve()
     default_name = "nonlinear-sensor" if arguments.sensor_only else "nonlinear"
     output = under(arguments.output or ROOT / "artifacts/coursework-innovations-20261119" / default_name,
@@ -82,7 +86,7 @@ def main():
     native_arguments = ["--sensor-only"] if arguments.sensor_only else []
     if arguments.small_disturbance:
         native_arguments.append("--small-disturbance")
-    if not arguments.verify_only:
+    if not arguments.verify_only and not arguments.classroom_preview:
         # Persist before model generation or any response comparison.
         contract = {
             "schemaVersion": 1, "initialDisplacementM": .001 if arguments.small_disturbance else .1,
@@ -123,11 +127,20 @@ def main():
             linked_inputs = json.loads(build_receipt.read_text(encoding="utf-8"))
             if linked_inputs != {"compile_inputs": compile_identity, "executable_sha256": sha256(executable)}:
                 raise RuntimeError("The reused native executable or its recorded build inputs have changed. Rebuild it.")
-        for kind in ("none", "LQR", "MPC"):
+        controllers = (arguments.classroom_preview,) if arguments.classroom_preview else ("none", "LQR", "MPC")
+        for kind in controllers:
+            preview_arguments = ["--classroom-preview"] if arguments.classroom_preview else []
             with (output / f"{kind}-export.log").open("w") as log:
                 subprocess.run([str(executable), str(output), kind, str(runtime),
-                                str(MODULE_ROOT), "--export-only", *native_arguments],
+                                str(MODULE_ROOT), "--export-only", *native_arguments, *preview_arguments],
                                check=True, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
+        if arguments.classroom_preview:
+            receipt = {"execution": "classroom-preview-export", "native_build": linked_inputs,
+                       "python_inputs": python_inputs,
+                       "model_files": inventory(sorted(output.glob("*-initial.rbm")))}
+            (output / "identities.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+            print(output / f"{arguments.classroom_preview.lower()}-initial.rbm")
+            return
         # The independently controlled ROM must pass before any native FE integration.
         with (output / "rom-first.log").open("w") as log:
             subprocess.run([str(runtime), "-B", str(ROOT / "scripts/benchmark/nonlinear-piezo/rom.py"), str(output)],

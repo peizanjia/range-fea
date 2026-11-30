@@ -6,6 +6,7 @@
 
 #include <rbl_local_direction.h>
 #include <rbl_plane.h>
+#include <rml_boundary_condition.h>
 
 #ifdef __APPLE__
 #define GL_SILENCE_DEPRECATION
@@ -76,6 +77,12 @@ class GLWidget : public QOpenGLWidget
         GLModelList glVoidModelList;
         //! GLText renderer.
         GLTextRenderer glTextRenderer;
+        struct BoundaryLabel
+        {
+            QRectF box;
+            QStringList lines;
+        };
+        QList<BoundaryLabel> boundaryLabels;
         //! Draw stream line position.
         bool drawStreamLinePosition;
         //! Stream line position.
@@ -132,6 +139,7 @@ class GLWidget : public QOpenGLWidget
         //! Display-only signed modal phase factor; never written to model data.
         std::optional<double> modalDisplacementMultiplier;
         QString highlightedPiezoPort;
+        RBoundaryConditionType annotatedCondition = R_BOUNDARY_CONDITION_NONE;
 
     public:
 
@@ -197,6 +205,8 @@ class GLWidget : public QOpenGLWidget
         void renderText(double x,double y,double z,const QString &str,const QFont & font = QFont());
 
     protected:
+
+        void drawBoundaryConditionAnnotations();
 
         //! Refresh the default surface after application palette changes.
         void changeEvent(QEvent *event) override;

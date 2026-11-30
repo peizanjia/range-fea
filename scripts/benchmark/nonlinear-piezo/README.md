@@ -93,3 +93,15 @@ reruns write `verification-identities.json` and leave the original run identity
 available for comparison. The 100 mm sensor LQR retains its historical 0.025
 voltage weight; the full-state LQR uses 0.01, so these are not a matched
 single-factor feedback experiment.
+
+## Classroom native-solver preview
+
+Export a 20-step MPC model with charge feedback into a new artifacts directory:
+
+```sh
+python3 -B scripts/benchmark/nonlinear-piezo/run.py --libraries build/coursework-gui \
+  --build build/coursework-nonlinear-preview --output artifacts/nonlinear-preview \
+  --classroom-preview MPC --sensor-only
+```
+
+Open `mpc-initial.rbm` in Qt, then select **Check and solve** and confirm the native job. The two free FE degrees of freedom, one retained mode, 10 ms step and 50 ms control period match the full benchmark. Only this model's duration is shortened to 0.20 s. Use the verified six-second cases for RMS comparison. The export records the model and build identities in `identities.json`.

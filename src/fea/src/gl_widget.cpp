@@ -14,6 +14,7 @@
 
 #include "gl_widget.h"
 #include <cmath>
+#include <limits>
 #include "gl_arrow.h"
 #include "gl_axis.h"
 #include "gl_dimension.h"
@@ -27,6 +28,8 @@
 #include "pick_list.h"
 #include "application.h"
 #include "application_settings.h"
+#include "bc_tree.h"
+#include "bc_manager_tree.h"
 
 #ifndef GL_MULTISAMPLE
 #define GL_MULTISAMPLE  0x809D
@@ -93,6 +96,18 @@ GLWidget::GLWidget(uint modelID, QWidget *parent)
     for (int i = 0; i < 16; i++) this->projMatrix[i] = (i % 5 == 0) ? 1.0 : 0.0;
     R_LOG_TRACE_IN;
     this->desktopDevicePixelRatio = Application::instance()->getMainWindow()->devicePixelRatio();
+
+    if (auto *editor = Application::instance()->getMainWindow()->findChild<BCTree *>())
+    {
+        this->annotatedCondition = editor->annotationCondition();
+        connect(editor,&BCTree::localDirectionsChanged,this,[this](uint modelID, const QList<RLocalDirection> &directions) {
+            if (modelID == this->modelID) this->onBeginDrawLocalDirections(directions);
+        });
+        connect(editor,&BCTree::annotationsChanged,this,[this](RBoundaryConditionType type) {
+            this->annotatedCondition = type;
+            this->update();
+        });
+    }
 
     this->setFocusPolicy(Qt::StrongFocus);
     this->setAutoFillBackground(false);
@@ -322,6 +337,24 @@ void GLWidget::paintGL()
     this->glTextRenderer.clear();
 
     painter.setFont(QGuiApplication::font());
+
+    const auto labelPalette = palette();
+    painter.save();
+    painter.setPen(labelPalette.color(QPalette::WindowText));
+    painter.setBrush(labelPalette.color(QPalette::Window));
+    for (const auto &label : this->boundaryLabels)
+    {
+        painter.drawRoundedRect(label.box,4,4);
+        const auto metrics = painter.fontMetrics();
+        auto baseline = label.box.top() + 4 + metrics.ascent();
+        for (const auto &line : label.lines)
+        {
+            painter.drawText(QPointF(label.box.left()+6,baseline),line);
+            baseline += metrics.height();
+        }
+    }
+    painter.restore();
+    this->boundaryLabels.clear();
 
     this->drawValueRanges(painter);
     this->drawMessageBox(painter,false);
@@ -568,6 +601,8 @@ void GLWidget::drawModel()
         GLStateCache::instance().setShaderProgram(nullptr);
     }
 
+    this->drawBoundaryConditionAnnotations();
+
     // Draw local directions
     if (this->drawLocalDirections)
     {
@@ -737,6 +772,163 @@ void GLWidget::drawModel()
     this->dscale = 0.0;
     R_LOG_TRACE_OUT;
 } // drawModel()
+
+void GLWidget::drawBoundaryConditionAnnotations()
+{
+    if (this->annotatedCondition == R_BOUNDARY_CONDITION_NONE) return;
+    const Session &session = *Application::instance()->getSession();
+    const Model &model = session.getModel(this->modelID);
+    const auto type = this->annotatedCondition;
+    const bool support = type == R_BOUNDARY_CONDITION_DISPLACEMENT
+        || type == R_BOUNDARY_CONDITION_DISPLACEMENT_NORMAL
+        || type == R_BOUNDARY_CONDITION_DISPLACEMENT_ROLLER
+        || type == R_BOUNDARY_CONDITION_ROTATION;
+    const bool force = type == R_BOUNDARY_CONDITION_FORCE || type == R_BOUNDARY_CONDITION_FORCE_UNIT_AREA;
+    // Other physics remain editable, but are not represented as mechanical loads.
+    if (!support && !force && type != R_BOUNDARY_CONDITION_PRESSURE && type != R_BOUNDARY_CONDITION_WEIGHT) return;
+
+    const QColor color = support ? QColor("#35B8C9") : QColor("#F19A38");
+    for (const auto &id : session.getSelectedEntityIDs())
+    {
+        if (id.getMid() != this->modelID
+            || !BoundaryConditionSelection::isEligible(type,id.getType(),model.getProblemTaskTree().getProblemTypeMask())) continue;
+        const uint groupID = model.getElementGroupID(id.getType(),id.getEid());
+        if (groupID == RConstants::eod) continue;
+        const auto *group = model.getElementGroupPtr(groupID);
+        if (!group->getData().getVisible() || group->size() == 0 || !group->hasBoundaryCondition(type)) continue;
+        const auto &condition = group->getBoundaryCondition(type);
+
+        // Pick the element centre nearest the region's centre. Unlike a box
+        // centre, this anchor lies on the selected region, including curved faces.
+        RR3Vector centre;
+        for (uint i=0; i<group->size(); ++i)
+        {
+            RR3Vector point;
+            model.getElement(group->get(i)).findCenter(model.getNodes(),point[0],point[1],point[2]);
+            for (uint axis=0; axis<3; ++axis) centre[axis] += point[axis];
+        }
+        centre *= 1.0 / double(group->size());
+        RR3Vector anchor;
+        double nearest = std::numeric_limits<double>::max();
+        for (uint i=0; i<group->size(); ++i)
+        {
+            RR3Vector point;
+            model.getElement(group->get(i)).findCenter(model.getNodes(),point[0],point[1],point[2]);
+            const double distance = RR3Vector::findDistance(point,centre);
+            if (distance < nearest) { nearest = distance; anchor = point; }
+        }
+
+        RR3Vector direction;
+        QStringList values;
+        bool timeDependent = false;
+        for (uint i=0; i<condition.size(); ++i)
+        {
+            const auto &component = condition.getComponent(i);
+            if (!component.getEnabled() || component.empty()) continue;
+            const double value = component.getValue(0);
+            timeDependent |= component.size() > 1;
+            QString name = component.getName();
+            switch (component.getType())
+            {
+                case R_VARIABLE_FORCE_X: case R_VARIABLE_FORCE_UNIT_AREA_X: case R_VARIABLE_DISPLACEMENT_X: name = "X"; break;
+                case R_VARIABLE_FORCE_Y: case R_VARIABLE_FORCE_UNIT_AREA_Y: case R_VARIABLE_DISPLACEMENT_Y: name = "Y"; break;
+                case R_VARIABLE_FORCE_Z: case R_VARIABLE_FORCE_UNIT_AREA_Z: case R_VARIABLE_DISPLACEMENT_Z: name = "Z"; break;
+                default: break;
+            }
+            values.append(name + "=" + QLocale().toString(value,'g',4) + " " + component.getUnits());
+            switch (component.getType())
+            {
+                case R_VARIABLE_FORCE_X: case R_VARIABLE_FORCE_UNIT_AREA_X: direction[0] = value; break;
+                case R_VARIABLE_FORCE_Y: case R_VARIABLE_FORCE_UNIT_AREA_Y: direction[1] = value; break;
+                case R_VARIABLE_FORCE_Z: case R_VARIABLE_FORCE_UNIT_AREA_Z: direction[2] = value; break;
+                default: break;
+            }
+        }
+        if (values.isEmpty()) continue;
+        if (type == R_BOUNDARY_CONDITION_WEIGHT)
+        {
+            const uint massPosition = condition.findComponentPosition(R_VARIABLE_WEIGHT);
+            RR3Vector gravity;
+            bool configured = false;
+            for (uint ec=0; ec<group->getNEnvironmentConditions(); ++ec)
+            {
+                const auto &environment = group->getEnvironmentCondition(ec);
+                for (uint i=0; i<environment.size(); ++i)
+                {
+                    const auto &component = environment.getComponent(i);
+                    if (!component.getEnabled() || component.empty()) continue;
+                    int axis = -1;
+                    switch (component.getType())
+                    {
+                        case R_VARIABLE_G_ACCELERATION_X: axis = 0; break;
+                        case R_VARIABLE_G_ACCELERATION_Y: axis = 1; break;
+                        case R_VARIABLE_G_ACCELERATION_Z: axis = 2; break;
+                        default: break;
+                    }
+                    if (axis >= 0)
+                    {
+                        gravity[uint(axis)] = component.getValue(0);
+                        configured = true;
+                        timeDependent |= component.size() > 1;
+                    }
+                }
+            }
+            if (configured && massPosition != RConstants::eod)
+            {
+                direction = gravity;
+                direction *= condition.getComponent(massPosition).getValue(0);
+                values.append(tr("|F|=%1 N").arg(QLocale().toString(direction.length(),'g',4)));
+            }
+            else values.append(tr("gravity not configured on region"));
+        }
+        this->qglColor(color);
+        GLPoint marker(this,anchor,support ? 12.0f : 8.0f);
+        marker.paint();
+        if (support)
+        {
+            // A three-axis cross distinguishes a support from a load anchor.
+            const double radius = 0.012 / (double(this->scale) * double(this->mscale));
+            for (uint axis=0; axis<3; ++axis)
+            {
+                RR3Vector start(anchor), end(anchor);
+                start[axis] -= radius;
+                end[axis] += radius;
+                GLLine tick(this,start,end,2.0f);
+                tick.paint();
+            }
+        }
+        if (direction.length() > RConstants::eps)
+        {
+            direction.normalize();
+            const double modelToView = double(this->scale) * double(this->mscale);
+            direction *= 0.16 / modelToView;
+            GLArrow arrow(this,anchor,direction,true,false,0.30);
+            arrow.paint();
+        }
+        // Support markers identify constrained components; zero values are kept.
+        QStringList lines;
+        lines.append(group->getName() + " / " + RBoundaryCondition::getName(type)
+            + (timeDependent ? tr(" (first sample)") : QString()));
+        lines.append(values.join(", "));
+        // Keep labels inside narrow viewports and offset them from the anchor.
+        GLdouble matrix[16], x=0, y=0, z=0;
+        GLint viewport[4];
+        GL_SAFE_CALL(glGetDoublev(GL_MODELVIEW_MATRIX,matrix));
+        GL_SAFE_CALL(glGetIntegerv(GL_VIEWPORT,viewport));
+        this->project(anchor[0],anchor[1],anchor[2],matrix,this->projMatrix,viewport,&x,&y,&z);
+        if (z < 0.0 || z > 1.0) continue;
+        const QFont font = QGuiApplication::font();
+        const QFontMetrics metrics(font);
+        const int available = std::max(1,this->width()-28);
+        for (QString &line : lines) line = metrics.elidedText(line,Qt::ElideRight,available);
+        int textWidth = 0;
+        for (const auto &line : lines) textWidth = std::max(textWidth,metrics.horizontalAdvance(line));
+        const int boxWidth = textWidth + 12, boxHeight = metrics.height()*int(lines.size()) + 8;
+        x = std::clamp(x+12.0,8.0,double(std::max(8,this->width()-boxWidth-8)));
+        y = std::clamp(double(this->height())-y-boxHeight-6.0,8.0,double(std::max(8,this->height()-boxHeight-8)));
+        this->boundaryLabels.append({QRectF(x,y,boxWidth,boxHeight),lines});
+    }
+}
 
 void GLWidget::drawValueRanges(QPainter &painter)
 {

@@ -55,6 +55,7 @@
 #include "model_entity_geometric_properties_tree.h"
 #include "model_records_selector.h"
 #include "piezo_comparison_widget.h"
+#include "coursework_study_widget.h"
 #include "project_documents_dialog.h"
 #include "problem_tree.h"
 #include "solver_manager.h"
@@ -663,7 +664,11 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     animationProperties->setWidgetResizable(true);
     animationProperties->setWidget(records->createAnimationProperties());
     propertyPages->addTab(animationProperties,tr("Animation properties"));
-    const auto leaveCurves = [this, curveView, workflow, exportCsv, exportControlCsv, controlComparison] {
+    auto *courseworkStudy = new CourseworkStudyWidget(centralTabWidget);
+    courseworkStudy->hide();
+    const auto leaveCurves = [this, curveView, workflow, exportCsv, exportControlCsv, controlComparison, courseworkStudy] {
+        if (!courseworkStudy->isHidden())
+            centralTabWidget->removeWorkspaceView(courseworkStudy);
         if (!exportCsv->isHidden())
         {
             centralTabWidget->removeWorkspaceView(curveView);
@@ -918,6 +923,17 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     more->setObjectName("workspaceResultTools");
     auto *resultTools = new QMenu(more);
     resultTools->addAction(tr("Native job results"), this, [=] { openWorkflow(&WorkflowWidget::showDocumentResults); });
+    resultTools->addAction(tr("Coursework studies"), this, [=, this] {
+        leaveCurves();
+        workflowDock->hide();
+        propertiesDock->hide();
+        records->hide();
+        primary->hide();
+        centralTabWidget->showWorkspaceView(courseworkStudy);
+        resultModes->setExclusive(false);
+        if (auto *checked = resultModes->checkedButton()) checked->setChecked(false);
+        resultModes->setExclusive(true);
+    });
     for (const auto item : {Action::ACTION_REPORT_MONITORING_POINT_GRAPH,
                             Action::ACTION_GEOMETRY_CUT_CREATE, Action::ACTION_GEOMETRY_ISO_CREATE})
         resultTools->addAction(this->actionList->getAction(item));
@@ -1629,9 +1645,6 @@ QWidget *MainWindow::createBcTab()
     scope->setWordWrap(true);
     editorLayout->addWidget(scope);
     auto *treeBc = new BCTree(editor);
-    treeBc->header()->setSectionResizeMode(0,QHeaderView::Stretch);
-    treeBc->header()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
-    treeBc->header()->setSectionResizeMode(2,QHeaderView::ResizeToContents);
     editorLayout->addWidget(treeBc);
     connect(treeBc,&BCTree::scopeChanged,scope,[scope](const QString &value) {
         scope->setText(value.isEmpty() ? tr("Select a condition to inspect its scope.")
@@ -1653,6 +1666,12 @@ QWidget *MainWindow::createBcTab()
     });
     treeBcList->setAppliedOnly(true);
     layout->addWidget(available);
+    auto *annotations = new QCheckBox(tr("Viewport annotations"), page);
+    annotations->setObjectName("boundaryConditionAnnotations");
+    annotations->setChecked(true);
+    annotations->setToolTip(tr("Show the selected condition on eligible selected regions. Arrow lengths are symbolic; labels show stored values."));
+    connect(annotations,&QCheckBox::toggled,treeBc,&BCTree::setAnnotationsEnabled);
+    layout->addWidget(annotations);
     layout->addWidget(splitter,1);
     return page;
 }

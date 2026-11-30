@@ -374,6 +374,7 @@ target_sources(fea PRIVATE src/workflow_process.cpp src/workflow_process.h
 target_sources(fea PRIVATE src/native_results_widget.cpp src/native_results_widget.h)
 target_sources(fea PRIVATE src/piezo_workbench_widget.cpp src/piezo_workbench_widget.h)
 target_sources(fea PRIVATE src/piezo_comparison_widget.cpp src/piezo_comparison_widget.h)
+target_sources(fea PRIVATE src/coursework_study_widget.cpp src/coursework_study_widget.h)
 if(RANGE_ENABLE_AGENT)
     target_sources(fea PRIVATE src/agent_task_runner.cpp src/agent_task_runner.h
                                src/agent_widget.cpp src/agent_widget.h)

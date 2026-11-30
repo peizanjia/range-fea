@@ -786,6 +786,11 @@ void SeriesPlotWidget::setExportButtonVisible(bool visible)
     exportButton->setVisible(visible);
 }
 
+void SeriesPlotWidget::setHoldButtonVisible(bool visible)
+{
+    holdCheck->setVisible(visible);
+}
+
 void SeriesPlotWidget::setMinimumPlotGutter(int width)
 {
     canvas->setMinimumPlotGutter(width);

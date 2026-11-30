@@ -76,6 +76,7 @@ public:
     void setFullExportAvailable(bool available);
     bool canExportFullSeries() const { return fullExportEnabled; }
     void setExportButtonVisible(bool visible);
+    void setHoldButtonVisible(bool visible);
     void setMinimumPlotGutter(int width);
 
 public slots:

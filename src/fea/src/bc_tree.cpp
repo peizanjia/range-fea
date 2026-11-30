@@ -1,6 +1,9 @@
 #include <algorithm>
 
 #include <QMap>
+#include <QHeaderView>
+#include <QLayout>
+#include <QSlider>
 #include <QSet>
 
 #include "component_edit_dialog.h"
@@ -74,16 +77,38 @@ BCTree::BCTree(QWidget *parent) :
 
     QTreeWidgetItem* headerItem = new QTreeWidgetItem();
     headerItem->setText(BC_TREE_PROPERTY_TYPE,tr("Property type"));
-    headerItem->setText(BC_TREE_PROPERTY_NAME,tr("Property name"));
+    headerItem->setText(BC_TREE_PROPERTY_NAME,tr("Property"));
     headerItem->setText(BC_TREE_PROPERTY_VALUE,tr("Value"));
     headerItem->setText(BC_TREE_PROPERTY_UNITS,tr("Units"));
     this->setHeaderItem(headerItem);
 
     this->setColumnHidden(BC_TREE_PROPERTY_TYPE,true);
+    this->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    this->setMinimumWidth(0);
+    this->setIndentation(12);
+    this->header()->setMinimumSectionSize(24);
+    this->header()->setSectionResizeMode(BC_TREE_PROPERTY_NAME,QHeaderView::Stretch);
+    this->header()->setSectionResizeMode(BC_TREE_PROPERTY_VALUE,QHeaderView::Fixed);
+    this->header()->setSectionResizeMode(BC_TREE_PROPERTY_UNITS,QHeaderView::ResizeToContents);
+    this->header()->resizeSection(BC_TREE_PROPERTY_VALUE,this->fontMetrics().horizontalAdvance("-0.00000e+00") + 16);
 
     QObject::connect(this,&QTreeWidget::itemChanged,this,&BCTree::onItemChanged);
 
     this->populate();
+}
+
+void BCTree::showEvent(QShowEvent *event)
+{
+    QTreeWidget::showEvent(event);
+    if (this->bc.getHasLocalDirection()) this->drawLocalRotationBegin();
+    emit this->annotationsChanged(this->annotationCondition());
+}
+
+void BCTree::hideEvent(QHideEvent *event)
+{
+    QTreeWidget::hideEvent(event);
+    this->drawLocalRotationEnd();
+    emit this->annotationsChanged(R_BOUNDARY_CONDITION_NONE);
 }
 
 void BCTree::populate()
@@ -105,7 +130,16 @@ void BCTree::populate()
 
         QTreeWidgetItem *item = new QTreeWidgetItem(this);
         item->setData(BC_TREE_PROPERTY_TYPE,Qt::DisplayRole,QVariant(component.getType()));
-        item->setText(BC_TREE_PROPERTY_NAME,component.getName());
+        QString name = component.getName();
+        switch (component.getType())
+        {
+            case R_VARIABLE_FORCE_X: case R_VARIABLE_FORCE_UNIT_AREA_X: case R_VARIABLE_DISPLACEMENT_X: name = tr("X"); break;
+            case R_VARIABLE_FORCE_Y: case R_VARIABLE_FORCE_UNIT_AREA_Y: case R_VARIABLE_DISPLACEMENT_Y: name = tr("Y"); break;
+            case R_VARIABLE_FORCE_Z: case R_VARIABLE_FORCE_UNIT_AREA_Z: case R_VARIABLE_DISPLACEMENT_Z: name = tr("Z"); break;
+            default: break;
+        }
+        item->setText(BC_TREE_PROPERTY_NAME,name);
+        item->setToolTip(BC_TREE_PROPERTY_NAME,component.getName());
         item->setText(BC_TREE_PROPERTY_UNITS,component.getUnits());
         if (this->bc.getOptional() || !component.getEnabled())
         {
@@ -115,6 +149,14 @@ void BCTree::populate()
                 : tr("This component is excluded from the solve. Check to enable it."));
         }
         VariableValueEdit *lineEdit = new VariableValueEdit(component.getType());
+        lineEdit->layout()->setContentsMargins(0,2,0,2);
+        lineEdit->setMinimumWidth(0);
+        if (auto *numeric = lineEdit->findChild<ValueLineEdit *>())
+        {
+            numeric->setMinimumWidth(0);
+            numeric->setAccessibleName(component.getName());
+            numeric->setToolTip(component.getName() + " [" + component.getUnits() + "]");
+        }
         if (!component.empty())
         {
             lineEdit->setValue(component.getValue(0));
@@ -131,7 +173,7 @@ void BCTree::populate()
 
         QTreeWidgetItem *child = new QTreeWidgetItem(item);
         child->setFirstColumnSpanned(true);
-        PushButton *buttonValues = new PushButton(uint(component.getType()),tr("Edit time dependent values"));
+        PushButton *buttonValues = new PushButton(uint(component.getType()),tr("Time history…"));
         buttonValues->setEnabled(component.getEnabled());
         this->setItemWidget(child,BC_TREE_PROPERTY_NAME,buttonValues);
 
@@ -184,22 +226,21 @@ void BCTree::populate()
 
             DirectionWidget *directionWidget = new DirectionWidget(tr("Local direction"),bc.getLocalDirection());
             directionWidget->hideButtons();
+            // Numeric direction controls remain available in narrow docks.
+            for (auto *slider : directionWidget->findChildren<QSlider *>()) slider->hide();
+            directionWidget->layout()->setContentsMargins(4,4,4,4);
             this->setItemWidget(item,BC_TREE_PROPERTY_NAME,directionWidget);
 
             QObject::connect(directionWidget,&DirectionWidget::changed,this,&BCTree::onDirectionChanged);
         }
-        this->drawLocalRotationBegin();
     }
     else
     {
         this->drawLocalRotationEnd();
     }
 
-    this->resizeColumnToContents(BC_TREE_PROPERTY_NAME);
-    this->resizeColumnToContents(BC_TREE_PROPERTY_VALUE);
-    this->resizeColumnToContents(BC_TREE_PROPERTY_UNITS);
-
     this->blockSignals(signalsWereBlocked);
+    if (this->bc.getHasLocalDirection()) this->drawLocalRotationBegin();
 
     QStringList scope;
     for (const auto &target : targets)
@@ -210,6 +251,20 @@ void BCTree::populate()
         scope.append(targetDocuments.size() > 1 ? model.getName() + " / " + name : name);
     }
     emit this->scopeChanged(scope.join(", "));
+    emit this->annotationsChanged(this->annotationCondition());
+}
+
+RBoundaryConditionType BCTree::annotationCondition() const
+{
+    return this->annotationsEnabled && this->isVisible() ? this->bc.getType() : R_BOUNDARY_CONDITION_NONE;
+}
+
+void BCTree::setAnnotationsEnabled(bool enabled)
+{
+    this->annotationsEnabled = enabled;
+    if (enabled && this->bc.getHasLocalDirection()) this->drawLocalRotationBegin();
+    else this->drawLocalRotationEnd();
+    emit this->annotationsChanged(this->annotationCondition());
 }
 
 void BCTree::schedulePopulate()
@@ -314,7 +369,15 @@ bool BCTree::updateSelectedEntities(const std::function<bool(RBoundaryCondition 
 
 void BCTree::drawLocalRotationBegin()
 {
-    Application::instance()->getSession()->setBeginDrawLocalDirections(this->findSelectedEntityLocalDirections());
+    this->drawLocalRotationEnd();
+    if (!this->annotationsEnabled || !this->isVisible()) return;
+    // Local previews used to be broadcast to every model window. Keep each
+    // window's directions in that model's own coordinate system and scope.
+    QSet<uint> modelIDs;
+    for (const auto &target : conditionTargets(*Application::instance()->getSession(),this->bc.getType()))
+        modelIDs.insert(target.getMid());
+    for (uint modelID : modelIDs)
+        emit this->localDirectionsChanged(modelID,this->findSelectedEntityLocalDirections(modelID));
 }
 
 void BCTree::drawLocalRotationEnd()
@@ -322,13 +385,14 @@ void BCTree::drawLocalRotationEnd()
     Application::instance()->getSession()->setEndDrawLocalDirections();
 }
 
-QList<RLocalDirection> BCTree::findSelectedEntityLocalDirections() const
+QList<RLocalDirection> BCTree::findSelectedEntityLocalDirections(uint modelID) const
 {
     QList<RLocalDirection> localDirections;
 
     const Session &session = *Application::instance()->getSession();
     for (const SessionEntityID &id : conditionTargets(session,this->bc.getType()))
     {
+        if (id.getMid() != modelID) continue;
         const Model &model = session.getModel(id.getMid());
         const auto *group = model.getElementGroupPtr(model.getElementGroupID(id.getType(),id.getEid()));
         const auto &condition = group->getBoundaryCondition(this->bc.getType());
@@ -390,6 +454,7 @@ void BCTree::onBcSelected(RBoundaryConditionType bcType, bool applied)
         this->drawLocalRotationEnd();
         this->clear();
         emit this->scopeChanged(QString());
+        emit this->annotationsChanged(R_BOUNDARY_CONDITION_NONE);
         return;
     }
 

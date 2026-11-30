@@ -20,13 +20,19 @@ class BCTree : public QTreeWidget
 
         //! Indicates that a delayed repopulation is already pending.
         bool populatePending;
+        bool annotationsEnabled = true;
 
     public:
 
         //! Constructor.
         explicit BCTree(QWidget *parent = nullptr);
 
+        RBoundaryConditionType annotationCondition() const;
+
     protected:
+
+        void showEvent(QShowEvent *event) override;
+        void hideEvent(QHideEvent *event) override;
 
         //! Populate model.
         void populate();
@@ -46,12 +52,16 @@ class BCTree : public QTreeWidget
         void drawLocalRotationEnd();
 
         //! Calculate position of selected entity.
-        QList<RLocalDirection> findSelectedEntityLocalDirections() const;
+        QList<RLocalDirection> findSelectedEntityLocalDirections(uint modelID) const;
 
     signals:
         void scopeChanged(const QString &scope);
+        void annotationsChanged(RBoundaryConditionType type);
+        void localDirectionsChanged(uint modelID, const QList<RLocalDirection> &directions);
 
     public slots:
+
+        void setAnnotationsEnabled(bool enabled);
 
         //! Boundary condition was selected.
         void onBcSelected(RBoundaryConditionType bcType, bool applied);

@@ -4,6 +4,7 @@
 #include <QLineEdit>
 #include <QLocale>
 #include <QCryptographicHash>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QSemaphore>
@@ -45,6 +46,7 @@
 #include "action.h"
 #include "bc_manager_tree.h"
 #include "bc_tree.h"
+#include "coursework_study_widget.h"
 #include "model_command_host.h"
 #include "model_io.h"
 #include "modal_setup_widget.h"
@@ -263,6 +265,45 @@ class TestGuiModelLifecycle : public QObject
 {
     Q_OBJECT
 private slots:
+    void courseworkStudyKeepsVerifiedSamplesWhenAReplacementFails()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto write = [&](const QString &name, const QByteArray &bytes) {
+            QFile file(directory.filePath(name));
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        const QByteArray source = "{}\n";
+        QVERIFY(write("verification.json", source));
+        const auto hash = QString::fromLatin1(QCryptographicHash::hash(source, QCryptographicHash::Sha256).toHex());
+        const QJsonObject view{
+            {"title","Verified trajectory"}, {"headers",QJsonArray{"Time","Displacement"}},
+            {"units",QJsonArray{"s","m"}}, {"rows",QJsonArray{QJsonArray{0,0},QJsonArray{1,0.125}}},
+            {"charts",QJsonArray{QJsonArray{1}}}};
+        const QJsonObject package{
+            {"schema","range.coursework-results/v1"}, {"kind","nonlinear"},
+            {"sources",QJsonObject{{"verification.json",hash}}}, {"views",QJsonArray{view}}};
+        const auto input = directory.filePath("study.json");
+        QVERIFY(write("study.json", QJsonDocument(package).toJson()));
+        CourseworkStudyWidget widget;
+        QString error;
+        QVERIFY2(widget.openStudy(input, &error), qPrintable(error));
+        auto *table = widget.findChild<QTableWidget *>("courseworkSamples");
+        QVERIFY(table);
+        QCOMPARE(table->rowCount(), 2);
+        QCOMPARE(table->item(1,1)->text(), QString("0.125"));
+        QVERIFY(write("verification.json", "changed"));
+        QVERIFY(!widget.openStudy(input, &error));
+        QVERIFY(error.contains("verification.json"));
+        QCOMPARE(table->rowCount(), 2);
+        const auto csv = directory.filePath("export.csv");
+        QVERIFY2(widget.exportSamples(csv, &error), qPrintable(error));
+        QFile exported(csv);
+        QVERIFY(exported.open(QIODevice::ReadOnly));
+        QVERIFY(exported.readLine().contains(hash.toUtf8()));
+        QVERIFY(exported.readAll().endsWith("1,0.125\n"));
+    }
+
     void boundaryConditionScopeFollowsSelectionAndNewAssignments()
     {
         auto *application = Application::instance();

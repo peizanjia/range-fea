@@ -24,6 +24,7 @@ using State = RStructuralTrussDynamicsState;
 using Inputs = RStructuralTrussDynamicsInputs;
 constexpr double dt = .01;
 constexpr uint steps = 600;
+constexpr uint previewSteps = 20;
 constexpr uint stride = 5;
 constexpr double defaultAmplitude = .1;
 constexpr double rigidity = 40.;
@@ -63,7 +64,7 @@ RBoundaryCondition support(bool x, bool y, bool z)
     return condition;
 }
 
-RModel sourceModel(const QString &kind, bool sensorOnly, double amplitude)
+RModel sourceModel(const QString &kind, bool sensorOnly, double amplitude, uint caseSteps)
 {
     RModel model;
     model.setName("Synthetic oblique rod-piezo-cable nonlinear " + kind
@@ -130,15 +131,15 @@ RModel sourceModel(const QString &kind, bool sensorOnly, double amplitude)
     auto &dynamics = setup.getStructuralDynamicsSetup();
     dynamics.setEnabled(true);
     dynamics.setTimeStep(dt);
-    dynamics.setNSteps(steps);
+    dynamics.setNSteps(caseSteps);
     dynamics.setOutputFrequency(1);
     auto &clock = model.getTimeSolver();
     clock.setEnabled(true);
     clock.setInputStartTime(dt);
     clock.setInputTimeStepSize(dt);
-    clock.setInputNTimeSteps(steps);
+    clock.setInputNTimeSteps(caseSteps);
     std::vector<double> times;
-    for (uint i = 1; i <= steps; ++i) times.push_back(i * dt);
+    for (uint i = 1; i <= caseSteps; ++i) times.push_back(i * dt);
     clock.setTimes(times);
 
     auto &truss = setup.getStructuralTrussDynamicsSetup();
@@ -199,7 +200,7 @@ RModel sourceModel(const QString &kind, bool sensorOnly, double amplitude)
         }
     }
     const QJsonObject recipe{
-        {"family", "axialRod"}, {"dt", dt}, {"steps", int(steps)},
+        {"family", "axialRod"}, {"dt", dt}, {"steps", int(caseSteps)},
         {"controller", controller},
         {"design", QJsonObject{{"modeIndices", QJsonArray{0}}, {"outputs", outputs}}},
         {"damping", QJsonObject{{"kind", "rayleigh"}, {"rayleighAlpha", .1}, {"rayleighBeta", 0.}}},
@@ -303,10 +304,10 @@ public:
 };
 
 void benchmark(const QDir &directory, const QString &kind, const QString &python, const QString &modules,
-               bool exportOnly, bool sensorOnly, double amplitude)
+               bool exportOnly, bool sensorOnly, double amplitude, uint caseSteps)
 {
     require(kind == "none" || kind == "LQR" || kind == "MPC", "Unknown benchmark controller");
-    auto model = sourceModel(kind, sensorOnly, amplitude);
+    auto model = sourceModel(kind, sensorOnly, amplitude, caseSteps);
     auto bridge = PiezoAxialBackendBridge::create(model, python, modules);
     Run run(model, bridge.callbacks);
     const auto &system = run.system();
@@ -325,7 +326,7 @@ void benchmark(const QDir &directory, const QString &kind, const QString &python
     writeJson(directory.filePath(prefix + "-export.json"), bridge.exportPackage);
     model.write(directory.filePath(prefix + "-initial.rbm"), false);
     writeJson(directory.filePath(prefix + "-fixture.json"),
-              QJsonObject{{"dt", dt}, {"steps", int(steps)}, {"initialDisplacementM", amplitude},
+              QJsonObject{{"dt", dt}, {"steps", int(caseSteps)}, {"initialDisplacementM", amplitude},
                           {"source", "synthetic effective native scalar laws"},
                           {"fullMechanicalDOFs", 2}, {"retainedModes", 1},
                           {"initialQ", numbers(initial.displacements)}, {"initialV", numbers(initial.velocities)},
@@ -400,15 +401,18 @@ int main(int argc, char **argv)
     const RParallelExecutionContext execution(policy);
     try {
         const auto arguments = app.arguments();
-        require(arguments.size() >= 5, "Usage: benchmark OUTPUT KIND PYTHON MODULES [--export-only] [--sensor-only] [--small-disturbance]");
-        bool exportOnly = false, sensorOnly = false, smallDisturbance = false;
+        require(arguments.size() >= 5, "Usage: benchmark OUTPUT KIND PYTHON MODULES [--export-only] [--sensor-only] [--small-disturbance] [--classroom-preview]");
+        bool exportOnly = false, sensorOnly = false, smallDisturbance = false, preview = false;
         for (const auto &option : arguments.mid(5)) {
             if (option == "--export-only" && !exportOnly) exportOnly = true;
             else if (option == "--sensor-only" && !sensorOnly) sensorOnly = true;
             else if (option == "--small-disturbance" && !smallDisturbance) smallDisturbance = true;
+            else if (option == "--classroom-preview" && !preview) preview = true;
             else throw std::invalid_argument("Unknown or duplicate benchmark option");
         }
-        benchmark(QDir(arguments[1]), arguments[2], arguments[3], arguments[4], exportOnly, sensorOnly, smallDisturbance ? .001 : defaultAmplitude);
+        require(!preview || exportOnly, "The classroom preview exports a model for an independent native job");
+        benchmark(QDir(arguments[1]), arguments[2], arguments[3], arguments[4], exportOnly, sensorOnly,
+                  smallDisturbance ? .001 : defaultAmplitude, preview ? previewSteps : steps);
     } catch (const RError &error) {
         std::cerr << error.getMessage().toStdString() << '\n';
         return 1;
