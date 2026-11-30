@@ -106,6 +106,12 @@ BCManagerTree::BCManagerTree(QWidget *parent) :
                      this,&BCManagerTree::onItemSelectionChanged);
 }
 
+void BCManagerTree::setAppliedOnly(bool enabled)
+{
+    this->appliedOnly = enabled;
+    this->populate();
+}
+
 void BCManagerTree::populate()
 {
     if (this->doNotPopulate)
@@ -131,12 +137,21 @@ void BCManagerTree::populate()
 
     this->clear();
 
+    QMap<RBoundaryConditionType, BoundaryConditionState> eligible;
+    bool hasApplied = false;
     for (RBoundaryConditionType bcType = (RBoundaryConditionType)((int)R_BOUNDARY_CONDITION_NONE + 1);
                                 bcType < R_BOUNDARY_CONDITION_N_TYPES;
                                 bcType ++)
     {
         const auto state = conditionState(session,selectedEntityIDs,bcType);
-        if (state.eligible == 0)
+        if (state.eligible > 0) eligible.insert(bcType,state);
+        hasApplied |= state.applied > 0;
+    }
+    for (auto condition = eligible.cbegin(); condition != eligible.cend(); ++condition)
+    {
+        const auto bcType = condition.key();
+        const auto &state = condition.value();
+        if (this->appliedOnly && hasApplied && state.applied == 0)
         {
             continue;
         }
@@ -171,6 +186,9 @@ void BCManagerTree::populate()
             }
         }
     }
+
+    if (this->appliedOnly && this->topLevelItemCount() == 1)
+        this->topLevelItem(0)->setSelected(true);
 
     this->blockSignals(false);
 

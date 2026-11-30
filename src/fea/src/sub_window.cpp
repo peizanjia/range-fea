@@ -1,5 +1,8 @@
 #include <QFileDialog>
 #include <QGridLayout>
+#include <QMenu>
+#include <QToolButton>
+#include <QWidgetAction>
 
 #include "sub_window.h"
 #include "application.h"
@@ -26,6 +29,8 @@ void SubWindow::createSubWindow()
     this->setWidget(mainWidget);
 
     QGridLayout *gridLayoutSubwindow = new QGridLayout(mainWidget);
+    gridLayoutSubwindow->setContentsMargins(0,0,0,0);
+    gridLayoutSubwindow->setSpacing(0);
     this->glWidget = new GLWidget(this->getModelID());
 //    QSurfaceFormat format;
 //    format.setDepthBufferSize(24);
@@ -35,35 +40,38 @@ void SubWindow::createSubWindow()
 //    this->glWidget->setFormat(format);
     gridLayoutSubwindow->addWidget(this->glWidget, 0, 0, 1, 1);
 
-    int toolbarIconSize = Application::instance()->getApplicationSettings()->getToolbarIconSize();
+    int toolbarIconSize = 18;
     this->toolBar = new QToolBar(tr("Sub window toolbar"));
+    this->toolBar->setObjectName("viewportToolBar");
+    this->toolBar->setMovable(false);
+    this->toolBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     this->toolBar->setIconSize(QSize(toolbarIconSize,toolbarIconSize));
 
     gridLayoutSubwindow->addWidget(toolBar, 1, 0, 1, 1);
 
     QAction *actionResetO = new QAction(this);
-    actionResetO->setText(tr("Reset to original view."));
+    actionResetO->setText(tr("Fit"));
     actionResetO->setShortcut(QString("O"));
     actionResetO->setIcon(QIcon(":/icons/file/pixmaps/range-resetO.svg"));
     this->toolBar->addAction(actionResetO);
     QObject::connect(actionResetO,&QAction::triggered,this,&SubWindow::onResetO);
 
     QAction *actionResetX = new QAction(this);
-    actionResetX->setText(tr("Reset to X plane."));
+    actionResetX->setText(tr("X"));
     actionResetX->setShortcut(QString("X"));
     actionResetX->setIcon(QIcon(":/icons/file/pixmaps/range-resetX.svg"));
     this->toolBar->addAction(actionResetX);
     QObject::connect(actionResetX,&QAction::triggered,this,&SubWindow::onResetX);
 
     QAction *actionResetY = new QAction(this);
-    actionResetY->setText(tr("Reset to Y plane."));
+    actionResetY->setText(tr("Y"));
     actionResetY->setShortcut(QString("Y"));
     actionResetY->setIcon(QIcon(":/icons/file/pixmaps/range-resetY.svg"));
     this->toolBar->addAction(actionResetY);
     QObject::connect(actionResetY,&QAction::triggered,this,&SubWindow::onResetY);
 
     QAction *actionResetZ = new QAction(this);
-    actionResetZ->setText(tr("Reset to Z plane."));
+    actionResetZ->setText(tr("Z"));
     actionResetZ->setShortcut(QString("Z"));
     actionResetZ->setIcon(QIcon(":/icons/file/pixmaps/range-resetZ.svg"));
     this->toolBar->addAction(actionResetZ);
@@ -72,11 +80,33 @@ void SubWindow::createSubWindow()
     this->toolBar->addSeparator();
 
     QAction *actionScreenshot = new QAction(this);
-    actionScreenshot->setText(tr("Screenshot."));
+    actionScreenshot->setText(tr("Screenshot"));
+    actionScreenshot->setObjectName("viewportScreenshot");
     actionScreenshot->setShortcut(QString("Ctrl+P"));
     actionScreenshot->setIcon(QIcon(":/icons/file/pixmaps/range-screenshot.svg"));
     this->toolBar->addAction(actionScreenshot);
     QObject::connect(actionScreenshot,&QAction::triggered,this,&SubWindow::onScreenshot);
+
+    QAction *edges = this->toolBar->addAction(tr("Edges"));
+    edges->setCheckable(true);
+    edges->setChecked(this->glWidget->getGLDisplayProperties().getShowModelEdges());
+    QObject::connect(edges, &QAction::toggled, this, &SubWindow::onShowModelEdgesToggled);
+
+    QToolButton *displayButton = new QToolButton(this->toolBar);
+    displayButton->setText(tr("Display"));
+    displayButton->setPopupMode(QToolButton::InstantPopup);
+    QMenu *displayMenu = new QMenu(displayButton);
+    displayButton->setMenu(displayMenu);
+    this->toolBar->addWidget(displayButton);
+
+    QAction *themeDefault = displayMenu->addAction(tr("Use theme default"));
+    QObject::connect(themeDefault, &QAction::triggered, this->glWidget, &GLWidget::useThemeDefaultAppearance);
+    QAction *diagnostics = displayMenu->addAction(tr("Viewport diagnostics"));
+    diagnostics->setCheckable(true);
+    QObject::connect(diagnostics, &QAction::toggled, this, [this](bool enabled) {
+        this->glWidget->setProperty("showViewportDiagnostics", enabled);
+        this->glWidget->update();
+    });
 
     QWidget* spacer = new QWidget();
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -85,18 +115,21 @@ void SubWindow::createSubWindow()
     QCheckBox *twoSidedFaceCheck = new QCheckBox(tr("Same face color"));
     twoSidedFaceCheck->setToolTip(tr("When checked, both sides of surface elements share the same color.\nWhen unchecked, the back side is shown in a different color."));
     twoSidedFaceCheck->setCheckState(this->glWidget->getTwoSidedFace() ? Qt::Checked : Qt::Unchecked);
-    this->toolBar->addWidget(twoSidedFaceCheck);
+    QWidgetAction *faceAction = new QWidgetAction(displayMenu);
+    faceAction->setDefaultWidget(twoSidedFaceCheck);
+    displayMenu->addAction(faceAction);
 
     QObject::connect(twoSidedFaceCheck,&QCheckBox::checkStateChanged,this,&SubWindow::onTwoSideFaceChanged);
 
     ClippingPlaneWidget *clippingPlaneWidget = new ClippingPlaneWidget;
-    this->toolBar->addWidget(clippingPlaneWidget);
+    QWidgetAction *clippingAction = new QWidgetAction(displayMenu);
+    clippingAction->setDefaultWidget(clippingPlaneWidget);
+    displayMenu->addAction(clippingAction);
 
     QAction *actionPreferences = new QAction(this);
     actionPreferences->setText(tr("Display preferences."));
-    actionPreferences->setShortcut(QString("Ctrl+P"));
     actionPreferences->setIcon(QIcon(":/icons/application/pixmaps/range-display_preferences.svg"));
-    this->toolBar->addAction(actionPreferences);
+    displayMenu->addAction(actionPreferences);
     QObject::connect(actionPreferences,&QAction::triggered,this,&SubWindow::onPreferences);
 
     QObject::connect(Application::instance()->getSession(),
@@ -153,7 +186,7 @@ void SubWindow::closeEvent(QCloseEvent *closeEvent)
 void SubWindow::onResetO()
 {
     R_LOG_TRACE_IN;
-    this->glWidget->resetView(-45.0, 0.0, -135.0);
+    this->glWidget->resetView(-35.0, 0.0, -158.0);
     R_LOG_TRACE_OUT;
 }
 
@@ -237,6 +270,7 @@ void SubWindow::onPreferences()
 void SubWindow::onToolbarIconSizeChanged(int toolbarIconSize)
 {
     R_LOG_TRACE_IN;
-    this->toolBar->setIconSize(QSize(toolbarIconSize,toolbarIconSize));
+    const int compactSize = qMin(toolbarIconSize, 20);
+    this->toolBar->setIconSize(QSize(compactSize,compactSize));
     R_LOG_TRACE_OUT;
 }

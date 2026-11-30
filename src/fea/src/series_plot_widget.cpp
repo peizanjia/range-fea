@@ -84,6 +84,11 @@ QString axisTitle(const QString &label, const QString &unit)
 class SeriesPlotCanvas : public QWidget
 {
 public:
+    void setMinimumPlotGutter(int width)
+    {
+        minimumPlotGutter = qMax(78,width);
+        update();
+    }
     std::function<void(const QString &, quint64)> cursorObserved;
     std::function<void(quint64)> datasetPaintObserved;
     quint64 datasetGeneration = 0, paintedGeneration = 0;
@@ -368,6 +373,7 @@ private:
     bool hasView = false;
     bool autoFit = true;
     bool panning = false;
+    int minimumPlotGutter = 78;
     QPointF panOrigin;
     double panXMinimum = -1.0, panXMaximum = 1.0;
     double panYMinimum = -1.0, panYMaximum = 1.0;
@@ -379,7 +385,7 @@ private:
         for (int tick=0;tick<=4;++tick)
             tickWidth=qMax(tickWidth,qreal(metrics.horizontalAdvance(axisValue(
                 yMaximum+(tick/4.0)*(yMinimum-yMaximum),yScale))));
-        const qreal left=qMax(78.0,tickWidth+44.0);
+        const qreal left=qMax(double(minimumPlotGutter),tickWidth+44.0);
         constexpr qreal right = 16.0, top = 52.0, bottom = 58.0;
         return QRectF(left, top, qMax(1.0, width() - left - right), qMax(1.0, height() - top - bottom));
     }
@@ -775,11 +781,25 @@ void SeriesPlotWidget::setFullExportAvailable(bool available)
     updateExportAvailability();
 }
 
+void SeriesPlotWidget::setExportButtonVisible(bool visible)
+{
+    exportButton->setVisible(visible);
+}
+
+void SeriesPlotWidget::setMinimumPlotGutter(int width)
+{
+    canvas->setMinimumPlotGutter(width);
+}
+
 void SeriesPlotWidget::updateExportAvailability()
 {
     const bool hasSamples = datasetAvailable && std::any_of(displayedDataset.traces.cbegin(),
         displayedDataset.traces.cend(), [](const Trace &trace) { return !trace.points.isEmpty(); });
-    exportButton->setEnabled(fullExportAvailable && hasSamples);
+    const bool enabled = fullExportAvailable && hasSamples;
+    exportButton->setEnabled(enabled);
+    if (enabled == fullExportEnabled) return;
+    fullExportEnabled = enabled;
+    emit fullExportAvailabilityChanged(enabled);
 }
 
 void SeriesPlotWidget::setDisplayHeld(bool held)

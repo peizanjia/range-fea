@@ -68,6 +68,7 @@
 #include <QTabBar>
 #include <QVBoxLayout>
 #include <QToolButton>
+#include <QStackedWidget>
 #include <QAccessible>
 #include "gl_widget.h"
 #include "model_records_selector.h"
@@ -728,36 +729,34 @@ private slots:
         auto *modelView = central->findChild<QMdiArea *>("mdiArea");
         auto *output = central->findChild<RTextBrowser *>("processOutputBrowser");
         QVERIFY(modelView); QVERIFY(output);
-        const int selectedIndex = central->indexOf(modelView);
-        const int processOutputIndex = central->indexOf(output);
-        QVERIFY(selectedIndex >= 0); QVERIFY(processOutputIndex >= 0);
+        auto *tabs = central->findChild<QTabWidget *>("workspaceOutputTabs");
+        QVERIFY(tabs);
+        const int processOutputIndex = tabs->indexOf(output);
+        QCOMPARE(processOutputIndex, int(CentralTabWidget::ProcessOutput));
 
-        struct RestoreSelection {
-            CentralTabWidget *tabs;
-            int selectedIndex;
-            int processOutputIndex;
-            ~RestoreSelection() {
-                tabs->setCurrentIndex(processOutputIndex); // Clear the pending tab notice.
-                tabs->setCurrentIndex(selectedIndex);
-            }
-        } restore{central, selectedIndex, processOutputIndex};
-        central->setCurrentIndex(processOutputIndex); // Reset unread notice from preceding tests.
+        central->closeOutput();
+        central->showOutput(CentralTabWidget::ProcessOutput);
+        QVERIFY(!tabs->isHidden());
+        QVERIFY(!modelView->isHidden());
+        central->closeOutput();
 
-        central->setCurrentIndex(selectedIndex);
         auto &manager = SolverManager::getInstance();
         manager.jobStarted();
-        QCOMPARE(central->currentIndex(), selectedIndex);
-        QVERIFY(central->tabText(processOutputIndex).startsWith("* "));
+        QVERIFY(tabs->isHidden());
+        QVERIFY(tabs->tabText(processOutputIndex).startsWith("* "));
         manager.jobFinished();
-        QCOMPARE(central->currentIndex(), selectedIndex);
 
         const QString diagnostic = QStringLiteral("selection-preserving-failure-sentinel");
         manager.readyReadStandardError(diagnostic);
-        QCOMPARE(central->currentIndex(), selectedIndex);
         manager.jobFailed();
-        QCOMPARE(central->currentIndex(), selectedIndex);
+        QVERIFY(tabs->isHidden());
+        QVERIFY(!modelView->isHidden());
         QVERIFY(output->toPlainText().contains(diagnostic));
-        QVERIFY(central->tabText(processOutputIndex).contains("!!!"));
+        QVERIFY(tabs->tabText(processOutputIndex).contains("!!!"));
+        central->showOutput(CentralTabWidget::ProcessOutput);
+        QCOMPARE(tabs->currentWidget(), output);
+        QVERIFY(!modelView->isHidden());
+        central->closeOutput();
     }
 
     void applicationOutputLimitPreservesCompleteLogFile()
@@ -816,6 +815,36 @@ private slots:
         QVERIFY(log.contains("application-error-sentinel"));
     }
 
+    void workspaceSelectionTakesOneClickAndPreservesViewport()
+    {
+        auto *window = Application::instance()->getMainWindow();
+        auto *context = window->findChild<QStackedWidget *>("workspaceContext");
+        auto *physics = window->findChild<QToolButton *>("workspacePhysics");
+        auto *results = window->findChild<QToolButton *>("workspaceResults");
+        auto *model = window->findChild<QToolButton *>("workspaceModel");
+        auto *animation = window->findChild<QToolButton *>("workspaceAnimation");
+        auto *properties = window->findChild<QTabWidget *>("workspacePropertiesPages");
+        auto *timeline = window->findChild<ModelRecordsSelector *>();
+        auto *mdi = window->findChild<QMdiArea *>("mdiArea");
+        QVERIFY(context); QVERIFY(physics); QVERIFY(results); QVERIFY(model);
+        QVERIFY(animation); QVERIFY(properties); QVERIFY(timeline); QVERIFY(mdi);
+        physics->click();
+        QVERIFY(physics->isChecked());
+        QVERIFY(!physics->menu());
+        QCOMPARE(properties->currentWidget()->objectName(), QString("boundaryConditionsTabScroll"));
+        QVERIFY(!mdi->isHidden());
+        results->click();
+        QVERIFY(results->isChecked());
+        QCOMPARE(properties->currentWidget()->objectName(), QString("resultsTabScroll"));
+        animation->click();
+        QVERIFY(!timeline->isHidden());
+        QVERIFY(!mdi->isHidden());
+        model->click();
+        QVERIFY(model->isChecked());
+        QVERIFY(timeline->isHidden());
+        QVERIFY(!mdi->isHidden());
+    }
+
     void visibleViewportRenders()
     {
         const auto output = qEnvironmentVariable("RANGE_TEST_GUI_RENDER_OUTPUT");
@@ -861,7 +890,7 @@ private slots:
     }
 
 #if RANGE_ENABLE_AGENT
-    void savedDockLayoutWithoutFeatureVersionIsPreservedAndFreshProfileUsesDefaults()
+    void previousDockLayoutCanBeRestoredAndFreshProfileUsesDefaults()
     {
         auto *application = Application::instance();
         auto *settings = application->getApplicationSettings();
@@ -870,12 +899,12 @@ private slots:
 
         const QString geometryKey = QStringLiteral("mainWindow/geometry");
         const QString stateKey = QStringLiteral("mainWindow/windowState");
-        const QString versionKey = QStringLiteral("mainWindow/featureLayoutVersion");
+        const QString workspaceStateKey = QStringLiteral("mainWindow/workspaceState");
         struct SavedSetting { QString key; QVariant value; bool present; };
         const QVector<SavedSetting> savedSettings = {
             {geometryKey, settings->value(geometryKey), settings->contains(geometryKey)},
             {stateKey, settings->value(stateKey), settings->contains(stateKey)},
-            {versionKey, settings->value(versionKey), settings->contains(versionKey)}};
+            {workspaceStateKey, settings->value(workspaceStateKey), settings->contains(workspaceStateKey)}};
         struct RestoreSettings
         {
             QSettings *settings;
@@ -945,9 +974,9 @@ private slots:
 
         settings->setValue(geometryKey, legacyGeometry);
         settings->setValue(stateKey, legacyState);
-        settings->remove(versionKey);
+        settings->remove(workspaceStateKey);
         settings->sync();
-        QVERIFY(!settings->contains(versionKey));
+        QVERIFY(!settings->contains(workspaceStateKey));
 
         {
             MainWindow restored(application->getSession(), application->getCloudSessionManager(),
@@ -957,9 +986,11 @@ private slots:
             auto *agent = restored.findChild<QDockWidget *>("agentDock");
             auto *control = restored.findChild<QDockWidget *>("controlDock");
             QVERIFY(model); QVERIFY(solver); QVERIFY(agent); QVERIFY(control);
-            QCOMPARE(settings->value(versionKey).toInt(), 1);
-
+            QCOMPARE(settings->value(stateKey).toByteArray(), legacyState);
+            const auto restoreLayout = restored.findChild<QAction *>("restorePreviousWorkspaceLayout");
+            QVERIFY(restoreLayout);
             restored.show();
+            restoreLayout->trigger();
             QTRY_VERIFY_WITH_TIMEOUT(solver->isVisible(), 3000);
             QTRY_VERIFY_WITH_TIMEOUT(agent->isVisible(), 3000);
             QTRY_COMPARE_WITH_TIMEOUT(currentDockTabTitle(&restored, solver, model),
@@ -979,7 +1010,7 @@ private slots:
 
         settings->remove(geometryKey);
         settings->remove(stateKey);
-        settings->remove(versionKey);
+        settings->remove(workspaceStateKey);
         settings->sync();
         {
             MainWindow fresh(application->getSession(), application->getCloudSessionManager(),
@@ -989,7 +1020,6 @@ private slots:
             auto *agent = fresh.findChild<QDockWidget *>("agentDock");
             auto *control = fresh.findChild<QDockWidget *>("controlDock");
             QVERIFY(model); QVERIFY(solver); QVERIFY(agent); QVERIFY(control);
-            QCOMPARE(settings->value(versionKey).toInt(), 1);
 
             fresh.resize(1280, 800);
             fresh.show();
@@ -2510,7 +2540,13 @@ private slots:
         session->setModelSelected(1, false);
         auto *tree = app->getMainWindow()->findChild<ProblemTree *>();
         QVERIFY(tree);
-        auto *iterations = tree->findChild<QSpinBox *>("modalIterations");
+        const auto activeIterations = [tree]() -> QSpinBox * {
+            for (QTreeWidgetItemIterator row(tree); *row; ++row)
+                if (auto *editor = tree->itemWidget(*row, 0))
+                    if (auto *spin = editor->findChild<QSpinBox *>("modalIterations")) return spin;
+            return nullptr;
+        };
+        auto *iterations = activeIterations();
         QVERIFY(iterations);
         const auto before = host->query(0);
         QCOMPARE(before.value("modelId"), host->query(0).value("modelId"));
@@ -2541,15 +2577,24 @@ private slots:
         QCOMPARE(host->execute(0, request(undone)).value("status").toString(), QString("rejected"));
 
         session->setModelSelected(1, true);
-        iterations = tree->findChild<QSpinBox *>("modalIterations");
-        QVERIFY(iterations); // Actual multiple-selection editor is present.
+        QVERIFY(!activeIterations());
+        QCOMPARE(session->getModel(0).getProblemSetup().getModalSetup().getNIterations(), 24u);
+        QCOMPARE(session->getModel(1).getProblemSetup().getModalSetup().getNIterations(), 12u);
+
+        session->setModelSelected(0, false);
+        iterations = activeIterations();
+        QVERIFY(iterations);
+        iterations->setValue(24);
+        session->setModelSelected(0, true);
+        iterations = activeIterations();
+        QVERIFY(iterations); // Identical settings have one active bulk editor.
         iterations->setValue(42);
         for (uint id = 0; id < 2; ++id)
             QCOMPARE(session->getModel(id).getProblemSetup().getModalSetup().getNIterations(), 42u);
         app->getActionList()->processAvailability();
         undo->trigger();
         QCOMPARE(session->getModel(0).getProblemSetup().getModalSetup().getNIterations(), 24u);
-        QCOMPARE(session->getModel(1).getProblemSetup().getModalSetup().getNIterations(), 12u);
+        QCOMPARE(session->getModel(1).getProblemSetup().getModalSetup().getNIterations(), 24u);
         app->getActionList()->processAvailability();
         redo->trigger();
         for (uint id = 0; id < 2; ++id)

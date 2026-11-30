@@ -36,6 +36,8 @@ class GLElementBase : public GLObject
         GLfloat nodePointSize;
         //! Edge line width.
         GLfloat edgeLineWidth;
+        //! Snapshot of viewport phase factor, safe during parallel precomputation.
+        double displayDisplacementMultiplier;
         // Environment settings
         GLboolean lineSmoothEnabled;
         GLboolean lightingEnabled;
@@ -96,6 +98,9 @@ class GLElementBase : public GLObject
         void setEdgeLineWidth(GLfloat edgeLineWidth);
 
     protected:
+
+        //! Apply viewport-only phase after the persistent variable display scale.
+        void applyDisplayDisplacementMultiplier(std::vector<RR3Vector> &values) const;
 
         //! Initialize scene.
         void initialize();

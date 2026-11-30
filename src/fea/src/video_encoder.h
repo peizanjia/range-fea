@@ -24,10 +24,11 @@ class VideoEncoder : public QObject
         QMediaCaptureSession *session;
         QVideoFrameInput *frameInput;
 
-        //! Presentation time of the next frame, in microseconds.
-        qint64 nextFrameTimeUs;
         //! Total number of frames sent to the encoder.
         quint64 encodedFrameCount;
+        //! Input stream has ended; wait for the recorder to finalize the file.
+        bool inputEnded;
+        bool recordingFailed;
 
     public:
 

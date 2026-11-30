@@ -460,6 +460,23 @@ void WorkflowWidget::showCurveComparison()
     pages->setCurrentWidget(curveComparison);
 }
 
+SeriesWorkbenchWidget *WorkflowWidget::detachCurveComparison()
+{
+    const int index = pages->indexOf(curveComparison);
+    if (index >= 0)
+    {
+        curveTabIndex = index;
+        pages->removeTab(index);
+    }
+    return curveComparison;
+}
+
+void WorkflowWidget::restoreCurveComparison()
+{
+    if (pages->indexOf(curveComparison) >= 0) return;
+    pages->insertTab(curveTabIndex, curveComparison, tr("Compare curves"));
+}
+
 void WorkflowWidget::showDocumentResults()
 {
     pages->setCurrentWidget(nativeDocumentPage);

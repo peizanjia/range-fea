@@ -2,6 +2,7 @@
 #define GLWIDGET_H
 
 #include <vector>
+#include <optional>
 
 #include <rbl_local_direction.h>
 #include <rbl_plane.h>
@@ -22,6 +23,9 @@
 #include "gl_text_renderer.h"
 #include "session_entity_id.h"
 #include "session_node_id.h"
+
+class Model;
+class REntityGroupData;
 
 class GLWidget : public QOpenGLWidget
 {
@@ -122,6 +126,11 @@ class GLWidget : public QOpenGLWidget
         double projMatrix[16];
         //! Last color set via qglColor() — used by renderText() instead of glGetDoublev.
         QColor currentGLColor;
+        //! Theme background is opt-in for saved models; custom colors remain untouched.
+        bool themeDefaultAppearance;
+        QColor lastThemeBackground;
+        //! Display-only signed modal phase factor; never written to model data.
+        std::optional<double> modalDisplacementMultiplier;
 
     public:
 
@@ -167,6 +176,10 @@ class GLWidget : public QOpenGLWidget
         //! Set whether to paint two sided face.
         void setTwoSidedFace(bool twoSidedFace);
 
+        //! Return the display-only modal phase multiplier.
+        double getModalDisplacementMultiplier() const;
+        uint displayDisplacementVariable(const Model &model, const REntityGroupData &group) const;
+
         //! Take screenshot.
         void takeScreenShot(const QString &fileName);
 
@@ -183,6 +196,9 @@ class GLWidget : public QOpenGLWidget
         void renderText(double x,double y,double z,const QString &str,const QFont & font = QFont());
 
     protected:
+
+        //! Refresh the default surface after application palette changes.
+        void changeEvent(QEvent *event) override;
 
         //! Initialize scene.
         void initializeGL();
@@ -275,6 +291,15 @@ class GLWidget : public QOpenGLWidget
         void transformPoint(GLdouble out[4], const GLdouble m[16], const GLdouble in[4]);
 
     public slots:
+
+        //! Set signed phase factor (1 restores the stored displacement display).
+        void setModalDisplacementMultiplier(std::optional<double> multiplier);
+
+        //! Refresh theme colors without changing model, camera or result state.
+        void refreshTheme();
+
+        //! Opt this viewport into the current theme's default appearance.
+        void useThemeDefaultAppearance();
 
         //! Reset transformation matrix.
         void resetView(float xRotation, float yRotation, float zRotation);

@@ -200,6 +200,16 @@ void BCTree::populate()
     this->resizeColumnToContents(BC_TREE_PROPERTY_UNITS);
 
     this->blockSignals(signalsWereBlocked);
+
+    QStringList scope;
+    for (const auto &target : targets)
+    {
+        const auto &model = session->getModel(target.getMid());
+        const auto groupId = model.getElementGroupID(target.getType(),target.getEid());
+        const QString name = model.getElementGroupPtr(groupId)->getName();
+        scope.append(targetDocuments.size() > 1 ? model.getName() + " / " + name : name);
+    }
+    emit this->scopeChanged(scope.join(", "));
 }
 
 void BCTree::schedulePopulate()

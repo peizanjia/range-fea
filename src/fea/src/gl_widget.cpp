@@ -1,5 +1,9 @@
 #include <QApplication>
 #include <QFileDialog>
+#include <QToolTip>
+#include <algorithm>
+#include <QFileInfo>
+#include <QEvent>
 #include <QMatrix4x4>
 #include <QPainter>
 #include <QGuiApplication>
@@ -28,8 +32,8 @@
 #define GL_MULTISAMPLE  0x809D
 #endif
 
-const GLsizei GLWidget::lAxisWpWidth = 100;
-const GLsizei GLWidget::lAxisWpHeight = 100;
+const GLsizei GLWidget::lAxisWpWidth = 72;
+const GLsizei GLWidget::lAxisWpHeight = 72;
 
 // ---------------------------------------------------------------------------
 // Matrix conversion helpers (file-scope, not exposed in the header).
@@ -82,7 +86,8 @@ GLWidget::GLWidget(uint modelID, QWidget *parent)
       twoSidedFace(false),
       lightsNeedUpdate(true),
       cachedNLights(0),
-      currentGLColor(Qt::white)
+      currentGLColor(Qt::white),
+      themeDefaultAppearance(false)
 {
     // Initialise projMatrix to identity (column-major).
     for (int i = 0; i < 16; i++) this->projMatrix[i] = (i % 5 == 0) ? 1.0 : 0.0;
@@ -97,7 +102,10 @@ GLWidget::GLWidget(uint modelID, QWidget *parent)
 
     QString displayPropertiesFileName(Application::instance()->getSession()->getModel(this->modelID).buildDataFileName(RGLDisplayProperties::getDefaultFileExtension(true)));
 
+    const bool hasSavedAppearance = QFileInfo::exists(displayPropertiesFileName);
     this->displayProperties.load(displayPropertiesFileName);
+    if (!hasSavedAppearance)
+        this->useThemeDefaultAppearance();
 
     QObject::connect(Application::instance()->getSession(),&Session::entityVisibilityChanged,this,&GLWidget::onEntityVisibilityChanged);
     QObject::connect(Application::instance()->getSession(),&Session::displayPropertiesChanged,this,&GLWidget::onDisplayPropertiesChanged);
@@ -142,6 +150,7 @@ void GLWidget::setModelID(uint modelID)
 {
     R_LOG_TRACE_IN;
     this->modelID = modelID;
+    this->setModalDisplacementMultiplier(std::nullopt);
     R_LOG_TRACE_OUT;
 }
 
@@ -157,10 +166,70 @@ QSize GLWidget::sizeHint() const
     return QSize(400, 400);
 }
 
+double GLWidget::getModalDisplacementMultiplier() const
+{
+    return this->modalDisplacementMultiplier.value_or(1.0);
+}
+
+uint GLWidget::displayDisplacementVariable(const Model &model, const REntityGroupData &group) const
+{
+    if (this->modalDisplacementMultiplier)
+    {
+        const uint position = model.findVariable(R_VARIABLE_DISPLACEMENT);
+        if (position < model.getNVariables()) return position;
+    }
+    return model.findVariablePositionByDisplayType(group, R_ENTITY_GROUP_VARIABLE_DISPLAY_DISPLACEMENT);
+}
+
+void GLWidget::setModalDisplacementMultiplier(std::optional<double> multiplier)
+{
+    if ((multiplier && !std::isfinite(*multiplier)) || multiplier == this->modalDisplacementMultiplier)
+        return;
+    this->modalDisplacementMultiplier = multiplier;
+    this->glModelList.invalidateAll();
+    this->glVoidModelList.invalidateAll();
+    this->update();
+}
+
+void GLWidget::refreshTheme()
+{
+    // Direct edits in Display preferences take precedence over theme following.
+    if (this->themeDefaultAppearance
+        && (this->displayProperties.getBgColor() != this->lastThemeBackground
+            || this->displayProperties.getBgGradient()))
+        this->themeDefaultAppearance = false;
+
+    if (this->themeDefaultAppearance)
+    {
+        const bool dark = this->palette().color(QPalette::Window).lightness() < 128;
+        this->lastThemeBackground = QColor(dark ? "#19232D" : "#F2F6F8");
+        this->displayProperties.setBgColor(this->lastThemeBackground);
+    }
+    this->update();
+}
+
+void GLWidget::useThemeDefaultAppearance()
+{
+    this->themeDefaultAppearance = true;
+    this->lastThemeBackground = this->displayProperties.getBgColor();
+    this->displayProperties.setBgGradient(false);
+    this->displayProperties.setDrawGlobalAxis(false);
+    this->displayProperties.setDrawLocalAxis(true);
+    this->displayProperties.setShowModelDimensions(false);
+    this->refreshTheme();
+}
+
+void GLWidget::changeEvent(QEvent *event)
+{
+    QOpenGLWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
+        this->refreshTheme();
+}
+
 void GLWidget::initializeGL()
 {
     R_LOG_TRACE_IN;
-    this->resetView(-45.0, 0.0, -135.0);
+    this->resetView(-35.0, 0.0, -158.0);
 
     RLogger::info("GL_VERSION  : %s\n", glGetString(GL_VERSION));
     RLogger::info("GL_RENDERER : %s\n", glGetString(GL_RENDERER));
@@ -713,7 +782,11 @@ void GLWidget::drawValueRange(QPainter &painter,
                               const QString &valueRangeUnits)
 {
     R_LOG_TRACE_IN;
-    int lineColorValue = qGray(this->getGLDisplayProperties().getBgColor().rgb()) < 96 ? 255 : 0;
+    const bool dark = this->displayProperties.getBgColor().lightness() < 128;
+    const QColor textColor(dark ? "#E9F0F7" : "#182738");
+    const QColor borderColor(dark ? "#374655" : "#DCE3E9");
+    const QColor panelColor(dark ? "#202A36" : "#FFFFFF");
+    const QColor secondaryColor(dark ? "#26323F" : "#F6F8FA");
 
     int offset = 10;
     int padding = 2;
@@ -748,9 +821,9 @@ void GLWidget::drawValueRange(QPainter &painter,
     painter.setRenderHint(QPainter::Antialiasing);
 
     // Outer box
-    painter.setPen(QColor(lineColorValue,lineColorValue,lineColorValue,255));
+    painter.setPen(borderColor);
     painter.drawRect(rangeX,rangeY,rangeWidth,rangeHeight);
-    painter.fillRect(rangeX,rangeY,rangeWidth,rangeHeight,QColor(255,255,255,200));
+    painter.fillRect(rangeX,rangeY,rangeWidth,rangeHeight,panelColor);
 
     // Image
     QTransform t;
@@ -758,26 +831,26 @@ void GLWidget::drawValueRange(QPainter &painter,
     painter.drawImage(QRect(imageX,imageY,imageWidth,imageHeight),QImage(valueRangeFile).transformed(t));
 
     // Image box
-    painter.setPen(QColor(lineColorValue,lineColorValue,lineColorValue,255));
+    painter.setPen(borderColor);
     painter.drawRect(imageX,imageY,imageWidth,imageHeight);
 
     // Header box
     QLinearGradient headerGradient(headerX,headerY,headerX,headerY+headerHeight);
-    headerGradient.setColorAt(0, Qt::white);
-    headerGradient.setColorAt(1, Qt::lightGray);
+    headerGradient.setColorAt(0, secondaryColor);
+    headerGradient.setColorAt(1, secondaryColor);
     painter.fillRect(headerX,headerY,headerWidth,headerHeight,headerGradient);
 
-    painter.setPen(QColor(0,0,0,255));
+    painter.setPen(textColor);
     painter.drawText(headerX+padding,headerY+fontPixelAscent+padding,QString(valueRangeName));
     painter.drawText(headerX+padding,headerY+fontPixelAscent+padding+fontPixelHeight+padding,tr("Units")+ ": [" + QString(valueRangeUnits) + "]");
 
-    painter.setPen(QColor(lineColorValue,lineColorValue,lineColorValue,255));
+    painter.setPen(borderColor);
     painter.drawRect(headerX,headerY,headerWidth,headerHeight);
 
     // Footer box
     QLinearGradient footerGradient(footerX,footerY,footerX,footerY+footerHeight);
-    footerGradient.setColorAt(0, Qt::lightGray);
-    footerGradient.setColorAt(1, Qt::white);
+    footerGradient.setColorAt(0, secondaryColor);
+    footerGradient.setColorAt(1, secondaryColor);
     painter.fillRect(footerX,footerY,footerWidth,footerHeight, footerGradient);
 
     const Model &rModel = Application::instance()->getSession()->getModel(this->getModelID());
@@ -803,15 +876,15 @@ void GLWidget::drawValueRange(QPainter &painter,
         }
     }
 
-    painter.setPen(QColor(0,0,0,255));
+    painter.setPen(textColor);
     painter.drawText(footerX+padding,footerY+fontPixelAscent+padding,recordNumberStr);
     painter.drawText(footerX+padding,footerY+fontPixelAscent+padding+fontPixelHeight+padding,recordValueStr);
 
-    painter.setPen(QColor(lineColorValue,lineColorValue,lineColorValue,255));
+    painter.setPen(borderColor);
     painter.drawRect(footerX,footerY,footerWidth,footerHeight);
 
     // Min max values
-    painter.setPen(QColor(0,0,0,255));
+    painter.setPen(textColor);
     painter.drawText(rangeX+padding,imageY+fontPixelAscent,QLocale().toString(upperValue));
     painter.drawText(rangeX+padding,imageY+imageHeight-fontPixelDescent,QLocale().toString(lowerValue));
 
@@ -822,7 +895,7 @@ void GLWidget::drawValueRange(QPainter &painter,
         int pickedX = imageX - pickedWidth;
         int pickedY = imageY + imageHeight - qRound(double(imageHeight) * (pickedValues[i] - lowerValue)/ (upperValue - lowerValue));
 
-        painter.setPen(QColor(lineColorValue,lineColorValue,lineColorValue,255));
+        painter.setPen(borderColor);
         painter.drawLine(pickedX,pickedY,pickedX+pickedWidth,pickedY);
         QPoint pickPosition;
         this->convertModelToScreen(pickedPositions[i],pickPosition);
@@ -843,15 +916,11 @@ void GLWidget::drawMessageBox(QPainter &painter, bool drawBox)
 
     QList<QString> messages;
 
-    if (rModel.getDescription().isEmpty())
+    if (this->property("showViewportDiagnostics").toBool())
     {
-        messages.push_back(rModel.getName());
+        messages.push_back(rModel.getDescription().isEmpty() ? rModel.getName()
+            : rModel.getName() + " (" + rModel.getDescription() + ")");
     }
-    else
-    {
-        messages.push_back(rModel.getName() + " (" + rModel.getDescription() + ")");
-    }
-    messages.push_back(QString());
 
     if (rModel.hasStaleResults())
         messages.push_back(tr("W: Displayed results precede model input changes."));
@@ -948,7 +1017,7 @@ void GLWidget::drawMessageBox(QPainter &painter, bool drawBox)
         painter.fillRect(posX,posY,sizeX,sizeY,QColor(boxColorValue,boxColorValue,boxColorValue,200));
     }
 
-    painter.setPen(QColor(colorValue,colorValue,colorValue,255));
+    painter.setPen(QColor(colorValue ? "#AFBECE" : "#526377"));
     for (int i=0;i<messages.size();i++)
     {
         painter.drawText(posX+padding,posY+(fontPixelHeight+padding)*(i+1),messages[i]);
@@ -980,8 +1049,12 @@ void GLWidget::drawInfoBox(QPainter &painter, bool drawBox)
         messages.append(tr("Action") + ": " + actionMessage.join(" - "));
     }
 
-    messages.append(tr("Zoom") + ": " + QLocale().toString(double(this->scale)));
-    messages.append(tr("Model draw time") + ": " + QLocale().toString(this->modelDrawTime) + " [ms]");
+    // Detailed timing/zoom is available on demand to diagnostics and GUI tests.
+    if (this->property("showViewportDiagnostics").toBool())
+    {
+        messages.append(tr("Zoom") + ": " + QLocale().toString(double(this->scale)));
+        messages.append(tr("Model draw time") + ": " + QLocale().toString(this->modelDrawTime) + " [ms]");
+    }
 
     if (messages.size() == 0)
     {
@@ -1010,7 +1083,7 @@ void GLWidget::drawInfoBox(QPainter &painter, bool drawBox)
         painter.drawRect(posX,posY,sizeX,sizeY);
         painter.fillRect(posX,posY,sizeX,sizeY,QColor(boxColorValue,boxColorValue,boxColorValue,200));
     }
-    painter.setPen(QColor(colorValue,colorValue,colorValue,255));
+    painter.setPen(QColor(colorValue ? "#AFBECE" : "#526377"));
     for (int i=0;i<messages.size();i++)
     {
         painter.drawText(posX+padding,posY+(fontPixelHeight+padding)*(i+1),messages[i]);
@@ -1081,6 +1154,13 @@ void GLWidget::processActionEvent()
         glActionEventType != GLActionEvent::PickNode &&
         glActionEventType != GLActionEvent::PickHoleElement)
     {
+        R_LOG_TRACE_OUT;
+        return;
+    }
+
+    if (this->modalDisplacementMultiplier)
+    {
+        QToolTip::showText(QCursor::pos(),tr("Switch to Contours to probe the result."),this);
         R_LOG_TRACE_OUT;
         return;
     }
@@ -1572,13 +1652,12 @@ void GLWidget::resetView(float xRotation, float yRotation, float zRotation)
 
     this->calculateModelScale();
 
-    double xPosition(0.0), yPosition(0.0), zPosition(0.0);
-
-    Application::instance()->getSession()->getModel(this->getModelID()).findNodeCenter(xPosition,yPosition,zPosition);
-
-    xPosition *= double(this->mscale);
-    yPosition *= double(this->mscale);
-    zPosition *= double(this->mscale);
+    double xmin, xmax, ymin, ymax, zmin, zmax;
+    Application::instance()->getSession()->getModel(this->getModelID())
+        .findNodeLimits(xmin,xmax,ymin,ymax,zmin,zmax);
+    const QVector3D center(float((xmin + xmax) * 0.5 * this->mscale),
+                          float((ymin + ymax) * 0.5 * this->mscale),
+                          float((zmin + zmax) * 0.5 * this->mscale));
 
     // Build the initial view matrix entirely on the CPU — no GL readback needed.
     QMatrix4x4 m;
@@ -1589,7 +1668,24 @@ void GLWidget::resetView(float xRotation, float yRotation, float zRotation)
     // lMatrix = rotation only (used for the local-axis indicator).
     matrixToGL(m, this->lMatrix);
 
-    m.translate(float(-xPosition), float(-yPosition), float(-zPosition));
+    // Fit the rotated bounds within the viewport while leaving a margin for tools.
+    float halfWidth = 0.f, halfHeight = 0.f;
+    for (const double x : {xmin, xmax})
+        for (const double y : {ymin, ymax})
+            for (const double z : {zmin, zmax})
+            {
+                const auto projected = m.map(QVector3D(float(x * this->mscale), float(y * this->mscale),
+                                                        float(z * this->mscale)) - center);
+                halfWidth = std::max(halfWidth,std::abs(projected.x()));
+                halfHeight = std::max(halfHeight,std::abs(projected.y()));
+            }
+    if (this->width() > 0 && this->height() > 0)
+    {
+        const float aspect = float(this->height()) / float(this->width());
+        const float halfSpan = std::max(halfWidth, halfHeight / aspect);
+        if (halfSpan > 0.f) this->scale = std::clamp(0.79f / halfSpan, 0.1f, 10.f);
+    }
+    m.translate(-center);
 
     // gMatrix = rotation + translation (used for the main scene).
     matrixToGL(m, this->gMatrix);

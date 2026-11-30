@@ -1,5 +1,6 @@
 #include "gl_functions.h"
 #include "gl_element_base.h"
+#include "gl_widget.h"
 #include "gl_state_cache.h"
 
 void GLElementBase::_init(const GLElementBase *pGlElement)
@@ -16,6 +17,7 @@ void GLElementBase::_init(const GLElementBase *pGlElement)
         this->pDisplacementVariable = pGlElement->pDisplacementVariable;
         this->nodePointSize = pGlElement->nodePointSize;
         this->edgeLineWidth = pGlElement->edgeLineWidth;
+        this->displayDisplacementMultiplier = pGlElement->displayDisplacementMultiplier;
     }
 }
 
@@ -30,6 +32,7 @@ GLElementBase::GLElementBase(GLWidget *glWidget, const Model *pModel, uint eleme
     , pDisplacementVariable(nullptr)
     , nodePointSize(10.0f)
     , edgeLineWidth(1.0f)
+    , displayDisplacementMultiplier(glWidget->getModalDisplacementMultiplier())
 {
     this->_init();
 }
@@ -162,4 +165,10 @@ void GLElementBase::finalize()
     cache.setNormalize(this->normalize);
     cache.setPointSize(this->pointSize);
     cache.setLineWidth(this->lineWidth);
+}
+
+void GLElementBase::applyDisplayDisplacementMultiplier(std::vector<RR3Vector> &values) const
+{
+    for (RR3Vector &value : values)
+        value *= this->displayDisplacementMultiplier;
 }

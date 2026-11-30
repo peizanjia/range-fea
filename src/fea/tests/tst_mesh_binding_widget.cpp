@@ -308,6 +308,10 @@ private slots:
     void workerAcceptanceExplicitBindingHistoryAndNativeResult()
     {
         QFETCH(QString,publicationMutation);
+#ifndef Q_OS_WIN
+        if (!publicationMutation.isEmpty())
+            QSKIP("The supervised mesh worker can publish a candidate only on Windows.");
+#endif
         QTemporaryDir workspace,callbackWorkspace;
         QVERIFY(workspace.isValid());
         QVERIFY(callbackWorkspace.isValid());
@@ -331,7 +335,16 @@ private slots:
         auto *generatePreview = widget.findChild<QPushButton *>("meshPreviewGenerate");
         auto *generateApply = widget.findChild<QPushButton *>("meshApproveGenerate");
         QVERIFY(generatePreview && generateApply);
-        clickButton(generatePreview); QVERIFY(generateApply->isEnabled());
+        clickButton(generatePreview);
+#ifndef Q_OS_WIN
+        auto *status = widget.findChild<QLabel *>("meshStatus");
+        QVERIFY(status);
+        QCOMPARE(status->text(),QString("Source preview is valid. Candidate generation is unavailable on this platform."));
+        QVERIFY(!generateApply->isEnabled());
+        QVERIFY(controller.jobs().isEmpty());
+        return;
+#endif
+        QVERIFY(generateApply->isEnabled());
         widget.findChild<QLineEdit *>("meshMaxVolume")->setText("0.07");
         QVERIFY(!generateApply->isEnabled());
         clickButton(generateApply); QVERIFY(controller.jobs().isEmpty());
@@ -710,6 +723,9 @@ private slots:
 private:
     void geometryControlPrelude(Session *session,const QString &project,QJsonObject &evidence)
     {
+#ifdef RANGE_WF14_IMPORT_FIXTURE
+        const QString generator=QStringLiteral(RANGE_WF14_IMPORT_FIXTURE);
+#else
         const QDir bin(QCoreApplication::applicationDirPath());
 #ifdef Q_OS_WIN
         const QString suffix=".exe";
@@ -717,6 +733,7 @@ private:
         const QString suffix;
 #endif
         const QString generator=bin.filePath("range-workflow-native-import-fixture"+suffix);
+#endif
         QVERIFY2(QFileInfo(generator).isFile(),qPrintable(generator));
         const QString originalPath=QDir(project).filePath("wf14-original-beam.ram");
         QProcess fixture; fixture.start(generator,{"beam",originalPath});
@@ -784,6 +801,7 @@ private:
         config.packageDirectory=QStringLiteral(RANGE_WF14_PACKAGE);
         config.solver=QStringLiteral(RANGE_WF14_SOLVER);
         config.native=QStringLiteral(RANGE_WF14_NATIVE);
+        config.nativeResults=QStringLiteral(RANGE_WF14_NATIVE_RESULTS);
         config.examples=QStringLiteral(RANGE_WF14_EXAMPLES);
 #endif
         const auto overridePath=[](const char *name,QString &path) {
@@ -793,6 +811,7 @@ private:
         overridePath("RANGE_TEST_SCIENTIFIC_PACKAGE",config.packageDirectory);
         overridePath("RANGE_TEST_SCIENTIFIC_SOLVER",config.solver);
         overridePath("RANGE_TEST_SCIENTIFIC_NATIVE",config.native);
+        overridePath("RANGE_TEST_SCIENTIFIC_NATIVE_RESULTS",config.nativeResults);
         overridePath("RANGE_TEST_SCIENTIFIC_EXAMPLES",config.examples);
         for (auto *path:{&config.python,&config.packageDirectory,&config.solver,&config.native,&config.examples}) {
             QVERIFY2(QFileInfo(*path).isAbsolute() && QFileInfo::exists(*path),qPrintable(*path));
@@ -809,7 +828,7 @@ private:
         control.setWorkingDirectory(config.packageDirectory);
         control.start(config.python,{"-B",QFileInfo(bootstrap).canonicalFilePath(),
             "--package",config.packageDirectory,"--python",config.python,"--solver",config.solver,
-            "--native",config.native,"--examples",config.examples,"--catalog",project,
+            "--native",config.native,"--native-results",config.nativeResults,"--examples",config.examples,"--catalog",project,
             "--input",inputPath,"--output",outputPath});
         QVERIFY2(control.waitForStarted(10000),qPrintable(control.errorString()));
         QTRY_COMPARE_WITH_TIMEOUT(control.state(),QProcess::NotRunning,240000);
@@ -843,11 +862,11 @@ private:
         auto *selector=window->findChild<ResultsVariableSelector *>(); QVERIFY(selector);
         auto *properties=window->findChild<ResultsVariableTree *>(); QVERIFY(properties);
         const auto oldGeometry=window->saveGeometry(), oldLayout=window->saveState();
-        const int oldCentral=central->currentIndex(), oldModel=modelTabs->currentIndex(),
+        const int oldModel=modelTabs->currentIndex(),
                   oldSolver=solverTabs->currentIndex();
         const QString oldStatus=window->statusBar()->currentMessage();
         const auto restore=qScopeGuard([&] {
-            central->setCurrentIndex(oldCentral); modelTabs->setCurrentIndex(oldModel);
+            modelTabs->setCurrentIndex(oldModel);
             solverTabs->setCurrentIndex(oldSolver);
             window->restoreState(oldLayout); window->restoreGeometry(oldGeometry);
             window->statusBar()->showMessage(oldStatus);
@@ -861,7 +880,7 @@ private:
         for (int i=0;i<solverTabs->count();++i)
             if (solverTabs->widget(i)->isAncestorOf(selector)) resultsTab=i;
         QVERIFY(resultsTab>=0); solverTabs->setCurrentIndex(resultsTab);
-        central->setCurrentIndex(CentralTabWidget::Model);
+        central->closeOutput();
         window->showNormal();
         const QRect available=window->screen()->availableGeometry();
         window->resize(QSize(800,600).boundedTo(available.size()));

@@ -1,5 +1,18 @@
 #include <QtGui/QCloseEvent>
 #include <QApplication>
+#include <QActionGroup>
+#include <QButtonGroup>
+#include <QCheckBox>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QHeaderView>
+#include <QResizeEvent>
+#include <QStackedWidget>
+#include <QSignalBlocker>
+#include <QStyleHints>
+#include <QTabBar>
+#include <QTimer>
+#include <rgl_style.h>
 #include <QMenuBar>
 #include <QMenu>
 #include <QGridLayout>
@@ -12,6 +25,7 @@
 #include <QSet>
 #include <QFileDialog>
 #include <QMessageBox>
+#include <QPushButton>
 
 #include <rbl_error.h>
 #include <rbl_job_manager.h>
@@ -23,6 +37,7 @@
 #include <rgl_first_run_dialog.h>
 #include <rgl_progress_handler.h>
 #include <rgl_message_box.h>
+#include <rpiezo_experiment_service.h>
 
 #include "action.h"
 #include "bc_manager_tree.h"
@@ -38,9 +53,11 @@
 #include "model_entity_display_properties_tree.h"
 #include "model_entity_geometric_properties_tree.h"
 #include "model_records_selector.h"
+#include "piezo_comparison_widget.h"
 #include "project_documents_dialog.h"
 #include "problem_tree.h"
 #include "solver_manager.h"
+#include "series_workbench_widget.h"
 #include "results_variable_selector.h"
 #include "results_variable_tree.h"
 #include "main_window.h"
@@ -247,34 +264,42 @@ MainWindow::MainWindow(Session *session,
         return scroll;
     };
 
-    QDockWidget *modelDock = new QDockWidget(this);
+    auto *modelDock = new QDockWidget(this);
+    this->workspaceModelDock = modelDock;
     modelDock->setObjectName(QString::fromUtf8("modelDock"));
-    modelDock->setWindowTitle(tr("Models"));
+    modelDock->setWindowTitle(tr("Model tree"));
     modelDock->setTitleBarWidget(new QWidget(modelDock));
     this->addDockWidget(Qt::LeftDockWidgetArea, modelDock);
 
     QTabWidget *modelDockTabWidget = new QTabWidget;
-    modelDockTabWidget->setTabPosition(QTabWidget::West);
+    modelDockTabWidget->setObjectName("workspaceModelPages");
     modelDock->setWidget(modelDockTabWidget);
 
     this->modelsTab = this->createModelTab();
-    modelDockTabWidget->addTab(scrollable(this->modelsTab, "modelTabScroll"),tr("Model"));
+    modelDockTabWidget->addTab(scrollable(this->modelsTab,"modelTabScroll"),tr("Model tree"));
 
     this->documentsTab = this->createDocumentTab();
-    modelDockTabWidget->addTab(scrollable(this->documentsTab, "documentsTabScroll"),tr("Documents"));
+    modelDockTabWidget->addTab(scrollable(this->documentsTab,"documentsTabScroll"),tr("Documents"));
 
     this->recordsTab = this->createRecordsTab();
-    modelDockTabWidget->addTab(scrollable(this->recordsTab, "recordsTabScroll"),tr("Records"));
+    this->centralTabWidget->setTimeline(this->recordsTab);
+    this->recordsTab->hide();
 
     QDockWidget *solverDock = new QDockWidget(this);
     solverDock->setObjectName(QString::fromUtf8("solverDock"));
-    solverDock->setWindowTitle(tr("Solver"));
+    solverDock->setWindowTitle(tr("Properties"));
     solverDock->setTitleBarWidget(new QWidget(solverDock));
     this->addDockWidget(Qt::RightDockWidgetArea, solverDock);
 
     QTabWidget *solverDockTabWidget = new QTabWidget;
-    solverDockTabWidget->setTabPosition(QTabWidget::East);
+    solverDockTabWidget->setObjectName("workspacePropertiesPages");
+    solverDockTabWidget->tabBar()->hide();
     solverDock->setWidget(solverDockTabWidget);
+
+    auto *displayTab = new ModelEntityDisplayPropertiesTree;
+    auto *geometryTab = new ModelEntityGeometricPropertiesTree;
+    solverDockTabWidget->addTab(scrollable(displayTab, "displayPropertiesScroll"), tr("Display"));
+    solverDockTabWidget->addTab(scrollable(geometryTab, "geometryPropertiesScroll"), tr("Geometry"));
 
     this->problemTab = this->createProblemTab();
     solverDockTabWidget->addTab(scrollable(this->problemTab, "problemTabScroll"),tr("Problem"));
@@ -302,6 +327,9 @@ MainWindow::MainWindow(Session *session,
     connect(session, &Session::solverResultAvailable, workflowWidget, &WorkflowWidget::showDocumentResult);
     connect(workflowWidget, &WorkflowWidget::openResultRequested, this, [](const QString &path) {
         RJobManager::getInstance().submit(new ModelIO(MODEL_IO_OPEN, path));
+    });
+    connect(workflowWidget, &WorkflowWidget::openResultRequested, this, [this] {
+        if (auto *results = findChild<QToolButton *>("workspaceResults")) results->click();
     });
 #if RANGE_ENABLE_AGENT
     auto *agentDock = new QDockWidget(tr("Assistant"), this);
@@ -333,99 +361,22 @@ MainWindow::MainWindow(Session *session,
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
     solverDockTabWidget->addTab(scrollable(new ExtensionWidget(workflowWidget->transport(), solverDockTabWidget), "extensionsTabScroll"), tr("Extensions"));
 
-    auto *workspaceToolbar = findChild<QToolBar *>("workspaceToolBar");
-    const auto workspaceMenu = [workspaceToolbar](const QString &name, const QString &label) {
-        auto *button = new QToolButton(workspaceToolbar);
-        button->setObjectName(name);
-        button->setText(label);
-        button->setAccessibleName(label);
-        button->setMinimumHeight(28);
-        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
-        button->setPopupMode(QToolButton::InstantPopup);
-        button->setAutoRaise(true);
-        auto *menu = new QMenu(button);
-        button->setMenu(menu);
-        workspaceToolbar->addWidget(button);
-        return menu;
-    };
-    const auto dockPage = [](QMenu *menu, const QString &label, QDockWidget *dock,
-                             QTabWidget *tabs, QWidget *content) {
-        menu->addAction(label, dock, [dock, tabs, content] {
-            for (int index = 0; index < tabs->count(); ++index)
-            {
-                const auto *page = qobject_cast<QScrollArea *>(tabs->widget(index));
-                if (page && page->widget() == content)
-                {
-                    tabs->setCurrentIndex(index);
-                    break;
-                }
-            }
-            dock->show();
-            dock->raise();
-        });
-    };
-    const auto addModelPage = [&](QMenu *menu, const QString &label, QWidget *page) {
-        dockPage(menu, label, modelDock, modelDockTabWidget, page);
-    };
-    const auto addSolverPage = [&](QMenu *menu, const QString &label, QWidget *page) {
-        dockPage(menu, label, solverDock, solverDockTabWidget, page);
-    };
-    const auto showControl = [controlDock](auto showPage) {
-        controlDock->show();
-        controlDock->raise();
-        showPage();
-    };
+    this->createWorkspaceNavigation(modelDockTabWidget, solverDock, solverDockTabWidget,
+                                    controlDock, workflowWidget
+#if RANGE_ENABLE_AGENT
+                                    , agentDock
+#endif
+                                    );
 
-    auto *modelMenu = workspaceMenu("workspaceModel", tr("Model"));
-    addModelPage(modelMenu, tr("Model tree"), modelsTab);
-    addModelPage(modelMenu, tr("Documents"), documentsTab);
-    addSolverPage(modelMenu, tr("Materials"), materialTab);
+    if (!this->restoreGeometry(this->applicationSettings->value("mainWindow/geometry").toByteArray()))
+        this->resize(1320, 820);
+    const bool restoredLayout = this->restoreState(
+        this->applicationSettings->value("mainWindow/workspaceState").toByteArray(), 2);
 
-    auto *meshMenu = workspaceMenu("workspaceMesh", tr("Mesh"));
-    meshMenu->addAction(this->actionList->getAction(Action::ACTION_GEOMETRY_VOLUME_GENERATE_TETRAHEDRA));
-    meshMenu->addAction(tr("Mesh candidates"), workflowWidget, [=] {
-        showControl([=] { workflowWidget->showMeshCandidates(); });
-    });
-
-    auto *physicsMenu = workspaceMenu("workspacePhysics", tr("Physics"));
-    addSolverPage(physicsMenu, tr("Boundary conditions"), bcTab);
-    addSolverPage(physicsMenu, tr("Initial conditions"), icTab);
-    addSolverPage(physicsMenu, tr("Environment conditions"), ecTab);
-    physicsMenu->addAction(tr("Piezo control"), workflowWidget, [=] {
-        showControl([=] { workflowWidget->showPiezoControl(); });
-    });
-
-    auto *studyMenu = workspaceMenu("workspaceStudy", tr("Study"));
-    addSolverPage(studyMenu, tr("Analysis setup"), problemTab);
-    studyMenu->addAction(this->actionList->getAction(Action::ACTION_SOLVER_START));
-    studyMenu->addAction(this->actionList->getAction(Action::ACTION_SOLVER_STOP));
-    studyMenu->addAction(this->actionList->getAction(Action::ACTION_REPORT_SOLVER_LOG));
-
-    auto *resultMenu = workspaceMenu("workspaceResults", tr("Results"));
-    addSolverPage(resultMenu, tr("Contours and deformation"), resultsTab);
-    addModelPage(resultMenu, tr("Animation and records"), recordsTab);
-    resultMenu->addAction(tr("Compare curves"), workflowWidget, [=] {
-        showControl([=] { workflowWidget->showCurveComparison(); });
-    });
-    resultMenu->addAction(tr("Native job results"), workflowWidget, [=] {
-        showControl([=] { workflowWidget->showDocumentResults(); });
-    });
-    resultMenu->addAction(this->actionList->getAction(Action::ACTION_REPORT_MONITORING_POINT_GRAPH));
-    resultMenu->addSeparator();
-    resultMenu->addAction(this->actionList->getAction(Action::ACTION_GEOMETRY_CUT_CREATE));
-    resultMenu->addAction(this->actionList->getAction(Action::ACTION_GEOMETRY_ISO_CREATE));
-    resultMenu->addAction(this->actionList->getAction(Action::ACTION_REPORT_CREATE_REPORT));
-
-    this->restoreGeometry(this->applicationSettings->value("mainWindow/geometry").toByteArray());
-    const bool restoredLayout = this->restoreState(this->applicationSettings->value("mainWindow/windowState").toByteArray());
-    // Feature panels have their own dock surfaces: the conversation composer
-    // stays visible and the control monitor can use the full viewport width.
     auto *panelsMenu = menuBar()->addMenu(tr("Panels"));
     auto *toolbarsMenu = panelsMenu->addMenu(tr("Toolbars"));
-    for (const char *name : {"mainToolBar", "workspaceToolBar", "drawToolBar", "surfaceToolBar"})
-    {
+    for (const char *name : {"mainToolBar", "drawToolBar", "surfaceToolBar"})
         toolbarsMenu->addAction(findChild<QToolBar *>(name)->toggleViewAction());
-    }
 #if RANGE_ENABLE_AGENT
     for (auto *dock : {modelDock, solverDock, agentDock, controlDock})
 #else
@@ -438,31 +389,55 @@ MainWindow::MainWindow(Session *session,
             if (visible) dock->raise();
         });
     }
-    if (!restoredLayout)
-    {
-        findChild<QToolBar *>("drawToolBar")->hide();
-        findChild<QToolBar *>("surfaceToolBar")->hide();
+    const auto resetWorkspace = [=, this] {
+        for (const char *name : {"mainToolBar", "drawToolBar", "surfaceToolBar"})
+            findChild<QToolBar *>(name)->hide();
+        findChild<QToolBar *>("workspaceToolBar")->show();
+        controlDock->setFloating(false);
+        controlDock->hide();
+        modelDock->setFloating(false);
+        solverDock->setFloating(false);
+        addDockWidget(Qt::LeftDockWidgetArea, modelDock);
+        addDockWidget(Qt::RightDockWidgetArea, solverDock);
 #if RANGE_ENABLE_AGENT
-        if (evaluationSlotBinding.enabled)
+        agentDock->hide();
+        tabifyDockWidget(solverDock, agentDock);
+#endif
+        modelDock->setVisible(width() >= compactWorkspaceWidth);
+        solverDock->show();
+        resizeDocks({modelDock, solverDock}, {224, width() < compactWorkspaceWidth ? 264 : 294}, Qt::Horizontal);
+        solverDock->raise();
+    };
+    panelsMenu->addAction(tr("Reset workspace layout"), this, resetWorkspace);
+    panelsMenu->addAction(tr("Extensions"), this, [solverDock, solverDockTabWidget] {
+        if (auto *page = solverDockTabWidget->findChild<QScrollArea *>("extensionsTabScroll"))
         {
-            resizeDocks({modelDock, agentDock}, {190, 340}, Qt::Horizontal);
-            resizeDocks({controlDock}, {220}, Qt::Vertical);
-            agentDock->raise();
-        }
-        else
-        {
-            agentDock->hide();
-            controlDock->hide();
-            resizeDocks({modelDock, solverDock}, {190, 300}, Qt::Horizontal);
+            solverDockTabWidget->setCurrentWidget(page);
+            solverDock->show();
             solverDock->raise();
         }
-#else
-        controlDock->hide();
-        resizeDocks({modelDock, solverDock}, {190, 300}, Qt::Horizontal);
-        solverDock->raise();
-#endif
+    });
+    const QByteArray previousLayout = this->applicationSettings->value("mainWindow/windowState").toByteArray();
+    if (!previousLayout.isEmpty())
+    {
+        auto *restore = panelsMenu->addAction(tr("Restore previous saved layout"), this, [this, previousLayout] {
+            QMainWindow::restoreState(previousLayout);
+        });
+        restore->setObjectName("restorePreviousWorkspaceLayout");
     }
-    this->applicationSettings->setValue("mainWindow/featureLayoutVersion", 1);
+    if (!restoredLayout)
+        resetWorkspace();
+    this->compactWorkspace = width() < compactWorkspaceWidth;
+#if RANGE_ENABLE_AGENT
+    if (evaluationSlotBinding.enabled)
+    {
+        agentDock->show();
+        agentDock->raise();
+        controlDock->show();
+        resizeDocks({modelDock, agentDock}, {190, 340}, Qt::Horizontal);
+        resizeDocks({controlDock}, {220}, Qt::Vertical);
+    }
+#endif
 
     // Toolbar icon size changed signal
     QObject::connect(this->applicationSettings,&RApplicationSettings::toolbarIconSizeChanged,this,&MainWindow::onToolbarIconSizeChanged);
@@ -508,6 +483,560 @@ MainWindow::MainWindow(Session *session,
     }
 
     R_LOG_TRACE_OUT;
+}
+
+void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *propertiesDock,
+                                           QTabWidget *propertyPages, QDockWidget *workflowDock,
+                                           WorkflowWidget *workflow
+#if RANGE_ENABLE_AGENT
+                                           , QDockWidget *assistantDock
+#endif
+                                           )
+{
+    enum Workspace { ModelWorkspace, MeshWorkspace, PhysicsWorkspace, StudyWorkspace, ResultsWorkspace };
+    auto *header = new QWidget;
+    header->setObjectName("workspaceHeader");
+    header->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);
+    auto *row = new QHBoxLayout(header);
+    row->setContentsMargins(12,6,12,6);
+    row->setSpacing(6);
+
+    const auto button = [](const QString &text, const char *name = nullptr) {
+        auto *widget = new QToolButton;
+        if (name) widget->setObjectName(name);
+        widget->setText(text);
+        widget->setFocusPolicy(Qt::TabFocus);
+        widget->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        return widget;
+    };
+    auto *treeToggle = button(tr("Tree"), "workspaceTreeToggle");
+    treeToggle->setAccessibleName(tr("Toggle model tree"));
+    treeToggle->setCheckable(true);
+    connect(treeToggle, &QToolButton::toggled, this->workspaceModelDock, &QDockWidget::setVisible);
+    connect(this->workspaceModelDock->toggleViewAction(), &QAction::toggled, treeToggle, [treeToggle](bool visible) {
+        const QSignalBlocker block(treeToggle);
+        treeToggle->setChecked(visible);
+    });
+    row->addWidget(treeToggle);
+
+    auto *title = new QLabel;
+    title->setObjectName("workspaceDocumentTitle");
+    title->setTextFormat(Qt::PlainText);
+    title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto *project = new QLabel;
+    project->setObjectName("workspaceProjectTitle");
+    project->setTextFormat(Qt::PlainText);
+    project->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto *identity = new QWidget;
+    auto *identityColumn = new QVBoxLayout(identity);
+    identityColumn->setContentsMargins(5,0,2,0);
+    identityColumn->setSpacing(0);
+    identityColumn->addWidget(title);
+    identityColumn->addWidget(project);
+    identity->setMinimumWidth(108);
+    identity->setMaximumWidth(290);
+    row->addWidget(identity, 1);
+
+    auto *workspaces = new QWidget;
+    workspaces->setObjectName("workspaceNavigation");
+    auto *nav = new QHBoxLayout(workspaces);
+    nav->setContentsMargins(3,3,3,3);
+    nav->setSpacing(2);
+    auto *group = new QButtonGroup(workspaces);
+    const QStringList labels{tr("Model"), tr("Mesh"), tr("Physics"), tr("Study"), tr("Results")};
+    const QList<const char *> names{"workspaceModel", "workspaceMesh", "workspacePhysics", "workspaceStudy", "workspaceResults"};
+    for (int i = 0; i < labels.size(); ++i)
+    {
+        auto *item = button(labels[i], names[i]);
+        item->setCheckable(true);
+        group->addButton(item, i);
+        nav->addWidget(item);
+    }
+    row->addStretch(1);
+    row->addWidget(workspaces);
+    row->addStretch(1);
+
+#if RANGE_ENABLE_AGENT
+    auto *assistant = button(tr("Assistant"), "workspaceAssistant");
+    connect(assistant, &QToolButton::clicked, assistantDock, [assistantDock, propertiesDock] {
+        if (assistantDock->isVisible())
+        {
+            assistantDock->hide();
+            propertiesDock->show();
+            propertiesDock->raise();
+        }
+        else
+        {
+            assistantDock->show();
+            assistantDock->raise();
+        }
+    });
+    row->addWidget(assistant);
+#endif
+    auto *theme = button(tr("Theme"), "workspaceTheme");
+    auto *themes = new QMenu(theme);
+    auto *themeGroup = new QActionGroup(themes);
+    for (const auto scheme : RApplicationSettings::getColorSchemes())
+    {
+        auto *action = themes->addAction(RStyle::colorSchemeToText(scheme));
+        action->setCheckable(true);
+        action->setData(int(scheme));
+        themeGroup->addAction(action);
+        connect(action, &QAction::triggered, this, [this, scheme] { applicationSettings->setColorScheme(scheme); });
+    }
+    connect(themes, &QMenu::aboutToShow, this, [this, themeGroup] {
+        for (auto *action : themeGroup->actions())
+            action->setChecked(action->data().toInt() == int(applicationSettings->getColorScheme()));
+    });
+    theme->setMenu(themes);
+    theme->setPopupMode(QToolButton::InstantPopup);
+    row->addWidget(theme);
+
+    auto *primary = button(tr("Check and solve"), "workspacePrimaryAction");
+    auto *solve = button(tr("Check and solve"), "workspaceSolve");
+    auto *exportCsv = button(tr("Export CSV"), "workspaceExportCsv");
+    auto *curveView = workflow->curveWorkspace();
+    connect(exportCsv, &QToolButton::clicked, curveView, &SeriesWorkbenchWidget::requestRawExport);
+    exportCsv->hide();
+    auto *exportControlCsv = button(tr("Export CSV"), "workspaceExportControlCsv");
+    auto *controlComparison = new PiezoComparisonWidget(centralTabWidget);
+    controlComparison->hide();
+    exportControlCsv->hide();
+    exportControlCsv->setEnabled(controlComparison->canExport());
+    connect(exportControlCsv,&QToolButton::clicked,controlComparison,&PiezoComparisonWidget::requestExport);
+    connect(controlComparison,&PiezoComparisonWidget::exportAvailabilityChanged,
+            exportControlCsv,&QToolButton::setEnabled);
+    auto *exports = new QMenu(primary);
+    exports->addAction(tr("Save viewport image…"), this, [this] {
+        auto *modelWindow = qobject_cast<SubWindow *>(centralTabWidget->getMdiArea()->activeSubWindow());
+        if (modelWindow) modelWindow->onScreenshot();
+    });
+    exports->addAction(this->actionList->getAction(Action::ACTION_REPORT_CREATE_REPORT));
+    primary->setText(tr("Export"));
+    primary->setMenu(exports);
+    primary->setPopupMode(QToolButton::InstantPopup);
+    auto *solveAction = this->actionList->getAction(Action::ACTION_SOLVER_START);
+    connect(solve, &QToolButton::clicked, this, [group, solveAction] {
+        group->button(StudyWorkspace)->click();
+        solveAction->trigger();
+    });
+    connect(solveAction, &QAction::changed, solve, [solve, solveAction] { solve->setEnabled(solveAction->isEnabled()); });
+    solve->setEnabled(solveAction->isEnabled());
+    row->addWidget(solve);
+    row->addWidget(primary);
+    row->addWidget(exportCsv);
+    row->addWidget(exportControlCsv);
+
+    auto *toolbar = findChild<QToolBar *>("workspaceToolBar");
+    toolbar->addWidget(header);
+
+    auto *routes = new QStackedWidget;
+    routes->setObjectName("workspaceContext");
+    routes->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    static_cast<QVBoxLayout *>(centralTabWidget->layout())->insertWidget(0,routes);
+
+    const auto revealPage = [propertiesDock, propertyPages](const QString &objectName) {
+        for (int index = 0; index < propertyPages->count(); ++index)
+        {
+            if (propertyPages->widget(index)->objectName() != objectName) continue;
+            propertyPages->setCurrentIndex(index);
+            propertiesDock->show();
+            propertiesDock->raise();
+            break;
+        }
+    };
+    auto *heading = new QLabel(propertiesDock);
+    heading->setObjectName("workspacePropertiesHeading");
+    heading->setMinimumHeight(35);
+    propertiesDock->setTitleBarWidget(heading);
+    connect(propertyPages, &QTabWidget::currentChanged, heading, [heading, propertyPages](int index) {
+        heading->setText(index >= 0 ? propertyPages->tabText(index) : QString());
+    });
+    heading->setText(propertyPages->tabText(propertyPages->currentIndex()));
+
+    auto *records = qobject_cast<ModelRecordsSelector *>(recordsTab);
+    records->setTimelineOnly(true);
+    auto *animationProperties = new QScrollArea;
+    animationProperties->setObjectName("animationPropertiesScroll");
+    animationProperties->setFrameShape(QFrame::NoFrame);
+    animationProperties->setWidgetResizable(true);
+    animationProperties->setWidget(records->createAnimationProperties());
+    propertyPages->addTab(animationProperties,tr("Animation properties"));
+    const auto leaveCurves = [this, curveView, workflow, exportCsv, exportControlCsv, controlComparison] {
+        if (!exportCsv->isHidden())
+        {
+            centralTabWidget->removeWorkspaceView(curveView);
+            curveView->setWorkspacePresentation(false);
+            workflow->restoreCurveComparison();
+            exportCsv->hide();
+        }
+        if (!exportControlCsv->isHidden())
+        {
+            centralTabWidget->removeWorkspaceView(controlComparison);
+            exportControlCsv->hide();
+        }
+    };
+    const auto openWorkflow = [this, workflowDock, workflow](void (WorkflowWidget::*showPage)()) {
+        workflowDock->show();
+        workflowDock->raise();
+        resizeDocks({workflowDock}, {300}, Qt::Vertical);
+        (workflow->*showPage)();
+    };
+
+    auto *controlSummary = new QWidget;
+    controlSummary->setObjectName("piezoSummary");
+    auto *controlLayout = new QVBoxLayout(controlSummary);
+    auto *controlSource = new QLabel;
+    controlSource->setWordWrap(true);
+    controlSource->setTextFormat(Qt::PlainText);
+    controlLayout->addWidget(controlSource);
+    auto *controlSettings = new QWidget;
+    auto *controlForm = new QFormLayout(controlSettings);
+    controlForm->setContentsMargins(0,0,0,0);
+    controlForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    const auto controlField = [controlForm](const QString &name) {
+        auto *value = new QLabel;
+        value->setWordWrap(true);
+        value->setTextFormat(Qt::PlainText);
+        controlForm->addRow(name,value);
+        return value;
+    };
+    auto *controlMethod = controlField(tr("Controller"));
+    auto *controlPrediction = controlField(tr("Predictor"));
+    auto *controlResponse = controlField(tr("Response"));
+    auto *controlFeedback = controlField(tr("Feedback"));
+    auto *feStep = controlField(tr("FE step"));
+    auto *controlPeriod = controlField(tr("Control period"));
+    auto *controlHorizon = controlField(tr("Prediction / moves"));
+    auto *controlPorts = controlField(tr("Electrodes"));
+    controlLayout->addWidget(controlSettings);
+    auto *editControl = new QPushButton(tr("Edit experiment…"),controlSummary);
+    controlLayout->addWidget(editControl);
+    controlLayout->addStretch();
+    auto *summaryScroll = new QScrollArea;
+    summaryScroll->setObjectName("piezoSummaryScroll");
+    summaryScroll->setFrameShape(QFrame::NoFrame);
+    summaryScroll->setWidgetResizable(true);
+    summaryScroll->setWidget(controlSummary);
+    propertyPages->addTab(summaryScroll,tr("Piezo control"));
+    connect(editControl, &QPushButton::clicked, this, [=] { openWorkflow(&WorkflowWidget::showPiezoControl); });
+
+    const auto refreshControl = [=, this] {
+        if (propertyPages->currentWidget() != summaryScroll) return;
+        const auto selected = session->getSelectedModelIDs();
+        const bool hasDocument = selected.size() == 1;
+        const auto recipe = hasDocument ? RPiezoExperimentService::recipeFromModel(session->getModel(selected.first()))
+                                        : QJsonObject();
+        controlSettings->setVisible(!recipe.isEmpty());
+        editControl->setEnabled(hasDocument);
+        if (recipe.isEmpty())
+        {
+            controlSource->setText(hasDocument ? tr("This model has no saved piezo experiment.")
+                                               : tr("Select one model to inspect piezo control."));
+            return;
+        }
+
+        controlSource->setText(tr("Saved experiment · %1").arg(session->getModel(selected.first()).getName()));
+        const auto controller = recipe.value("controller").toObject();
+        const auto kind = controller.value("kind").toString();
+        const bool mpc = kind == "MPC";
+        const bool reducedController = mpc || kind == "LQR";
+        const auto modes = recipe.value("design").toObject().value("modeIndices").toArray().size();
+        controlMethod->setText(kind == "none" ? tr("Uncontrolled") : kind);
+        controlPrediction->setText(reducedController
+            ? (modes ? tr("Modal design · %1 retained").arg(modes) : tr("Modal design · automatic modes"))
+            : tr("—"));
+        controlResponse->setText(tr("Full finite element"));
+        const auto stateSource = controller.value("stateSource").toString();
+        controlFeedback->setText(kind == "none" ? tr("—")
+            : stateSource == "sensor_only" || kind == "external" ? tr("Selected sensor signals")
+            : tr("FE state projection"));
+        const double dt = recipe.value("dt").toDouble();
+        feStep->setText(tr("%1 ms").arg(QLocale().toString(dt * 1000.,'g',6)));
+        controlPeriod->setText(kind == "none" ? tr("—")
+            : tr("%1 ms").arg(QLocale().toString(dt * 1000. * controller.value("controlEveryFESteps").toInt(1),'g',6)));
+        const int prediction = controller.value("horizon").toInt();
+        controlHorizon->setText(mpc ? tr("%1 / %2").arg(prediction)
+            .arg(controller.value("controlHorizon").toInt(prediction)) : tr("—"));
+        QStringList ports;
+        for (const auto &entry : recipe.value("ports").toArray())
+        {
+            const auto port = entry.toObject();
+            ports.append(port.value("portId").toString());
+        }
+        controlPorts->setText(ports.join(", "));
+    };
+    connect(propertyPages,&QTabWidget::currentChanged,this,refreshControl);
+    connect(session,&Session::modelSelectionChanged,this,refreshControl);
+    connect(session,&Session::problemChanged,this,refreshControl);
+
+    const auto addRoute = [routes] {
+        auto *page = new QWidget;
+        auto *layout = new QHBoxLayout(page);
+        layout->setContentsMargins(8,3,8,3);
+        layout->setSpacing(4);
+        layout->addStretch();
+        routes->addWidget(page);
+        return layout;
+    };
+    const auto shortcut = [button](QHBoxLayout *layout, const QString &name, const auto &slot) {
+        auto *item = button(name);
+        layout->insertWidget(layout->count() - 1,item);
+        QObject::connect(item,&QToolButton::clicked,item,slot);
+        return item;
+    };
+    const auto property = [&](QHBoxLayout *layout, const QString &name, const QString &page) {
+        return shortcut(layout,name,[=] { revealPage(page); });
+    };
+
+    auto *model = addRoute();
+    shortcut(model,tr("Open…"),[this] { actionList->getAction(Action::ACTION_MODEL_OPEN)->trigger(); });
+    shortcut(model,tr("Documents"),[this, modelPages] {
+        modelPages->setCurrentWidget(modelPages->findChild<QScrollArea *>("documentsTabScroll"));
+        workspaceModelDock->show();
+        workspaceModelDock->raise();
+    });
+    property(model,tr("Geometry"),"geometryPropertiesScroll");
+    property(model,tr("Materials"),"materialTabScroll");
+    property(model,tr("Display"),"displayPropertiesScroll");
+
+    auto *mesh = addRoute();
+    shortcut(mesh,tr("Generate tetrahedra"),[this] {
+        actionList->getAction(Action::ACTION_GEOMETRY_VOLUME_GENERATE_TETRAHEDRA)->trigger();
+    });
+    shortcut(mesh,tr("Mesh candidates"),[=] { openWorkflow(&WorkflowWidget::showMeshCandidates); });
+    property(mesh,tr("Display"),"displayPropertiesScroll");
+
+    auto *physics = addRoute();
+    property(physics,tr("Boundary conditions"),"boundaryConditionsTabScroll");
+    property(physics,tr("Initial"),"initialConditionsTabScroll");
+    property(physics,tr("Environment"),"environmentConditionsTabScroll");
+    property(physics,tr("Piezo control"),"piezoSummaryScroll");
+
+    auto *study = addRoute();
+    property(study,tr("Analysis setup"),"problemTabScroll");
+    shortcut(study,tr("Solver settings"),[this] { actionList->getAction(Action::ACTION_PROBLEM_SOLVER_SETUP)->trigger(); });
+    shortcut(study,tr("Jobs"),[=] { openWorkflow(&WorkflowWidget::showDocumentResults); });
+
+    auto *results = addRoute();
+    const auto contours = [=] {
+        leaveCurves();
+        primary->show();
+        workflowDock->hide();
+        records->hide();
+        revealPage("resultsTabScroll");
+    };
+    auto *resultModes = new QButtonGroup(results->parentWidget());
+    auto *contourButton = shortcut(results,tr("Contours"),contours);
+    auto *animationButton = shortcut(results,tr("Animation"),[=] {
+        leaveCurves();
+        primary->show();
+        workflowDock->hide();
+        revealPage("animationPropertiesScroll");
+        records->show();
+    });
+    auto *curvesButton = shortcut(results,tr("Curves"),[=, this] {
+        leaveCurves();
+        workflowDock->hide();
+        records->hide();
+        propertiesDock->hide();
+        workflow->detachCurveComparison();
+        curveView->setWorkspacePresentation(true);
+        centralTabWidget->showWorkspaceView(curveView);
+        primary->hide();
+        exportCsv->show();
+    });
+    auto *controlComparisonButton = shortcut(results,tr("Control comparison"),[=, this] {
+        leaveCurves();
+        workflowDock->hide();
+        records->hide();
+        propertiesDock->hide();
+        centralTabWidget->showWorkspaceView(controlComparison);
+        primary->hide();
+        exportControlCsv->show();
+    });
+    for (auto *mode : {contourButton, animationButton, curvesButton, controlComparisonButton})
+    {
+        mode->setCheckable(true);
+        resultModes->addButton(mode);
+    }
+    contourButton->setChecked(true);
+    animationButton->setObjectName("workspaceAnimation");
+    curvesButton->setObjectName("workspaceCurves");
+    controlComparisonButton->setObjectName("workspaceControlComparison");
+    auto *more = button(tr("More"));
+    more->setObjectName("workspaceResultTools");
+    auto *resultTools = new QMenu(more);
+    resultTools->addAction(tr("Native job results"), this, [=] { openWorkflow(&WorkflowWidget::showDocumentResults); });
+    for (const auto item : {Action::ACTION_REPORT_MONITORING_POINT_GRAPH,
+                            Action::ACTION_GEOMETRY_CUT_CREATE, Action::ACTION_GEOMETRY_ISO_CREATE})
+        resultTools->addAction(this->actionList->getAction(item));
+    more->setPopupMode(QToolButton::InstantPopup);
+    more->setMenu(resultTools);
+    results->insertWidget(results->count()-1,more);
+
+    const auto activate = [=](int index) {
+        leaveCurves();
+        routes->setCurrentIndex(index);
+        records->hide();
+        workflowDock->hide();
+        solve->setVisible(index != ResultsWorkspace);
+        primary->setVisible(index == ResultsWorkspace);
+        const QStringList defaults{"geometryPropertiesScroll", "displayPropertiesScroll",
+                                   "boundaryConditionsTabScroll", "problemTabScroll", "resultsTabScroll"};
+        revealPage(defaults.at(index));
+        if (index == ResultsWorkspace)
+            contourButton->setChecked(true);
+    };
+    connect(group,&QButtonGroup::idClicked,this,activate);
+    connect(curveView->plotWidget(), &SeriesPlotWidget::fullExportAvailabilityChanged,
+            exportCsv, &QToolButton::setEnabled);
+    exportCsv->setEnabled(curveView->canExportRaw());
+    group->button(ModelWorkspace)->setChecked(true);
+    activate(ModelWorkspace);
+    connect(session, &Session::solverResultAvailable, this,
+            [this, group](const QString &documentId, quint64, const QString &, bool applied) {
+        if (!applied || group->checkedId() != StudyWorkspace) return;
+        const auto selected = session->getSelectedModelIDs();
+        if (selected.size() == 1 && selected.first() == session->findModelByCommandIdentity(documentId))
+            group->button(ResultsWorkspace)->click();
+    });
+
+    const auto updateIdentity = [this, title, project] {
+        const auto selected = session->getSelectedModelIDs();
+        const QString caption = selected.size() == 1 ? session->getModel(selected.first()).getName()
+            : selected.isEmpty() ? tr("Range FEA") : tr("%1 selected models").arg(selected.size());
+        title->setText(caption);
+        title->setToolTip(caption);
+        const QString path = session->projectWorkspace();
+        const QString location = path.isEmpty() ? tr("Model workspace") : QFileInfo(path).fileName();
+        project->setText(location);
+        project->setToolTip(path);
+    };
+    connect(session,&Session::modelSelectionChanged,this,updateIdentity);
+    connect(session,&Session::modelRenamed,this,updateIdentity);
+    connect(session,&Session::modelAdded,this,updateIdentity);
+    connect(session,&Session::modelRemoved,this,updateIdentity);
+    updateIdentity();
+
+    int statusPosition = 0;
+    const auto statusButton = [&](const QString &label, const auto &slot) {
+        auto *item = button(label);
+        statusBar()->insertWidget(statusPosition++,item);
+        connect(item,&QToolButton::clicked,this,slot);
+        return item;
+    };
+    statusButton(tr("Tasks"),[=] {
+        if (workflowDock->isVisible()) workflowDock->hide();
+        else openWorkflow(&WorkflowWidget::showDocumentResults);
+    });
+    statusButton(tr("Diagnostics"),[this] { centralTabWidget->showOutput(CentralTabWidget::PickDetails); });
+    statusButton(tr("Log"),[this] { centralTabWidget->showOutput(CentralTabWidget::ApplicationOutput); });
+    auto *stopAction = this->actionList->getAction(Action::ACTION_SOLVER_STOP);
+    auto *stop = statusButton(tr("Stop solve"),[stopAction] { stopAction->trigger(); });
+    auto &solver = SolverManager::getInstance();
+    const auto refreshStop = [stop, stopAction, &solver] {
+        stop->setVisible(stopAction->isEnabled() && solver.getNRunning() > 0);
+    };
+    connect(stopAction,&QAction::changed,stop,refreshStop);
+    connect(&solver,&SolverManager::jobStarted,stop,refreshStop,Qt::QueuedConnection);
+    connect(&solver,&SolverManager::jobFinished,stop,refreshStop,Qt::QueuedConnection);
+    connect(&solver,&SolverManager::jobFailed,stop,refreshStop,Qt::QueuedConnection);
+    refreshStop();
+
+    const auto refreshTheme = [this] { QTimer::singleShot(0,this,&MainWindow::applyWorkspaceTheme); };
+    connect(applicationSettings,&RApplicationSettings::colorSchemeChanged,this,refreshTheme);
+    connect(QGuiApplication::styleHints(),&QStyleHints::colorSchemeChanged,this,refreshTheme);
+    this->applyWorkspaceTheme();
+}
+
+void MainWindow::applyWorkspaceTheme()
+{
+    const Qt::ColorScheme configured = applicationSettings->getColorScheme();
+    const auto effective = configured == Qt::ColorScheme::Unknown
+        ? QGuiApplication::styleHints()->colorScheme() : configured;
+    const bool dark = effective == Qt::ColorScheme::Dark
+        || (effective == Qt::ColorScheme::Unknown && QApplication::palette().window().color().lightness() < 128);
+
+    const QString panel = dark ? "#202A36" : "#FFFFFF";
+    const QString surface = dark ? "#26323F" : "#F6F8FA";
+    const QString viewport = dark ? "#19232D" : "#F2F6F8";
+    const QString border = dark ? "#374655" : "#DCE3E9";
+    const QString text = dark ? "#E9F0F7" : "#182738";
+    const QString muted = dark ? "#AFBECE" : "#526377";
+    const QString accent = dark ? "#A8C9FF" : "#235AAB";
+    const QString selection = dark ? "#2B405E" : "#EAF2FE";
+    const QString onAccent = dark ? "#132946" : "#FFFFFF";
+
+    auto palette = QApplication::palette();
+    palette.setColor(QPalette::Window,surface);
+    palette.setColor(QPalette::Base,panel);
+    palette.setColor(QPalette::AlternateBase,surface);
+    palette.setColor(QPalette::Button,panel);
+    palette.setColor(QPalette::WindowText,text);
+    palette.setColor(QPalette::Text,text);
+    palette.setColor(QPalette::ButtonText,text);
+    palette.setColor(QPalette::Highlight,selection);
+    palette.setColor(QPalette::HighlightedText,text);
+    this->setPalette(palette);
+    this->centralTabWidget->getMdiArea()->setBackground(QBrush(QColor(viewport)));
+    this->setStyleSheet(QStringLiteral(R"(
+        MainWindow { background: %1; color: %5; }
+        MainWindow::separator { background: %4; width: 1px; height: 1px; }
+        QMenuBar, QStatusBar, QToolBar#workspaceToolBar, #workspaceHeader, #workspaceContext,
+        #workspaceModelPages, #workspacePropertiesPages { background: %2; color: %5; }
+        QToolBar#workspaceToolBar, #workspaceContext { border: 0; border-bottom: 1px solid %4; }
+        QStatusBar { border-top: 1px solid %4; }
+        QStatusBar::item { border: 0; }
+        QMdiArea#mdiArea { background: %3; }
+        #workspaceDocumentTitle { font-size: 17px; font-weight: 600; color: %5; }
+        #workspaceProjectTitle { font-size: 11px; color: %6; }
+        #workspacePropertiesHeading { padding-left: 12px; color: %5; background: %2;
+                                      font-weight: 600; border-bottom: 1px solid %4; }
+        #workspaceNavigation { background: %1; border: 1px solid %4; border-radius: 6px; }
+        #workspaceHeader QToolButton, #workspaceContext QToolButton, QStatusBar QToolButton {
+            border: 1px solid transparent; border-radius: 4px; padding: 4px 8px; min-height: 18px; color: %5;
+        }
+        #workspaceHeader QToolButton:hover, #workspaceContext QToolButton:hover, QStatusBar QToolButton:hover {
+            background: %8;
+        }
+        #workspaceHeader QToolButton:checked, #workspaceContext QToolButton:checked {
+            color: %7; background: %8; border-bottom-color: %7; font-weight: 600;
+        }
+        #workspaceHeader QToolButton:focus, #workspaceContext QToolButton:focus, QStatusBar QToolButton:focus {
+            border-color: %7;
+        }
+        #workspaceHeader QToolButton#workspacePrimaryAction, #workspaceHeader QToolButton#workspaceSolve,
+        #workspaceHeader QToolButton#workspaceExportCsv, #workspaceHeader QToolButton#workspaceExportControlCsv {
+            color: %9; background: %7; font-weight: 600; padding-right: 14px; padding-left: 14px;
+        }
+        #workspaceHeader QToolButton:disabled { color: %6; background: %1; border-color: %4; font-weight: normal; }
+        #workspaceHeader QToolButton#workspaceSolve:disabled, #workspaceHeader QToolButton#workspaceExportCsv:disabled,
+        #workspaceHeader QToolButton#workspaceExportControlCsv:disabled {
+            color: %6; background: %1; border-color: %4;
+        }
+        QTabWidget::pane { border: 0; }
+        QTreeWidget#workspaceModelTree { background: %2; border: 0; }
+        QTreeWidget#workspaceModelTree::item { min-height: 27px; }
+        QTreeWidget::item:selected { background: %8; color: %5; }
+        QTabBar::tab { background: %2; color: %6; border-bottom: 2px solid transparent; padding: 6px 10px; }
+        QTabBar::tab:selected { color: %7; border-bottom-color: %7; }
+        QLineEdit, QAbstractSpinBox, QComboBox { border: 1px solid %4; border-radius: 4px; padding: 3px; }
+        QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus { border-color: %7; }
+        QToolTip { background: %2; color: %5; border: 1px solid %4; }
+    )").arg(surface,panel,viewport,border,text,muted,accent,selection,onAccent));
+}
+
+void MainWindow::resizeEvent(QResizeEvent *event)
+{
+    QMainWindow::resizeEvent(event);
+    if (!workspaceModelDock) return;
+    const bool compact = event->size().width() < compactWorkspaceWidth;
+    if (compact == compactWorkspace) return;
+    compactWorkspace = compact;
+    workspaceModelDock->setVisible(!compact);
+    if (auto *properties = findChild<QDockWidget *>("solverDock"))
+        resizeDocks({workspaceModelDock, properties}, {224, compact ? 264 : 294}, Qt::Horizontal);
 }
 
 void MainWindow::showTransformGeometryWidget()
@@ -631,8 +1160,9 @@ void MainWindow::createMenus()
         ProjectDocumentsDialog dialog(*session, this);
         if ((onlyIfPopulated && !dialog.hasDocuments()) || dialog.exec() != QDialog::Accepted) return;
 
+        if (auto *model = findChild<QToolButton *>("workspaceModel")) model->click();
         auto *area = this->centralTabWidget->getMdiArea();
-        this->centralTabWidget->setCurrentWidget(area);
+        this->centralTabWidget->closeOutput();
         const auto selected = session->getSelectedModelIDs();
         if (selected.size() != 1) return;
         if (!this->modelSubWindows->windowExists(selected.first()))
@@ -899,6 +1429,9 @@ void MainWindow::createToolBars()
 
     auto *workspaceToolbar = new QToolBar(tr("Workspaces"), this);
     workspaceToolbar->setObjectName("workspaceToolBar");
+    workspaceToolbar->setMovable(false);
+    workspaceToolbar->setFloatable(false);
+    workspaceToolbar->setAllowedAreas(Qt::TopToolBarArea);
     this->addToolBar(Qt::TopToolBarArea, workspaceToolbar);
 
     this->addToolBarBreak();
@@ -978,13 +1511,10 @@ QWidget *MainWindow::createModelTab()
 {
     R_LOG_TRACE;
 
-    QSplitter *splitter = new QSplitter;
-    splitter->setOpaqueResize(false);
-    splitter->setOrientation(Qt::Vertical);
-    splitter->setChildrenCollapsible(false);
-
-    //! Model tree.
-    this->modelManagerTree = new ModelTree(this->actionList,splitter);
+    this->modelManagerTree = new ModelTree(this->actionList);
+    this->modelManagerTree->setObjectName("workspaceModelTree");
+    this->modelManagerTree->setHeaderHidden(true);
+    this->modelManagerTree->setIndentation(14);
     connect(this->modelManagerTree, &QTreeWidget::itemSelectionChanged, this, [this] {
         const auto selected = this->modelManagerTree->getSelectedModelIDs();
         if (selected.size() != 1) return;
@@ -1001,19 +1531,7 @@ QWidget *MainWindow::createModelTab()
         }
     });
 
-    //! Model display properties tree.
-    ModelEntityDisplayPropertiesTree *treeModelDisplayProperties = new ModelEntityDisplayPropertiesTree;
-    splitter->addWidget(treeModelDisplayProperties);
-
-    //! Model geometric properties tree.
-    ModelEntityGeometricPropertiesTree *treeModelGeometricProperties = new ModelEntityGeometricPropertiesTree;
-    splitter->addWidget(treeModelGeometricProperties);
-
-    splitter->setStretchFactor(0,10);
-    splitter->setStretchFactor(1,4);
-    splitter->setStretchFactor(2,1);
-
-    return splitter;
+    return this->modelManagerTree;
 }
 
 QWidget *MainWindow::createDocumentTab()
@@ -1051,15 +1569,42 @@ QWidget *MainWindow::createBcTab()
     splitter->setChildrenCollapsible(false);
 
     BCManagerTree *treeBcList = new BCManagerTree(splitter);
+    treeBcList->setMaximumHeight(155);
 
-    BCTree *treeBc = new BCTree(splitter);
+    auto *editor = new QWidget(splitter);
+    auto *editorLayout = new QVBoxLayout(editor);
+    editorLayout->setContentsMargins(0,0,0,0);
+    auto *scope = new QLabel(tr("Select a condition to inspect its scope."), editor);
+    scope->setTextFormat(Qt::PlainText);
+    scope->setWordWrap(true);
+    editorLayout->addWidget(scope);
+    auto *treeBc = new BCTree(editor);
+    treeBc->header()->setSectionResizeMode(0,QHeaderView::Stretch);
+    treeBc->header()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
+    treeBc->header()->setSectionResizeMode(2,QHeaderView::ResizeToContents);
+    editorLayout->addWidget(treeBc);
+    connect(treeBc,&BCTree::scopeChanged,scope,[scope](const QString &value) {
+        scope->setText(value.isEmpty() ? tr("Select a condition to inspect its scope.")
+                                       : tr("Applied to %1").arg(value));
+    });
 
     QObject::connect(treeBcList,
                      &BCManagerTree::bcSelected,
                      treeBc,
                      &BCTree::onBcSelected);
 
-    return splitter;
+    auto *page = new QWidget;
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(9,9,9,9);
+    auto *available = new QCheckBox(tr("Show available conditions"), page);
+    available->setToolTip(tr("Select the regions in the model tree to see conditions that can be added."));
+    connect(available, &QCheckBox::toggled, treeBcList, [treeBcList](bool all) {
+        treeBcList->setAppliedOnly(!all);
+    });
+    treeBcList->setAppliedOnly(true);
+    layout->addWidget(available);
+    layout->addWidget(splitter,1);
+    return page;
 }
 
 QWidget *MainWindow::createIcTab()
@@ -1180,7 +1725,7 @@ void MainWindow::writeSettings() const
     R_LOG_TRACE_IN;
     // Main window
     this->applicationSettings->setValue("mainWindow/geometry", this->saveGeometry());
-    this->applicationSettings->setValue("mainWindow/windowState", this->saveState());
+    this->applicationSettings->setValue("mainWindow/workspaceState", this->saveState(2));
     // Session
     QString sessionFileName = this->session->getFileName();
     if (sessionFileName.isEmpty())

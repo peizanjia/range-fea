@@ -1,4 +1,6 @@
 #include "gl_element.h"
+#include <cmath>
+#include <algorithm>
 #include "gl_simplex_point.h"
 #include "gl_simplex_segment.h"
 #include "gl_simplex_polygon.h"
@@ -92,6 +94,7 @@ GLElementPrecomputedData GLElement::precompute() const
     {
         std::vector<RR3Vector> dispValues;
         this->findDisplacementNodeValues(this->elementID, *this->pDisplacementVariable, dispValues);
+        this->applyDisplayDisplacementMultiplier(dispValues);
         if (dispValues.size() == nn)
         {
             for (uint i = 0; i < nn; i++)
@@ -158,7 +161,9 @@ void GLElement::drawFromPrecomputed(const GLElementPrecomputedData &data)
             break;
         }
         case R_ELEMENT_TRUSS1:
+        case R_ELEMENT_BEAM1:
         {
+            this->drawLayeredBeamSection(data.nodes, data.textureCoords, data.color, data.drawMask);
             GLSimplexSegment segment(this->getGLWidget(), data.nodes, data.lineCrossArea);
             if (!data.textureCoords.empty())
             {
@@ -221,6 +226,7 @@ void GLElement::draw()
             this->drawPoint();
             break;
         case R_ELEMENT_TRUSS1:
+        case R_ELEMENT_BEAM1:
             this->drawLine();
             break;
         case R_ELEMENT_TRI1:
@@ -246,6 +252,7 @@ void GLElement::drawPoint()
     if (validDisplacementValues)
     {
         this->findDisplacementNodeValues(this->elementID,*this->pDisplacementVariable,displacementValues);
+        this->applyDisplayDisplacementMultiplier(displacementValues);
     }
 
     if (validDisplacementValues && displacementValues.size() == this->size())
@@ -307,6 +314,78 @@ void GLElement::drawPoint()
     point.paint();
 }
 
+void GLElement::drawLayeredBeamSection(const std::vector<RR3Vector> &nodes,
+                                      const std::vector<double> &textureCoordinates,
+                                      const QColor &color, int drawMask)
+{
+    if (this->getType() != R_ELEMENT_BEAM1 || nodes.size() != 2 || !this->pModel)
+        return;
+    const auto &setup = this->pModel->getProblemSetup().getStructuralPiezoLayeredSetup();
+    if (!setup.enabled || setup.family != RStructuralPiezoLayeredModelFamily::PlanarBeam)
+        return;
+    const uint physicalId = this->pModel->getElementPhysicalId(this->elementID);
+    const auto member = std::find_if(setup.members.begin(), setup.members.end(),
+        [physicalId](const auto &candidate) { return candidate.physicalElementId == physicalId; });
+    if (member == setup.members.end())
+        return;
+
+    // Display section dimensions exactly as saved. Only endpoint translations
+    // are available in this rendering path; the material frame stays fixed.
+    const RR3Vector ey(setup.frame.ey[0], setup.frame.ey[1], setup.frame.ey[2]);
+    const RR3Vector ez(setup.frame.ez[0], setup.frame.ez[1], setup.frame.ez[2]);
+    const int faces[6][4] = {{0,3,2,1}, {4,5,6,7}, {0,1,5,4},
+                             {1,2,6,5}, {2,3,7,6}, {3,0,4,7}};
+    for (const auto &layer : member->layers)
+    {
+        if (!std::isfinite(layer.width) || !std::isfinite(layer.lowerZ)
+            || !std::isfinite(layer.upperZ) || layer.width <= 0 || layer.upperZ <= layer.lowerZ)
+            continue;
+        bool validCoverage = true;
+        for (double value : layer.coverage)
+            validCoverage = validCoverage && std::isfinite(value) && value >= -1 && value <= 1;
+        if (!validCoverage || layer.coverage[0] >= layer.coverage[1]
+            || layer.coverage[2] >= layer.coverage[3])
+            continue;
+        std::vector<RR3Vector> corners(8);
+        double fractions[8];
+        for (int end = 0; end < 2; ++end)
+        {
+            const double fraction = (layer.coverage[end] + 1.0) / 2.0;
+            RR3Vector center;
+            for (uint axis = 0; axis < 3; ++axis)
+                center[axis] = nodes[0][axis]*(1.0-fraction) + nodes[1][axis]*fraction;
+            for (int corner = 0; corner < 4; ++corner)
+            {
+                const double y = layer.width * layer.coverage[2 + (corner == 1 || corner == 2)] / 2.0;
+                const double z = corner < 2 ? layer.lowerZ : layer.upperZ;
+                for (uint axis = 0; axis < 3; ++axis)
+                    corners[4*end + corner][axis] = center[axis] + ey[axis]*y + ez[axis]*z;
+                fractions[4*end + corner] = fraction;
+            }
+        }
+        const QColor layerColor = layer.portId.isEmpty() ? color : QColor(190,145,67);
+        for (const auto &face : faces)
+        {
+            std::vector<RR3Vector> faceNodes;
+            std::vector<double> faceTexture;
+            for (int index : face)
+            {
+                faceNodes.push_back(corners[index]);
+                if (textureCoordinates.size() == 2)
+                    faceTexture.push_back(textureCoordinates[0]*(1.0-fractions[index])
+                                          + textureCoordinates[1]*fractions[index]);
+            }
+            GLSimplexPolygon polygon(this->getGLWidget(), faceNodes, 0.0);
+            polygon.setTwoSidedFace(true);
+            polygon.setDrawType(drawMask & (GLSimplex::Normal | GLSimplex::Wired | GLSimplex::ElementEdges));
+            polygon.setColor(layerColor);
+            if (!faceTexture.empty())
+                polygon.setNodeTextureCoordinates(faceTexture);
+            polygon.paint();
+        }
+    }
+}
+
 void GLElement::drawLine()
 {
     RNode node1 = this->pModel->getNode(this->getNodeId(0));
@@ -317,6 +396,7 @@ void GLElement::drawLine()
     if (validDisplacementValues)
     {
         this->findDisplacementNodeValues(this->elementID,*this->pDisplacementVariable,displacementValues);
+        this->applyDisplayDisplacementMultiplier(displacementValues);
     }
 
     if (validDisplacementValues && displacementValues.size() == this->size())
@@ -375,6 +455,13 @@ void GLElement::drawLine()
             break;
         }
     }
+    if (this->getDrawMode() == GL_ELEMENT_DRAW_NORMAL)
+    {
+        std::vector<double> textureCoordinates;
+        if (this->pScalarVariable)
+            this->findScalarNodeValues(this->elementID, *this->pScalarVariable, textureCoordinates);
+        this->drawLayeredBeamSection(nodes, textureCoordinates, this->color, drawMask);
+    }
     segment.setDrawType(drawMask);
     segment.setColor(this->color);
     segment.paint();
@@ -391,6 +478,7 @@ void GLElement::drawTriangle()
     if (validDisplacementValues)
     {
         this->findDisplacementNodeValues(this->elementID,*this->pDisplacementVariable,displacementValues);
+        this->applyDisplayDisplacementMultiplier(displacementValues);
     }
 
     if (validDisplacementValues && displacementValues.size() == this->size())
@@ -469,6 +557,7 @@ void GLElement::drawQuadrilateral()
     if (validDisplacementValues)
     {
         this->findDisplacementNodeValues(this->elementID,*this->pDisplacementVariable,displacementValues);
+        this->applyDisplayDisplacementMultiplier(displacementValues);
     }
 
     if (validDisplacementValues && displacementValues.size() == this->size())
@@ -549,6 +638,7 @@ void GLElement::drawTetrahedra()
     if (validDisplacementValues)
     {
         this->findDisplacementNodeValues(this->elementID,*this->pDisplacementVariable,displacementValues);
+        this->applyDisplayDisplacementMultiplier(displacementValues);
     }
 
     if (validDisplacementValues && displacementValues.size() == this->size())

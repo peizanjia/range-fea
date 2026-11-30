@@ -373,6 +373,7 @@ target_sources(fea PRIVATE src/workflow_process.cpp src/workflow_process.h
                            src/control_monitor_widget.cpp src/control_monitor_widget.h)
 target_sources(fea PRIVATE src/native_results_widget.cpp src/native_results_widget.h)
 target_sources(fea PRIVATE src/piezo_workbench_widget.cpp src/piezo_workbench_widget.h)
+target_sources(fea PRIVATE src/piezo_comparison_widget.cpp src/piezo_comparison_widget.h)
 if(RANGE_ENABLE_AGENT)
     target_sources(fea PRIVATE src/agent_task_runner.cpp src/agent_task_runner.h
                                src/agent_widget.cpp src/agent_widget.h)
@@ -684,6 +685,18 @@ qt_add_translations(fea
 )
 
 if(RANGE_BUILD_TESTS)
+    qt_add_executable(tst_video_encoder tests/tst_video_encoder.cpp
+        src/video_encoder.cpp src/video_encoder.h src/video_settings.cpp)
+    target_include_directories(tst_video_encoder PRIVATE src)
+    target_link_libraries(tst_video_encoder PRIVATE range-base-lib Qt6::Widgets Qt6::Multimedia Qt6::Test)
+    set_target_properties(tst_video_encoder PROPERTIES WIN32_EXECUTABLE FALSE MACOSX_BUNDLE FALSE)
+    add_test(NAME tst_video_encoder COMMAND tst_video_encoder -o -,txt)
+    set_tests_properties(tst_video_encoder PROPERTIES TIMEOUT 100
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
+    if(WIN32)
+        set_tests_properties(tst_video_encoder PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    endif()
     qt_add_executable(tst_series_plot_widget tests/tst_series_plot_main.cpp
         tests/tst_series_plot_widget.cpp src/series_plot_widget.cpp src/series_plot_widget.h)
     target_include_directories(tst_series_plot_widget PRIVATE src)
@@ -693,6 +706,19 @@ if(RANGE_BUILD_TESTS)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins;QT_FORCE_STDERR_LOGGING=1")
     if(WIN32)
         set_tests_properties(tst_series_plot_widget PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    endif()
+    qt_add_executable(tst_piezo_comparison_widget tests/tst_piezo_comparison_widget.cpp
+        src/piezo_comparison_widget.cpp src/piezo_comparison_widget.h
+        src/series_plot_widget.cpp src/series_plot_widget.h)
+    target_include_directories(tst_piezo_comparison_widget PRIVATE src)
+    target_link_libraries(tst_piezo_comparison_widget PRIVATE Qt6::Widgets Qt6::Test)
+    set_target_properties(tst_piezo_comparison_widget PROPERTIES WIN32_EXECUTABLE FALSE MACOSX_BUNDLE FALSE)
+    add_test(NAME tst_piezo_comparison_widget COMMAND tst_piezo_comparison_widget -o -,txt)
+    set_tests_properties(tst_piezo_comparison_widget PROPERTIES TIMEOUT 60
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1")
+    if(WIN32)
+        set_tests_properties(tst_piezo_comparison_widget PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endif()
     qt_add_executable(tst_workflow_transport tests/tst_workflow_transport.cpp src/workflow_process.cpp src/workflow_process.h)
@@ -735,6 +761,10 @@ if(RANGE_BUILD_TESTS)
     qt_add_executable(tst_gui_model_lifecycle
         ${_fea_lifecycle_test_sources} ${_fea_lifecycle_sources})
     add_dependencies(tst_gui_model_lifecycle range-mesh-worker)
+    add_custom_command(TARGET tst_gui_model_lifecycle POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:range-mesh-worker>" "$<TARGET_FILE_DIR:tst_gui_model_lifecycle>/$<TARGET_FILE_NAME:range-mesh-worker>"
+        VERBATIM)
     set_source_files_properties(tests/tst_recovery_interaction.cpp PROPERTIES COMPILE_DEFINITIONS
         "RANGE_RECOVERY_INTERACTION_SOLVER=\"$<TARGET_FILE:fea-solver>\"")
     if(RANGE_ENABLE_AGENT)
@@ -756,7 +786,7 @@ if(RANGE_BUILD_TESTS)
         set(_wf14_test_python "${RANGE_PRIVATE_PYTHON_DIRECTORY_CMAKE}/python.exe")
     endif()
     set_source_files_properties(tests/tst_mesh_binding_widget.cpp PROPERTIES COMPILE_DEFINITIONS
-        "RANGE_WF14_GEOMETRY_CONTROL_BOOTSTRAP=\"${CMAKE_SOURCE_DIR}/range-workflow/tests/wf14_geometry_control_bootstrap.py\";RANGE_WF14_PYTHON=\"${_wf14_test_python}\";RANGE_WF14_PACKAGE=\"${CMAKE_SOURCE_DIR}/range-workflow/python\";RANGE_WF14_SOLVER=\"$<TARGET_FILE:fea-solver>\";RANGE_WF14_NATIVE=\"$<TARGET_FILE:range-workflow-native>\";RANGE_WF14_EXAMPLES=\"${CMAKE_SOURCE_DIR}/fea-solver/examples/stage9\"")
+        "RANGE_WF14_GEOMETRY_CONTROL_BOOTSTRAP=\"${CMAKE_SOURCE_DIR}/range-workflow/tests/wf14_geometry_control_bootstrap.py\";RANGE_WF14_PYTHON=\"${_wf14_test_python}\";RANGE_WF14_PACKAGE=\"${CMAKE_SOURCE_DIR}/range-workflow/python\";RANGE_WF14_SOLVER=\"$<TARGET_FILE:fea-solver>\";RANGE_WF14_NATIVE=\"$<TARGET_FILE:range-workflow-native>\";RANGE_WF14_NATIVE_RESULTS=\"$<TARGET_FILE:range-native-results>\";RANGE_WF14_IMPORT_FIXTURE=\"$<TARGET_FILE:range-workflow-native-import-fixture>\";RANGE_WF14_EXAMPLES=\"${CMAKE_SOURCE_DIR}/fea-solver/examples/stage9\"")
     set_source_files_properties(tests/tst_current_model_workflow.cpp PROPERTIES COMPILE_DEFINITIONS
         "RANGE_CURRENT_MODEL_TEST_FIXTURE=\"$<TARGET_FILE:range-workflow-native-import-fixture>\"")
     target_include_directories(tst_gui_model_lifecycle PRIVATE src)
@@ -885,10 +915,10 @@ if(RANGE_BUILD_TESTS)
             "QT_QPA_PLATFORM=windows;QT_FORCE_STDERR_LOGGING=1;RANGE_NATIVE_GUI_EVIDENCE_DIRECTORY=${CMAKE_SOURCE_DIR}/../build/audit-20261009/WF-03/window"
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endif()
-    set_tests_properties(tst_native_results_widget PROPERTIES TIMEOUT 120)
+    set_tests_properties(tst_native_results_widget PROPERTIES TIMEOUT 120
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins;QT_FORCE_STDERR_LOGGING=1")
     if(WIN32)
-        set_tests_properties(tst_native_results_widget PROPERTIES ENVIRONMENT
-            "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins;QT_FORCE_STDERR_LOGGING=1"
+        set_tests_properties(tst_native_results_widget PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endif()
     set(_fea_lifecycle_environment_tests tst_gui_model_lifecycle tst_gui_host_context tst_solver_snapshot tst_extension_widget tst_project_session tst_native_job_registry tst_gui_model_operations)

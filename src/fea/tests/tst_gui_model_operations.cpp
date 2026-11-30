@@ -27,6 +27,9 @@
 #include <QStandardPaths>
 #include <QStringList>
 #include <QTabWidget>
+#include <QSplitter>
+#include <QMdiArea>
+#include "series_workbench_widget.h"
 #include <QTemporaryDir>
 #include <QUuid>
 #include <memory>
@@ -414,42 +417,41 @@ private slots:
     {
         auto *window = Application::instance()->getMainWindow();
         QVERIFY(window);
-        for (const char *name : {"workspaceModel", "workspaceMesh", "workspacePhysics",
-                                 "workspaceStudy", "workspaceResults"})
-        {
-            auto *button = window->findChild<QToolButton *>(name);
-            QVERIFY(button && button->menu() && !button->menu()->actions().isEmpty());
-        }
-        auto *button = window->findChild<QToolButton *>("workspaceResults");
-        const auto actions = button->menu()->actions();
-        QVERIFY(actions.size() >= 4);
-        auto *solverDock = window->findChild<QDockWidget *>("solverDock");
-        auto *modelDock = window->findChild<QDockWidget *>("modelDock");
+        auto *model = window->findChild<QToolButton *>("workspaceModel");
+        auto *results = window->findChild<QToolButton *>("workspaceResults");
+        auto *curves = window->findChild<QToolButton *>("workspaceCurves");
+        auto *more = window->findChild<QToolButton *>("workspaceResultTools");
+        auto *exportCsv = window->findChild<QToolButton *>("workspaceExportCsv");
+        auto *mdi = window->findChild<QMdiArea *>("mdiArea");
         auto *controlDock = window->findChild<QDockWidget *>("controlDock");
-        QVERIFY(solverDock && modelDock && controlDock);
-        auto *solverTabs = qobject_cast<QTabWidget *>(solverDock->widget());
-        auto *modelTabs = qobject_cast<QTabWidget *>(modelDock->widget());
-        auto *workflowTabs = controlDock->findChild<QTabWidget *>("workflowPages");
-        QVERIFY(solverTabs && modelTabs && workflowTabs);
-        const auto previousSolver = solverTabs->currentIndex();
-        const auto previousModel = modelTabs->currentIndex();
-        const auto previousWorkflow = workflowTabs->currentIndex();
-        const auto previousVisibility = controlDock->isHidden();
-        auto restore = qScopeGuard([&] {
-            solverTabs->setCurrentIndex(previousSolver);
-            modelTabs->setCurrentIndex(previousModel);
-            workflowTabs->setCurrentIndex(previousWorkflow);
-            controlDock->setVisible(!previousVisibility);
-        });
-        actions[0]->trigger();
-        QCOMPARE(solverTabs->currentWidget()->objectName(), QStringLiteral("resultsTabScroll"));
-        actions[1]->trigger();
-        QCOMPARE(modelTabs->currentWidget()->objectName(), QStringLiteral("recordsTabScroll"));
-        actions[2]->trigger();
-        QCOMPARE(workflowTabs->tabText(workflowTabs->currentIndex()), QStringLiteral("Compare curves"));
-        QVERIFY(!controlDock->isHidden());
-        actions[3]->trigger();
+        auto *workflowTabs = controlDock ? controlDock->findChild<QTabWidget *>("workflowPages") : nullptr;
+        auto *series = window->findChild<SeriesWorkbenchWidget *>("seriesWorkbenchWidget");
+        QVERIFY(model && results && curves && more && exportCsv && mdi && workflowTabs && series);
+        const int workbenchIndex = workflowTabs->indexOf(series);
+        QVERIFY(workbenchIndex >= 0);
+        auto restore = qScopeGuard([&] { model->click(); });
+        results->click();
+        QVERIFY(results->isChecked());
+        curves->click();
+        QVERIFY(curves->isChecked());
+        QVERIFY(mdi->isHidden());
+        QVERIFY(!series->isHidden());
+        QVERIFY(!exportCsv->isHidden());
+        QCOMPARE(workflowTabs->indexOf(series), -1);
+        auto *splitter = series->findChild<QSplitter *>("seriesWorkbenchSplitter");
+        QVERIFY(splitter);
+        QCOMPARE(splitter->orientation(), Qt::Horizontal);
+        QCOMPARE(splitter->widget(0), static_cast<QWidget *>(series->plotWidget()));
+
+        results->click();
+        QVERIFY(!mdi->isHidden());
+        QVERIFY(exportCsv->isHidden());
+        QCOMPARE(workflowTabs->indexOf(series), workbenchIndex);
+        QCOMPARE(splitter->orientation(), Qt::Vertical);
+        QVERIFY(more->menu() && !more->menu()->actions().isEmpty());
+        more->menu()->actions().first()->trigger();
         QCOMPARE(workflowTabs->tabText(workflowTabs->currentIndex()), QStringLiteral("Document FE output"));
+        QVERIFY(!controlDock->isHidden());
     }
 
     void convergenceReportPreservesLogAndHandlesSignedSamples()

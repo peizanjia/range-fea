@@ -1,4 +1,6 @@
 #include <QGridLayout>
+#include <QFileInfo>
+#include <QLocale>
 #include <QLabel>
 #include <QCheckBox>
 #include <QGroupBox>
@@ -29,7 +31,9 @@ ResultsVariableTree::ResultsVariableTree(QWidget *parent) :
 {
     this->setColumnCount(RESULTS_VARIABLE_TREE_N_COLUMNS);
     this->setSelectionMode(QAbstractItemView::NoSelection);
-    this->setRootIsDecorated(false);
+    this->setRootIsDecorated(true);
+    this->setIndentation(12);
+    this->setFrameShape(QFrame::NoFrame);
     QTreeWidgetItem* headerItem = new QTreeWidgetItem();
     headerItem->setText(RESULTS_VARIABLE_TREE_COLUMN_1,QString(tr("Results display properties")));
     this->setHeaderItem(headerItem);
@@ -63,6 +67,10 @@ void ResultsVariableTree::populate()
     uint nApplyAsDisplacement = 0;
     uint nApplyTotal = 0;
     QString appliesOnStr;
+    QStringList sources;
+    QString units;
+    double computedMin = std::numeric_limits<double>::infinity();
+    double computedMax = -std::numeric_limits<double>::infinity();
 
     QList<SessionEntityID> selectedEntityIDs = Application::instance()->getSession()->getSelectedEntityIDs();
 
@@ -165,6 +173,13 @@ void ResultsVariableTree::populate()
                     break;
             }
 
+            units = rVariable.getUnits();
+            sources.append(tr("%1 · %2").arg(model.getName(), QFileInfo(model.getFileName()).fileName()));
+            if (rVariable.getNValues() > 0)
+            {
+                computedMin = std::min(computedMin, rVariable.getMinValue());
+                computedMax = std::max(computedMax, rVariable.getMaxValue());
+            }
             RVariableData &variableData = rVariable.getVariableData();
 
             if (nActiveModels == 0)
@@ -243,18 +258,44 @@ void ResultsVariableTree::populate()
         item->setForeground(RESULTS_VARIABLE_TREE_COLUMN_1,QBrush(Qt::red));
     }
 
-    // -----------------------------------------------------------------
-    // APPLY ON
+    // Result identity and numerical values stay above display controls.
+    auto *summary = new QLabel;
+    summary->setObjectName("resultVariableSummary");
+    summary->setTextFormat(Qt::PlainText);
+    summary->setWordWrap(true);
+    summary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    const QString unitSuffix = units.isEmpty() ? QString() : " " + units;
+    QString description = RVariable::getName(this->variableType) + unitSuffix + "\n" + appliesOnStr;
+    if (isVector) description += tr(" · Vector magnitude");
+    if (std::isfinite(computedMin) && std::isfinite(computedMax))
+        description += tr("\nComputed: %1 to %2%3")
+                           .arg(QLocale().toString(computedMin, 'g', 6),
+                                QLocale().toString(computedMax, 'g', 6), unitSuffix);
+    else
+        description += tr("\nNo computed values");
+    if (sources.size() == 1) description += "\n" + sources.first();
+    summary->setText(description);
+    summary->setToolTip(sources.join("\n"));
+    this->setItemWidget(new QTreeWidgetItem(this), RESULTS_VARIABLE_TREE_COLUMN_1, summary);
 
-    item = new QTreeWidgetItem(this);
-    item->setText(RESULTS_VARIABLE_TREE_COLUMN_1,appliesOnStr);
+    // Keep the existing numerical editors, but omit their optional slider panels.
+    const auto compactScale = [](ValueScale *scale) {
+        auto *group = scale->findChild<QGroupBox *>();
+        if (!group) return;
+        group->setFlat(true);
+        group->layout()->setContentsMargins(0, 4, 0, 0);
+        if (group->layout()->count() > 1 && group->layout()->itemAt(1)->widget())
+            group->layout()->itemAt(1)->widget()->hide();
+    };
 
     // -----------------------------------------------------------------
     // APPLY AS
 
     item = new QTreeWidgetItem(this);
-    QGroupBox *applyAsGroupBox= new QGroupBox(tr("Apply as ..."));
+    QGroupBox *applyAsGroupBox= new QGroupBox(tr("Display"));
+    applyAsGroupBox->setFlat(true);
     QGridLayout *applyAsLayout = new QGridLayout;
+    applyAsLayout->setContentsMargins(0, 4, 0, 4);
 
     uint crow = 0;
 
@@ -283,14 +324,17 @@ void ResultsVariableTree::populate()
     // -----------------------------------------------------------------
     // Value range & color scale
 
-    item = new QTreeWidgetItem(this);
-    QGroupBox *rangeGroupBox= new QGroupBox(tr("Value range & color scale"));
+    auto *rangeSection = new QTreeWidgetItem(this);
+    rangeSection->setText(0, tr("Color scale and range"));
+    item = new QTreeWidgetItem(rangeSection);
+    auto *rangeGroupBox = new QWidget;
     QGridLayout *rangeLayout = new QGridLayout;
 
     crow = 0;
 
     // Maximum
-    this->maxValueScale = new ValueScale(tr("Maximum"));
+    this->maxValueScale = new ValueScale(tr("Maximum") + unitSuffix);
+    compactScale(this->maxValueScale);
     this->maxValueScale->setValue(maxValue);
     rangeLayout->addWidget(this->maxValueScale,crow,0,1,2);
 
@@ -299,7 +343,8 @@ void ResultsVariableTree::populate()
     crow++;
 
     // Minimum
-    this->minValueScale = new ValueScale(tr("Minimum"));
+    this->minValueScale = new ValueScale(tr("Minimum") + unitSuffix);
+    compactScale(this->minValueScale);
     this->minValueScale->setValue(minValue);
     rangeLayout->addWidget(this->minValueScale,crow,0,1,2);
 
@@ -355,7 +400,8 @@ void ResultsVariableTree::populate()
 
     item = new QTreeWidgetItem(this);
 
-    ValueScale *valueScale = new ValueScale(tr("Deformation scale"));
+    ValueScale *valueScale = new ValueScale(tr("Deformation scale") + " ×");
+    compactScale(valueScale);
     valueScale->setValue(scaleValue);
     valueScale->setEnabled(isVector);
     this->setItemWidget(item,RESULTS_VARIABLE_TREE_COLUMN_1,valueScale);
@@ -417,8 +463,10 @@ void ResultsVariableTree::populate()
     // -----------------------------------------------------------------
     // VARIABLE ACTIONS
 
-    item = new QTreeWidgetItem(this);
-    QGroupBox *actionsGroupBox= new QGroupBox("Actions");
+    auto *actionsSection = new QTreeWidgetItem(this);
+    actionsSection->setText(0, tr("Advanced result actions"));
+    item = new QTreeWidgetItem(actionsSection);
+    auto *actionsGroupBox = new QWidget;
     QGridLayout *actionsLayout = new QGridLayout;
 
     if (appliesOnElement)

@@ -26,6 +26,7 @@ class RAgentEvaluationCaptureStore;
 #endif
 
 class RProgressBar;
+class WorkflowWidget;
 
 class MainWindow : public QMainWindow
 {
@@ -72,6 +73,19 @@ class MainWindow : public QMainWindow
         RProgressBar* mainProgressBar;
         //! First run flag.
         bool isFirstRun;
+        static constexpr int compactWorkspaceWidth = 1120;
+        bool compactWorkspace = false;
+        QDockWidget *workspaceModelDock = nullptr;
+
+        void createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *propertiesDock,
+                                       QTabWidget *propertyPages, QDockWidget *workflowDock,
+                                       WorkflowWidget *workflow
+#if RANGE_ENABLE_AGENT
+                                       , QDockWidget *assistantDock
+#endif
+                                       );
+        void applyWorkspaceTheme();
+        void resizeEvent(QResizeEvent *event) override;
 
     public:
 

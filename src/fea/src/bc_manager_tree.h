@@ -24,11 +24,13 @@ class BCManagerTree : public QTreeWidget
         QList<RBoundaryConditionType> selectedTypes;
         //! If set to true populat function will return immediately.
         bool doNotPopulate;
+        bool appliedOnly = false;
 
     public:
 
         //! Constructor.
         explicit BCManagerTree(QWidget *parent = nullptr);
+        void setAppliedOnly(bool enabled);
 
     protected:
 

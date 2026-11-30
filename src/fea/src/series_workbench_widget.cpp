@@ -173,7 +173,10 @@ SeriesWorkbenchWidget::SeriesWorkbenchWidget(WorkflowProcess *process, QWidget *
 {
     setObjectName("seriesWorkbenchWidget"); setAccessibleName(tr("Authenticated time series workbench"));
     auto *outer = new QVBoxLayout(this); splitter = new QSplitter(Qt::Vertical); splitter->setObjectName("seriesWorkbenchSplitter"); outer->addWidget(splitter);
-    auto *scroll = new QScrollArea; scroll->setWidgetResizable(true); splitter->addWidget(scroll);
+    auto *scroll = new QScrollArea;
+    scroll->setObjectName("seriesWorkbenchSettings");
+    settingsPanel = scroll;
+    scroll->setWidgetResizable(true); splitter->addWidget(scroll);
     auto *body = new QWidget; scroll->setWidget(body); auto *layout = new QVBoxLayout(body);
     auto *form = new QFormLayout; form->setRowWrapPolicy(QFormLayout::WrapLongRows); layout->addLayout(form);
     auto combo = [form](const QString &label, const char *name) {
@@ -212,11 +215,7 @@ SeriesWorkbenchWidget::SeriesWorkbenchWidget(WorkflowProcess *process, QWidget *
             pendingDisplay.reset(); pendingOptions.reset(); updateDisplayMetadata();
         }
     });
-    connect(plot,&SeriesPlotWidget::exportFullSeriesRequested,this,[this]{
-        if (!transport->isReady() || exportFile) return;
-        const auto destination = QFileDialog::getSaveFileName(this,tr("Export complete raw series"),{},tr("CSV files (*.csv)"));
-        if (!destination.isEmpty()) exportToFile(destination);
-    });
+    connect(plot,&SeriesPlotWidget::exportFullSeriesRequested,this,&SeriesWorkbenchWidget::requestRawExport);
     connect(transport,&WorkflowProcess::readyChanged,this,[this](bool ready){
         const auto now = QDir(transport->configuration().workspace).absolutePath();
         const bool changed = now != workspace; workspace = now; invalidate(changed);
@@ -240,6 +239,41 @@ SeriesWorkbenchWidget::SeriesWorkbenchWidget(WorkflowProcess *process, QWidget *
     if (transport->isReady()) { workspace = QDir(transport->configuration().workspace).absolutePath(); refresh(); }
 }
 SeriesWorkbenchWidget::~SeriesWorkbenchWidget() = default;
+void SeriesWorkbenchWidget::setWorkspacePresentation(bool enabled)
+{
+    if (workspacePresentation == enabled) return;
+    if (workspacePresentation) workspaceSplitterState = splitter->saveState();
+    else legacySplitterState = splitter->saveState();
+    workspacePresentation = enabled;
+
+    // Moving the same children keeps source selection, cursor, pending requests,
+    // and the held displayed dataset intact.
+    splitter->setOrientation(enabled ? Qt::Horizontal : Qt::Vertical);
+    splitter->insertWidget(0, enabled ? static_cast<QWidget *>(plot) : settingsPanel);
+    splitter->setStretchFactor(0, enabled ? 1 : 0);
+    splitter->setStretchFactor(1, enabled ? 0 : 1);
+    settingsPanel->setMinimumWidth(enabled ? 220 : 0);
+    settingsPanel->setMaximumWidth(enabled ? 360 : QWIDGETSIZE_MAX);
+    const auto &state = enabled ? workspaceSplitterState : legacySplitterState;
+    if (!state.isEmpty()) splitter->restoreState(state);
+    else if (enabled) splitter->setSizes({qMax(440, this->width() - 300), 300});
+    // Saved legacy layout state must not change the host's chosen presentation.
+    splitter->setOrientation(enabled ? Qt::Horizontal : Qt::Vertical);
+}
+
+bool SeriesWorkbenchWidget::canExportRaw() const
+{
+    return transport->isReady() && !exportFile && !displayed.isEmpty()
+        && displayed.value("export").toObject().value("available").toBool();
+}
+
+void SeriesWorkbenchWidget::requestRawExport()
+{
+    if (!this->canExportRaw()) return;
+    const auto destination = QFileDialog::getSaveFileName(this, tr("Export complete raw series"), {}, tr("CSV files (*.csv)"));
+    if (!destination.isEmpty()) this->exportToFile(destination);
+}
+
 QString SeriesWorkbenchWidget::jobId() const { return jobs->currentData().toString(); }
 QString SeriesWorkbenchWidget::mode() const { return modes->currentData().toString(); }
 QJsonArray SeriesWorkbenchWidget::sourceRefs() const
@@ -503,6 +537,7 @@ void SeriesWorkbenchWidget::restoreLayout()
     views->setCurrentIndex(views->findData(saved.value("view").toString())); window->setCurrentIndex(window->findData(saved.value("window").toString())); removeMean->setChecked(saved.value("removeMean").toBool());
     channels->setProperty("previousSelector",saved.value("channel").toObject());
     splitter->restoreState(QByteArray::fromBase64(saved.value("splitter").toString().toLatin1()));
+    splitter->setOrientation(workspacePresentation ? Qt::Horizontal : Qt::Vertical);
     restorePins = pins; restoreHold = saved.value("hold").toBool();
     restoreCursor.reset();
     const auto cursor = saved.value("cursor").toObject();

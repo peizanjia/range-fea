@@ -76,6 +76,7 @@ void GLInterpolatedElement::drawNormal()
     if (validDisplacementValues)
     {
         this->findDisplacementNodeValues(this->pModel->getNodes(),this->pModel->getElements(),*this->pDisplacementVariable,displacementValues);
+        this->applyDisplayDisplacementMultiplier(displacementValues);
     }
 
     std::vector<RInterpolatedNode> nodes;

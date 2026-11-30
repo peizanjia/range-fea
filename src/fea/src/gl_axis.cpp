@@ -95,10 +95,11 @@ void GLAxis::draw()
 {
     GLfloat axisScale = this->getSize();
 
-    QColor red(Qt::red);
-    QColor green(Qt::green);
-    QColor blue(Qt::blue);
-    QColor gray(Qt::gray);
+    const bool dark = this->getGLWidget()->getGLDisplayProperties().getBgColor().lightness() < 128;
+    QColor red(dark ? "#F49B9B" : "#AE3542");
+    QColor green(dark ? "#8ED5AF" : "#23734C");
+    QColor blue(dark ? "#A8C9FF" : "#235AAB");
+    QColor gray(dark ? "#647688" : "#B5C3CF");
 
     QString postFix(this->name.length() == 0 ? QString() : QString(" - ") + this->name);
 
@@ -164,87 +165,37 @@ void GLAxis::draw()
         }
         case GL_AXIS_LOCAL:
         {
+            // Fine orientation triad; labels stay legible on both theme surfaces.
             GLFunctions::begin(GL_LINES);
-
-            // Lable the X axis.
             this->getGLWidget()->qglColor(red);
-
             GLFunctions::vertex3f(0.0f, 0.0f, 0.0f);
             GLFunctions::vertex3f(axisScale, 0.0f, 0.0f);
-            GLFunctions::vertex3f(0.0f, 1.1f*axisScale, 0.7f*axisScale);
-            GLFunctions::vertex3f(0.0f, 0.9f*axisScale, 0.9f*axisScale);
-            GLFunctions::vertex3f(0.0f, 1.1f*axisScale, 0.9f*axisScale);
-            GLFunctions::vertex3f(0.0f, 0.9f*axisScale, 0.7f*axisScale);
-
-            // Lable the Y axis.
             this->getGLWidget()->qglColor(green);
-
             GLFunctions::vertex3f(0.0f, 0.0f, 0.0f);
             GLFunctions::vertex3f(0.0f, axisScale, 0.0f);
-            GLFunctions::vertex3f(0.7f*axisScale, 0.0f, axisScale);
-            GLFunctions::vertex3f(0.8f*axisScale, 0.0f, axisScale);
-            GLFunctions::vertex3f(0.8f*axisScale, 0.0f, axisScale);
-            GLFunctions::vertex3f(0.9f*axisScale, 0.0f, 1.1f*axisScale);
-            GLFunctions::vertex3f(0.8f*axisScale, 0.0f, axisScale);
-            GLFunctions::vertex3f(0.9f*axisScale, 0.0f, 0.9f*axisScale);
-
-            // And the Z.
             this->getGLWidget()->qglColor(blue);
             GLFunctions::vertex3f(0.0f, 0.0f, 0.0f);
             GLFunctions::vertex3f(0.0f, 0.0f, axisScale);
-            GLFunctions::vertex3f(0.9f*axisScale, 0.9f*axisScale, 0.0f);
-            GLFunctions::vertex3f(1.1f*axisScale, 0.9f*axisScale, 0.0f);
-            GLFunctions::vertex3f(1.1f*axisScale, 0.9f*axisScale, 0.0f);
-            GLFunctions::vertex3f(0.9f*axisScale, 0.7f*axisScale, 0.0f);
-            GLFunctions::vertex3f(0.9f*axisScale, 0.7f*axisScale, 0.0f);
-            GLFunctions::vertex3f(1.1f*axisScale, 0.7f*axisScale, 0.0f);
-
             GLFunctions::end();
-
-            GLFunctions::begin(GL_TRIANGLES);
-
             this->getGLWidget()->qglColor(red);
-
-            GLFunctions::normal3f(1.0f, 0.0f, 0.0f);
-            GLFunctions::vertex3f(0.0f, 0.0f, 0.0f);
-            GLFunctions::vertex3f(0.0f, 0.7f*axisScale, 0.0f);
-            GLFunctions::vertex3f(0.0f, 0.0f, 0.7f*axisScale);
-
+            this->getGLWidget()->renderText(double(axisScale),0.0,0.0,QStringLiteral("X"));
             this->getGLWidget()->qglColor(green);
-
-            GLFunctions::normal3f(0.0f, 1.0f, 0.0f);
-            GLFunctions::vertex3f(0.7f*axisScale, 0.0f, 0.0f);
-            GLFunctions::vertex3f(0.0f, 0.0f, 0.0f);
-            GLFunctions::vertex3f(0.0f, 0.0f, 0.7f*axisScale);
-
+            this->getGLWidget()->renderText(0.0,double(axisScale),0.0,QStringLiteral("Y"));
             this->getGLWidget()->qglColor(blue);
-
-            GLFunctions::normal3f(0.0f, 0.0f, 1.0f);
-            GLFunctions::vertex3f(0.7f*axisScale, 0.0f, 0.0f);
-            GLFunctions::vertex3f(0.0f, 0.7f*axisScale, 0.0f);
-            GLFunctions::vertex3f(0.0f, 0.0f, 0.0f);
-
-            this->getGLWidget()->qglColor(QColor::fromRgbF(0.8f, 0.8f, 0.8f, 0.8f));
-
-            GLFunctions::normal3f(0.49f, 0.49f, 0.49f);
-            GLFunctions::vertex3f(0.7f*axisScale, 0.0f, 0.0f);
-            GLFunctions::vertex3f(0.0f, 0.7f*axisScale, 0.0f);
-            GLFunctions::vertex3f(0.0f, 0.0f, 0.7f*axisScale);
-
-            GLFunctions::end();
+            this->getGLWidget()->renderText(0.0,0.0,double(axisScale),QStringLiteral("Z"));
             break;
         }
         case GL_AXIS_NONE:
         case GL_AXIS_POSITION:
         default:
         {
-            this->getGLWidget()->qglColor(QColorConstants::White);
+            this->getGLWidget()->qglColor(QColor(dark ? "#E9F0F7" : "#182738"));
             this->getGLWidget()->renderText(double(axisScale),0.0,0.0,QString("X") + postFix);
 
-            this->getGLWidget()->qglColor(QColorConstants::White);
+            this->getGLWidget()->qglColor(QColor(dark ? "#E9F0F7" : "#182738"));
             this->getGLWidget()->renderText(0.0,double(axisScale),0.0,QString("Y") + postFix);
 
-            this->getGLWidget()->qglColor(QColorConstants::White);
+            this->getGLWidget()->qglColor(QColor(dark ? "#E9F0F7" : "#182738"));
             this->getGLWidget()->renderText(0.0,0.0,double(axisScale),QString("Z") + postFix);
 
             GLFunctions::begin(GL_LINES);

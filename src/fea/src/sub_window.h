@@ -49,6 +49,11 @@ class SubWindow : public QMdiSubWindow
         //! Closed signal.
         void closed(uint modelID);
 
+    public slots:
+
+        //! Export the active viewport using the existing screenshot flow.
+        void onScreenshot();
+
     protected slots:
 
         //! Reset to origin.
@@ -62,9 +67,6 @@ class SubWindow : public QMdiSubWindow
 
         //! Reset to Z plane.
         void onResetZ();
-
-        //! Take screenshot.
-        void onScreenshot();
 
         //! Take screenshot.
         void onSessionScreenshot(uint modelID, const QString &fileName);

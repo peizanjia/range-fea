@@ -93,6 +93,11 @@ class GLElement : public GLElementBase, public RElement
         //! Draw point.
         void drawPoint();
 
+        //! Display actual saved planar layer sections at translated beam endpoints.
+        void drawLayeredBeamSection(const std::vector<RR3Vector> &nodes,
+                                    const std::vector<double> &textureCoordinates,
+                                    const QColor &color, int drawMask);
+
         //! Draw line.
         void drawLine();
 

@@ -51,7 +51,9 @@ def approved(sdk, command, parameters):
     print(command, file=sys.stderr, flush=True)
     preview = sdk.preview(command, parameters)
     job = sdk.wait(sdk.execute(preview, sdk.approve(preview))["jobId"], timeout=180)
-    require(job["state"] == "succeeded", json.dumps(job))
+    require(job["state"] == "succeeded", json.dumps({
+        key: job[key] for key in ("jobId", "state", "command", "error") if key in job
+    }))
     return job
 
 
@@ -59,6 +61,7 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ("package", "python", "solver", "native", "examples", "catalog", "input", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--native-results", type=Path)
     args = parser.parse_args()
     require(args.package.resolve(strict=True) == PACKAGE, "Package selection changed")
     gui = json.loads(args.input.read_bytes())
@@ -92,7 +95,8 @@ def main():
     port = descriptor["ports"]["velocity"]
     require(port["nodePhysicalId"] == 117 and port["globalDirection"] == [0, 1, 0],
             "Physical monitor and global direction changed")
-    with WorkflowClient(workspace, args.solver, args.native, args.examples, args.python) as sdk:
+    with WorkflowClient(workspace, args.solver, args.native, args.examples, args.python,
+                        native_results=args.native_results) as sdk:
         configured = approved(sdk, "workflow.configure", {"dt": .0001, "steps": 20,
             "targetDamping": .1, "model": descriptor["modelKind"], "sourceId": registered["sourceId"]})
         job = approved(sdk, "workflow.run", {"mode": "both", "independentReference": True})

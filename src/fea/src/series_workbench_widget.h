@@ -27,10 +27,14 @@ public:
     ~SeriesWorkbenchWidget() override;
     const QJsonObject &displayedDto() const { return displayed; }
     SeriesPlotWidget *plotWidget() const { return plot; }
+    //! Reuse the current plot and controls in the primary results workspace.
+    void setWorkspacePresentation(bool enabled);
+    bool canExportRaw() const;
     static bool parsePlotDto(const QJsonObject &dto, SeriesPlotWidget::Dataset &dataset, QString *error = nullptr);
     // Trusted GUI host API, never exposed as an RPC destination parameter.
     void exportToFile(const QString &destination);
 public slots:
+    void requestRawExport();
     void refresh();
     void queryPlot();
     void saveLayout();
@@ -45,6 +49,9 @@ private:
     QListWidget *selected;
     QLabel *status, *caption;
     QSplitter *splitter;
+    QWidget *settingsPanel;
+    bool workspacePresentation = false;
+    QByteArray legacySplitterState, workspaceSplitterState;
     SeriesPlotWidget *plot;
     QJsonObject catalog, displayed;
     QJsonObject displayedOptions;

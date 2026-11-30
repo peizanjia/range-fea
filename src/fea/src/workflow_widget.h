@@ -25,6 +25,7 @@ class NativeResultsWidget;
 class GeometryCommandWidget;
 class MeshCommandWidget;
 class PiezoWorkbenchWidget;
+class SeriesWorkbenchWidget;
 class Session;
 
 //! A user-facing host of the actual persisted rod/beam workflow service.
@@ -37,6 +38,9 @@ public:
     void setSession(Session *session);
     void openWorkspace(const WorkflowProcess::Configuration &configuration);
     QJsonObject currentPreview() const { return preview; }
+    SeriesWorkbenchWidget *curveWorkspace() const { return curveComparison; }
+    SeriesWorkbenchWidget *detachCurveComparison();
+    void restoreCurveComparison();
 
 public slots:
     void showPiezoControl();
@@ -63,7 +67,8 @@ private:
     WorkflowProcess service;
     QTimer refreshTimer;
     QTabWidget *pages;
-    QWidget *curveComparison = nullptr;
+    SeriesWorkbenchWidget *curveComparison = nullptr;
+    int curveTabIndex = -1;
     QWidget *nativeDocumentPage = nullptr;
     ControlMonitorWidget *monitor;
     NativeResultsWidget *workflowNativeResults;

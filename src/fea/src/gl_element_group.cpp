@@ -144,7 +144,7 @@ void GLElementGroup::draw()
             pScalarVariable = &pModel->getVariable(scalarVariablePosition);
         }
 
-        uint displacementVarPosition = pModel->findVariablePositionByDisplayType(this->getData(),R_ENTITY_GROUP_VARIABLE_DISPLAY_DISPLACEMENT);
+        uint displacementVarPosition = this->getGLWidget()->displayDisplacementVariable(*pModel, this->getData());
         const RVariable *pDisplacementVariable = nullptr;
         if (displacementVarPosition != RConstants::eod)
         {

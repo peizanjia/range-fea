@@ -49,6 +49,7 @@ class BCTree : public QTreeWidget
         QList<RLocalDirection> findSelectedEntityLocalDirections() const;
 
     signals:
+        void scopeChanged(const QString &scope);
 
     public slots:
 

@@ -92,7 +92,7 @@ void GLInterpolatedEntity::draw()
         this->texture.load(pScalarVariable->getVariableData().getValueRangeName());
     }
 
-    uint displacementVarPosition = rModel.findVariablePositionByDisplayType(this->getData(),R_ENTITY_GROUP_VARIABLE_DISPLAY_DISPLACEMENT);
+    uint displacementVarPosition = this->getGLWidget()->displayDisplacementVariable(rModel, this->getData());
     const RVariable *pDisplacementVariable = nullptr;
     if (displacementVarPosition != RConstants::eod)
     {

@@ -2,6 +2,7 @@
 #define CENTRAL_TAB_WIDGET_H
 
 #include <QTabWidget>
+#include <QStackedWidget>
 #include <QMdiArea>
 
 #include <rbl_message.h>
@@ -10,7 +11,7 @@
 
 #include "pick_details_tree.h"
 
-class CentralTabWidget : public QTabWidget
+class CentralTabWidget : public QWidget
 {
 
     Q_OBJECT
@@ -21,8 +22,7 @@ class CentralTabWidget : public QTabWidget
         static const QString importantIconFile;
         static const QString severeIconFile;
 
-        //! Model tab position;
-        int modelTabPosition;
+        QTabWidget *outputTabs;
         //! Application output tab position;
         int applicationOutputTabPosition;
         //! Process output tab position;
@@ -37,6 +37,7 @@ class CentralTabWidget : public QTabWidget
 
         //! MDI Area.
         QMdiArea *mdiArea;
+        QStackedWidget *contentViews;
         //! Application output browser.
         RTextBrowser *applicationOutputBrowser;
         //! Process output browser.
@@ -48,8 +49,7 @@ class CentralTabWidget : public QTabWidget
 
         enum Type
         {
-            Model = 0,
-            ApplicationOutput,
+            ApplicationOutput = 0,
             ProcessOutput,
             PickDetails
         };
@@ -61,6 +61,11 @@ class CentralTabWidget : public QTabWidget
 
         //! return MDI Area.
         QMdiArea *getMdiArea();
+        void showOutput(Type type);
+        void closeOutput();
+        void setTimeline(QWidget *timeline);
+        void showWorkspaceView(QWidget *view);
+        void removeWorkspaceView(QWidget *view);
 
     private:
 

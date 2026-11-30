@@ -74,6 +74,9 @@ public:
 
     //! The caller must verify that a complete raw-series export is available.
     void setFullExportAvailable(bool available);
+    bool canExportFullSeries() const { return fullExportEnabled; }
+    void setExportButtonVisible(bool visible);
+    void setMinimumPlotGutter(int width);
 
 public slots:
     void setDisplayHeld(bool held);
@@ -83,6 +86,7 @@ signals:
     //! One notification per presented generation after nonempty canvas painting.
     void datasetPainted(quint64 datasetGeneration);
     void exportFullSeriesRequested();
+    void fullExportAvailabilityChanged(bool available);
     void displayHoldChanged(bool held);
     void cursorChanged(const QString &traceId, quint64 ordinal);
 
@@ -94,6 +98,7 @@ private:
     bool datasetAvailable = false;
     bool displayHeld = false;
     bool fullExportAvailable = false;
+    bool fullExportEnabled = false;
     QCheckBox *holdCheck = nullptr;
     QPushButton *fitButton = nullptr;
     QPushButton *exportButton = nullptr;

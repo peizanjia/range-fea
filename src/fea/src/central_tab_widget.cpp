@@ -2,6 +2,7 @@
 #include <QApplication>
 #include <QScrollBar>
 #include <QFileInfo>
+#include <QVBoxLayout>
 #include <QTextBlock>
 #include <QTextDocument>
 
@@ -32,9 +33,15 @@ bool isOutputParagraphBreak(QChar character)
 }
 
 CentralTabWidget::CentralTabWidget(QWidget *parent)
-    : QTabWidget(parent)
+    : QWidget(parent)
 {
-    this->setTabPosition(QTabWidget::South);
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0,0,0,0);
+    layout->setSpacing(0);
+    this->outputTabs = new QTabWidget(this);
+    this->outputTabs->setObjectName("workspaceOutputTabs");
+    this->outputTabs->setFixedHeight(180);
+    this->outputTabs->hide();
     // Settings may create/log missing directories. Resolve once before this
     // widget connects to RLoggerHandler; never call the getter under its lock.
     this->setProperty("configuredApplicationLogFileName",
@@ -58,17 +65,19 @@ CentralTabWidget::CentralTabWidget(QWidget *parent)
     this->pickDetailsTree = new PickDetailsTree;
 
 
-    this->modelTabPosition = this->addTab(this->mdiArea,QString());
-    this->applicationOutputTabPosition = this->addTab(this->applicationOutputBrowser,QString());
-    this->processOutputTabPosition = this->addTab(this->processOutputBrowser,QString());
-    this->pickDetailsTabPosition = this->addTab(this->pickDetailsTree,QString());
+    this->contentViews = new QStackedWidget(this);
+    this->contentViews->addWidget(this->mdiArea);
+    layout->addWidget(this->contentViews,1);
+    layout->addWidget(this->outputTabs);
+    this->applicationOutputTabPosition = this->outputTabs->addTab(this->applicationOutputBrowser,QString());
+    this->processOutputTabPosition = this->outputTabs->addTab(this->processOutputBrowser,QString());
+    this->pickDetailsTabPosition = this->outputTabs->addTab(this->pickDetailsTree,QString());
 
-    this->setTabTitle(CentralTabWidget::Model);
     this->setTabTitle(CentralTabWidget::ApplicationOutput);
     this->setTabTitle(CentralTabWidget::ProcessOutput);
     this->setTabTitle(CentralTabWidget::PickDetails);
 
-    QObject::connect(this,&QTabWidget::currentChanged,this,&CentralTabWidget::onCurrentChanged);
+    QObject::connect(this->outputTabs,&QTabWidget::currentChanged,this,&CentralTabWidget::onCurrentChanged);
 
     // Pick list signals
     QObject::connect(&Application::instance()->getSession()->getPickList(),&PickList::pickListChanged,this,&CentralTabWidget::onPickLostChanged);
@@ -90,6 +99,42 @@ CentralTabWidget::CentralTabWidget(QWidget *parent)
 QMdiArea *CentralTabWidget::getMdiArea()
 {
     return this->mdiArea;
+}
+
+void CentralTabWidget::showOutput(Type type)
+{
+    if (!this->outputTabs->isHidden() && this->outputTabs->currentIndex() == type)
+    {
+        this->closeOutput();
+        return;
+    }
+    this->outputTabs->show();
+    this->outputTabs->setCurrentIndex(type);
+    this->onCurrentChanged(type);
+}
+
+void CentralTabWidget::closeOutput()
+{
+    this->outputTabs->hide();
+}
+
+void CentralTabWidget::setTimeline(QWidget *timeline)
+{
+    auto *column = static_cast<QVBoxLayout *>(layout());
+    column->insertWidget(column->count() - 1,timeline);
+}
+
+void CentralTabWidget::showWorkspaceView(QWidget *view)
+{
+    if (this->contentViews->indexOf(view) < 0)
+        this->contentViews->addWidget(view);
+    this->contentViews->setCurrentWidget(view);
+}
+
+void CentralTabWidget::removeWorkspaceView(QWidget *view)
+{
+    this->contentViews->setCurrentWidget(this->mdiArea);
+    this->contentViews->removeWidget(view);
 }
 
 void CentralTabWidget::updateOutputToolTip(RTextBrowser *browser, const QString &logFileName)
@@ -174,12 +219,7 @@ void CentralTabWidget::setTabTitle(CentralTabWidget::Type tabType, RMessage::Typ
     int tabPosition = 0;
     QString iconFile;
 
-    if (tabType == CentralTabWidget::Model)
-    {
-        defaultText = tr("Model");
-        tabPosition = this->modelTabPosition;
-    }
-    else if (tabType == CentralTabWidget::ApplicationOutput)
+    if (tabType == CentralTabWidget::ApplicationOutput)
     {
         defaultText = tr("Application output");
         tabPosition = this->applicationOutputTabPosition;
@@ -206,7 +246,7 @@ void CentralTabWidget::setTabTitle(CentralTabWidget::Type tabType, RMessage::Typ
         defaultText += " (" + additionalText + ")";
     }
 
-    if (this->currentIndex() == tabPosition)
+    if (!this->outputTabs->isHidden() && this->outputTabs->currentIndex() == tabPosition)
     {
         iconFile = QString();
     }
@@ -247,7 +287,7 @@ void CentralTabWidget::setTabTitle(CentralTabWidget::Type tabType, RMessage::Typ
         // TODO: For unknown reason this hangs if text is printed from QDialog::exec()
         if (useTabIcons)
         {
-            this->setTabIcon(tabPosition,QIcon(iconFile));
+            this->outputTabs->setTabIcon(tabPosition,QIcon(iconFile));
         }
         if (iconFile == CentralTabWidget::informationIconFile)
         {
@@ -275,8 +315,8 @@ void CentralTabWidget::setTabTitle(CentralTabWidget::Type tabType, RMessage::Typ
             tabTextColor = Qt::red;
         }
     }
-    this->tabBar()->setTabTextColor(tabPosition,tabTextColor);
-    this->setTabText(tabPosition,defaultText);
+    this->outputTabs->tabBar()->setTabTextColor(tabPosition,tabTextColor);
+    this->outputTabs->setTabText(tabPosition,defaultText);
 }
 
 void CentralTabWidget::onInfoPrinted(const RMessage &message)
@@ -334,7 +374,6 @@ void CentralTabWidget::onErrorPrinted(const RMessage &message)
     this->applicationOutputBrowser->setCurrentCharFormat(charFormat);
     QScrollBar *sb = this->applicationOutputBrowser->verticalScrollBar();
     sb->setValue(sb->maximum());
-//    this->setCurrentIndex(this->applicationOutputTabPosition);
     this->setTabTitle(CentralTabWidget::ApplicationOutput,RMessage::Type::Error);
 }
 
@@ -379,7 +418,7 @@ void CentralTabWidget::onCurrentChanged(int tabPosition)
 {
     if (useTabIcons)
     {
-        this->setTabIcon(tabPosition,QIcon());
+        this->outputTabs->setTabIcon(tabPosition,QIcon());
     }
     if (tabPosition == this->applicationOutputTabPosition)
     {

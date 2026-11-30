@@ -4,6 +4,10 @@
 #include <QWidget>
 #include <QAction>
 #include <QSpinBox>
+#include <QElapsedTimer>
+#include <QJsonArray>
+#include <QMap>
+#include <QQueue>
 
 #include "model_records_tree.h"
 #include "video_settings.h"
@@ -11,6 +15,8 @@
 class QComboBox;
 class QLabel;
 class QSlider;
+class QDoubleSpinBox;
+class QTimer;
 
 class ModelRecordsSelector : public QWidget
 {
@@ -45,12 +51,41 @@ class ModelRecordsSelector : public QWidget
         QSlider *frameSlider;
         QLabel *frameStatus;
         QComboBox *playbackSpeed;
+        QWidget *rangeControls;
+        QAction *detailsAction;
+        QList<QAction *> seekActions;
+        QWidget *phasePanel;
+        QSlider *phaseSlider;
+        QLabel *phaseStatus;
+        QDoubleSpinBox *phaseAmplitude;
+        QComboBox *phaseSpeed;
+        QWidget *phaseParameters;
+        QWidget *animationProperties = nullptr;
+        QLabel *animationSummary = nullptr;
+        QComboBox *modeChoice = nullptr;
+        QList<uint> listedModes;
+        QAction *phasePlayAction;
+        QTimer *phaseTimer;
+        QElapsedTimer phaseClock;
+        double phasePosition = 90.0;
+        QString phaseModelIdentity;
+        QStringList selectedDocuments;
+        double phaseFitGain = 1.0;
+        double phaseFitAmplitudeM = 0.0;
+
+        //! A modal phase is a display transformation, never a result record.
+        bool isModalResult() const;
+        void updateModalPhase();
+        void stopModalPhase();
+        void exportModalCycle();
+        void encodeAnimation(const QString &path, const QQueue<QImage> &frames, const VideoSettings &settings);
         QList<uint> frameRecords;
         QPair<QString, quint64> loadedFrameStamp;
         QString loadedFrameFile;
         QString failedFrameIdentity;
         QString failedFrameFile;
         uint activeRecordLoads = 0;
+        QMap<uint, QJsonArray> capturedFrames;
 
         //! Sync timeline positions and metadata with the selected model.
         void updateTimeline();
@@ -60,7 +95,16 @@ class ModelRecordsSelector : public QWidget
         //! Constructor.
         explicit ModelRecordsSelector(QWidget *parent = nullptr);
 
+        //! Hide record-file details for embedding below the results viewport.
+        //! The Details action can reveal the tree and recording range on demand.
+        void setTimelineOnly(bool enabled);
+        QWidget *createAnimationProperties();
+
     protected:
+
+        //! Pause interactive playback when its result workspace is hidden.
+        void hideEvent(QHideEvent *event) override;
+        void showEvent(QShowEvent *event) override;
 
         //! Create animation from screenshots.
         void createAnimation(uint modelID);
