@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <cmath>
 
 #include <QApplication>
 #include <QAction>
@@ -3368,6 +3369,8 @@ private slots:
         SessionModelGuard models(session);
         Model source;
         QVERIFY(loadTinyTruss(directory, QStringLiteral("host-result-source"), &source));
+        source.getProblemSetup().getStructuralDynamicsSetup().setEnabled(false);
+        source.getTimeSolver().setEnabled(false);
         const QJsonObject sourceMaterial = source.getElementGroupPtr(0)->getMaterial().toJson();
         const QString sourceIdentity = models.add(source);
         const QString sourceName = session->getModel(session->findModelByCommandIdentity(sourceIdentity)).getName();
@@ -3402,10 +3405,7 @@ private slots:
         QVERIFY(displaySupported);
         const QString artifactId = job.value("resultArtifactId").toString();
         QVERIFY(!artifactId.isEmpty());
-        const QJsonObject channelPage = manager.nativeResultQuery(jobId, "channels", {{"artifactId", artifactId}, {"offset", 0}, {"limit", 1}});
-        QVERIFY2(channelPage.value("valid").toBool(), qPrintable(QJsonDocument(channelPage).toJson()));
-        const QJsonObject physicalChannel = channelPage.value("channels").toArray().first().toObject();
-        const QString channelId = physicalChannel.value("channelId").toString();
+        const QString channelId = QStringLiteral("node:%1:displacement:X").arg(source.getNodePhysicalId(0));
         const auto display = [&](const QString &artifact, const QString &channel) {
             return host->handle(hostRequest("native.result.display", {{"jobId", jobId}, {"artifactId", artifact}, {"channelId", channel}}));
         };
@@ -3467,7 +3467,7 @@ private slots:
         QCOMPARE(field.value("artifactId").toString(), artifactId);
         QCOMPARE(field.value("fieldDisplayScope").toString(), QString("full-variable-magnitude"));
         QCOMPARE(field.value("coordinateSystem").toString(), QString("global"));
-        QCOMPARE(field.value("unit"), physicalChannel.value("unit"));
+        QCOMPARE(field.value("unit"), QJsonValue("m"));
         QCOMPARE(session->modelCommandStamp(session->findModelByCommandIdentity(sourceIdentity)), sourceStampBeforeDisplay);
         QCOMPARE(session->modelCommandStamp(session->findModelByCommandIdentity(resultIdentity)), resultStampBeforeDisplay);
         const uint displayedID = session->findModelByCommandIdentity(resultIdentity);
@@ -3479,6 +3479,36 @@ private slots:
         const auto &displayData = session->getModel(displayedID).getEntityGroupPtr(
             session->getModel(displayedID).getEntityGroupID(picks.first().getEntityID().getType(), picks.first().getEntityID().getEid()))->getData();
         QVERIFY(displayData.findVariableByDisplayType(R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR) != R_VARIABLE_NONE);
+        const auto nodal = [&](const QJsonObject &params) {
+            auto request = params;
+            request.insert("jobId", jobId);
+            return host->handle(hostRequest("native.result.nodal.query", request));
+        };
+        const auto response = nodal({{"artifactId", artifactId}, {"nodePhysicalId", field.value("nodePhysicalId")}});
+        QVERIFY2(response.value("status").toString() == "ok", qPrintable(QJsonDocument(response).toJson()));
+        const auto nodalResult = response.value("result").toObject();
+        const auto probe = nodalResult.value("probe").toObject();
+        QFile registeredManifest(job.value("resultManifestRef").toString());
+        QVERIFY(registeredManifest.open(QIODevice::ReadOnly));
+        const auto metadata = QJsonDocument::fromJson(registeredManifest.readAll()).object();
+        QCOMPARE(metadata.value("analysis").toObject().value("type"), QJsonValue("static"));
+        QCOMPARE(probe.value("modelSha256"), metadata.value("terminalModel").toObject().value("sha256"));
+        QCOMPARE(probe.value("nodePhysicalId"), field.value("nodePhysicalId"));
+        QCOMPARE(probe.value("unit"), field.value("unit"));
+        const auto &displayedModel = session->getModel(displayedID);
+        const auto &displacement = displayedModel.getVariable(displayedModel.findVariable(R_VARIABLE_DISPLACEMENT));
+        const auto xyz = probe.value("componentsXYZ").toArray();
+        QCOMPARE(xyz.size(), 3);
+        double magnitude = 0;
+        for (uint axis = 0; axis < 3; ++axis)
+        {
+            QCOMPARE(xyz[axis].toDouble(), displacement.getValue(axis, picks.first().getNodeID()));
+            magnitude = std::hypot(magnitude, xyz[axis].toDouble());
+        }
+        QCOMPARE(probe.value("magnitude").toDouble(), magnitude);
+        QCOMPARE(nodalResult.value("provenance").toObject().value("manifestSha256"), job.value("resultManifestSha256"));
+        QCOMPARE(nodal({{"artifactId", "artifact-another-job"}}).value("status"), QJsonValue("rejected"));
+        QCOMPARE(nodal({{"artifactId", artifactId}, {"recordNo", 10000}}).value("code"), QJsonValue("FRAME_NOT_FOUND"));
         QCOMPARE(openedResult.value(QStringLiteral("sourceJob")).toObject().value(QStringLiteral("jobId")).toString(), jobId);
         QVERIFY(!openedResult.value(QStringLiteral("persistentDocumentId")).toString().isEmpty());
         const QJsonObject sourceJob = openedResult.value(QStringLiteral("sourceJob")).toObject();

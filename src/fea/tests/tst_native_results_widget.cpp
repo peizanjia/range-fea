@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTableWidget>
@@ -24,6 +25,7 @@ struct ResultStore
     int liveRevision = 1;
     bool pending = false;
     bool unavailable = false;
+    bool staticResult = false;
     int catalogQueries = 0;
     QJsonObject read(const QString &operation, const QJsonObject &args)
     {
@@ -42,11 +44,27 @@ struct ResultStore
             if (pending) return {{"valid", false}, {"code", "RESULT_PENDING"}, {"message", "Waiting for the first accepted frame"}};
             if (unavailable) return {{"valid", false}, {"code", "RESULT_UNAVAILABLE"}, {"message", "Result unavailable"}};
             response.insert("jobId", job); response.insert("frameCount", frameCount);
-            response.insert("analysis", QJsonObject{{"type", "structural-dynamics"}});
+            response.insert("analysis", QJsonObject{{"type", staticResult ? "static" : "structural-dynamics"}});
             response.insert("sourceKind", "native-passive");
             response.insert("sourceSnapshotRef", QJsonObject{{"projectId", "project-" + job}, {"sourceRevision", 7}});
             response.insert("proofScope", QJsonObject{{"scope", "frozen-software-inputs"}});
             response.insert("live", live); response.insert("completed", !live);
+        }
+        else if (kind == "nodal")
+        {
+            const int node = args.value("nodePhysicalId").toInt(7);
+            if (node != 7 && node != 8) return {{"valid", false}, {"message", "Physical node is absent"}};
+            const int record = args.value("recordNo").toInt(staticResult ? 0 : 3);
+            const double time = staticResult ? 0.0 : (record == 1 ? .1 : .3);
+            const QJsonObject probe{{"recordNo", record}, {"timeS", time}, {"nodePhysicalId", node},
+                {"modelSha256", QString(64, record == 1 ? 'a' : 'b')}, {"originKind", staticResult ? "terminal" : "produced"},
+                {"componentsXYZ", QJsonArray{.003, .004, 0.0}}, {"magnitude", .005 + valueShift}, {"unit", "m"}};
+            response.insert("probe", probe);
+            response.insert("frames", staticResult ? QJsonArray{QJsonObject{{"recordNo", 0}, {"timeS", 0.0}}}
+                : QJsonArray{QJsonObject{{"recordNo", 1}, {"timeS", .1}}, QJsonObject{{"recordNo", 3}, {"timeS", .3}}});
+            response.insert("provenance", QJsonObject{{"completed", true}, {"frameCount", staticResult ? 1 : 2},
+                {"sourceSnapshotRef", QJsonObject{{"sourceRevision", "7"}, {"modelSha256", QString(64, 'c')}}},
+                {"nodalProbe", probe}});
         }
         else if (kind == "channels")
         {
@@ -118,7 +136,87 @@ private slots:
     void liveRefreshFollowsLatestButExplicitArtifactAndHeldSnapshotStayFixed();
     void mixedFrameOriginsBeyondFirstPageSurviveFrozenCsv();
     void pendingFirstFramePollsThroughLiveAndStopsAtTerminalOrFailure();
+    void staticProbeExportsExactNodeFrameAndProvenance();
+    void transientProbeSelectsOnlyPersistedFramesAndRejectsMissingNode();
+    void lateNodalReplyCannotCrossSourceSwitch();
 };
+
+void TestNativeResultsWidget::staticProbeExportsExactNodeFrameAndProvenance()
+{
+    ResultStore store; store.staticResult = true; store.frameCount = 0;
+    NativeResultsWidget widget;
+    QJsonObject displayed;
+    widget.setQueryHandler([&](const auto &operation, const auto &args) {
+        if (operation == "native.result.display")
+        {
+            displayed = args;
+            return QJsonObject{{"valid", true}};
+        }
+        return store.read(operation, args);
+    });
+    widget.setArtifact("static", "artifact-static", "Verified static source");
+    QTRY_COMPARE(widget.displaySnapshot().value("snapshotKind").toString(), QString("nodal-displacement"));
+    const auto snapshot = widget.displaySnapshot();
+    QCOMPARE(snapshot.value("probe").toObject().value("recordNo").toInt(), 0);
+    QCOMPARE(snapshot.value("samples").toArray().first().toObject().value("value").toDouble(), .005);
+    QVERIFY(widget.findChild<QLabel *>("nativeResultSource")->text().contains("global displacement XYZ"));
+    auto *table = widget.findChild<QTableWidget *>("nativeResultTable");
+    QCOMPARE(table->rowCount(), 1); QCOMPARE(table->item(0, 0)->text(), QString("0"));
+    QCOMPARE(table->item(0, 3)->text(), QString("terminal"));
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const QString path = directory.filePath("probe.csv"); QString error;
+    QVERIFY2(widget.exportCsv(path, &error), qPrintable(error));
+    QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto row = csvRow(file.readAll().split('\n')[1]);
+    QCOMPARE(row[3], QString("node:7:displacement:magnitude"));
+    QCOMPARE(row[9], QString("0")); QCOMPARE(row[10], QString("0")); QCOMPARE(row[11].toDouble(), .005);
+    QCOMPARE(QJsonDocument::fromJson(row[6].toUtf8()).object().value("nodalProbe"), snapshot.value("probe"));
+    auto *field = widget.findChild<QPushButton *>("nativeResultDisplayField");
+    QVERIFY(field->isEnabled());
+    field->click();
+    QCOMPARE(displayed.value("jobId"), snapshot.value("jobId"));
+    QCOMPARE(displayed.value("artifactId"), snapshot.value("artifactId"));
+    QCOMPARE(displayed.value("channelId"), QJsonValue("node:7:displacement:X"));
+    widget.setHeld(true); store.valueShift = 1; widget.refreshResults();
+    QTest::qWait(30); QCOMPARE(widget.displaySnapshot(), snapshot);
+}
+
+void TestNativeResultsWidget::transientProbeSelectsOnlyPersistedFramesAndRejectsMissingNode()
+{
+    ResultStore store; store.frameCount = 2; store.channelCount = 1;
+    NativeResultsWidget widget;
+    widget.setQueryHandler([&](const auto &operation, const auto &args) { return store.read(operation, args); });
+    widget.setArtifact("one", "artifact-one", "Transient");
+    QTRY_VERIFY(!widget.displaySnapshot().value("summary").toObject().isEmpty());
+    widget.findChild<QPushButton *>("nativeResultProbe")->click();
+    QTRY_COMPARE(widget.displaySnapshot().value("probe").toObject().value("recordNo").toInt(), 3);
+    auto *frames = widget.findChild<QComboBox *>("nativeResultProbeFrame");
+    QCOMPARE(frames->count(), 2); QCOMPARE(frames->itemData(0).toInt(), 1); QCOMPARE(frames->itemData(1).toInt(), 3);
+    frames->setCurrentIndex(0);
+    QTRY_COMPARE(widget.displaySnapshot().value("probe").toObject().value("recordNo").toInt(), 1);
+    QCOMPARE(widget.displaySnapshot().value("probe").toObject().value("timeS").toDouble(), .1);
+    widget.findChild<QLineEdit *>("nativeResultProbeNode")->setText("99");
+    QSignalSpy failures(&widget, &NativeResultsWidget::queryFailed);
+    widget.findChild<QPushButton *>("nativeResultProbe")->click();
+    QTRY_COMPARE(failures.count(), 1);
+    QVERIFY(widget.displaySnapshot().value("samples").toArray().isEmpty());
+    QVERIFY(!widget.findChild<QPushButton *>("nativeResultExport")->isEnabled());
+}
+
+void TestNativeResultsWidget::lateNodalReplyCannotCrossSourceSwitch()
+{
+    ResultStore store; store.staticResult = true; store.frameCount = 0;
+    NativeResultsWidget widget; bool switched = false;
+    widget.setQueryHandler([&](const auto &operation, const auto &args) {
+        const auto response = store.read(operation, args);
+        if (operation == "native.result.nodal.query" && !switched)
+        { switched = true; widget.setArtifact("second", "artifact-second", "Second static source"); }
+        return response;
+    });
+    widget.setArtifact("first", "artifact-first", "First static source");
+    QTRY_COMPARE(widget.displaySnapshot().value("artifactId").toString(), QString("artifact-second"));
+    QCOMPARE(widget.displaySnapshot().value("jobId").toString(), QString("second"));
+}
 
 void TestNativeResultsWidget::finitePagesAndChannelSelection()
 {

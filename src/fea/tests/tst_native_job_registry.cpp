@@ -1478,6 +1478,26 @@ private slots:
                  original.value(QStringLiteral("resultSourceBinding")).toObject().value(QStringLiteral("savedArtifactHash")).toString());
         QCOMPARE(proof.value(QStringLiteral("originManifestSha256")), original.value(QStringLiteral("resultManifestSha256")));
         QCOMPARE(proof.value(QStringLiteral("originManifestPath")), original.value(QStringLiteral("resultManifestRef")));
+        const auto probeAt = [&](int record) {
+            return session->getModelCommandHost()->handle({
+                {"apiVersion","range.host/v1"}, {"requestId",QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"operation","native.result.nodal.query"},
+                {"parameters",QJsonObject{{"jobId",restartedJob}, {"artifactId",restarted.value("resultArtifactId")},
+                                          {"recordNo",record}}}});
+        };
+        const auto checkedHistory = probeAt(400);
+        QVERIFY2(checkedHistory.value("status") == "ok", qPrintable(QJsonDocument(checkedHistory).toJson()));
+        const auto historyProbe = checkedHistory.value("result").toObject().value("probe").toObject();
+        QCOMPARE(historyProbe.value("origin"), reused.value("origin"));
+        QCOMPARE(historyProbe.value("historyProof"), QJsonValue(proof));
+        QCOMPARE(historyProbe.value("modelSha256"), reused.value("sha256"));
+        const auto laterFrame = frames[1].toObject();
+        const auto checkedLater = probeAt(laterFrame.value("recordNo").toInt());
+        QVERIFY2(checkedLater.value("status") == "ok", qPrintable(QJsonDocument(checkedLater).toJson()));
+        const auto laterProbe = checkedLater.value("result").toObject().value("probe").toObject();
+        QCOMPARE(laterProbe.value("origin"), laterFrame.value("origin"));
+        QCOMPARE(laterProbe.value("modelSha256"), laterFrame.value("sha256"));
+        QCOMPARE(probeAt(401).value("code"), QJsonValue("FRAME_NOT_FOUND"));
         const QJsonArray journal = restarted.value(QStringLiteral("resultFrames")).toArray();
         QCOMPARE(journal.size(), 3);
         for (int index = 0; index < journal.size(); ++index)
@@ -1496,6 +1516,7 @@ private slots:
         auto rejected = std::make_unique<SolverTask>(Application::instance()->getApplicationSettings(), restartID);
         QVERIFY(!rejected->captureInputSnapshot(restart, session->modelCommandStamp(restartID), restartID));
         QVERIFY(!manager.nativeResultQuery(restartedJob, QStringLiteral("catalog"), {}).value(QStringLiteral("valid")).toBool());
+        QCOMPARE(probeAt(400).value("status"), QJsonValue("rejected"));
     }
 
     void terminalModelReplacementAfterReadbackCannotSucceed()
@@ -1870,6 +1891,17 @@ private slots:
         QCOMPARE(journalFrames.first().toObject().value(QStringLiteral("sha256")).toString(), frame.value(QStringLiteral("sha256")).toString());
         const QJsonObject completedCatalog = manager.nativeResultQuery(jobId, QStringLiteral("catalog"), {});
         QVERIFY2(completedCatalog.value(QStringLiteral("valid")).toBool(), qPrintable(completedCatalog.value(QStringLiteral("message")).toString()));
+        const QJsonObject nodal = session->getModelCommandHost()->handle({
+            {"apiVersion","range.host/v1"}, {"requestId",QUuid::createUuid().toString(QUuid::WithoutBraces)},
+            {"operation","native.result.nodal.query"},
+            {"parameters",QJsonObject{{"jobId",jobId}, {"artifactId",finished.value("resultArtifactId")},
+                                      {"recordNo",frame.value("recordNo")}}}});
+        QVERIFY2(nodal.value("status") == "ok", qPrintable(QJsonDocument(nodal).toJson()));
+        const auto probe = nodal.value("result").toObject().value("probe").toObject();
+        QCOMPARE(probe.value("recordNo"), frame.value("recordNo"));
+        QCOMPARE(probe.value("timeS"), frame.value("timeS"));
+        QCOMPARE(probe.value("modelSha256"), frame.value("sha256"));
+        QCOMPARE(probe.value("unit"), QJsonValue("m"));
         const QString liveId = finished.value(QStringLiteral("resultArtifactId")).toString() + QStringLiteral("-live-1");
         const QJsonObject liveCatalog = manager.nativeResultQuery(jobId, QStringLiteral("catalog"), {{QStringLiteral("artifactId"), liveId}});
         QVERIFY2(liveCatalog.value(QStringLiteral("valid")).toBool(), qPrintable(liveCatalog.value(QStringLiteral("message")).toString()));

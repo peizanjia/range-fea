@@ -9,6 +9,7 @@
 
 class QComboBox;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QTableWidget;
 class QTimer;
@@ -40,14 +41,16 @@ private:
     QPointer<WorkflowProcess> workflow;
     bool workflowSource = false;
     bool followLive = false;
+    bool nodalMode = false;
     QString jobId, artifactId, fixedArtifactId, sourceLabel, mode, selectedChannel;
     QString pendingId, pendingOperation;
     quint64 generation = 0;
     int channelOffset = 0;
     QJsonArray channels, stagedChannels, samples;
-    QJsonObject provenance, summary, heldSnapshot;
-    QComboBox *channelBox, *rangeBox;
-    QPushButton *holdButton, *exportButton, *fieldButton;
+    QJsonObject provenance, summary, heldSnapshot, nodalSnapshot;
+    QComboBox *channelBox, *rangeBox, *frameBox;
+    QLineEdit *nodeEdit;
+    QPushButton *holdButton, *exportButton, *fieldButton, *probeButton;
     QLabel *statusLabel, *sourceInfo;
     QTableWidget *table;
     NativeResultCanvas *canvas;
@@ -57,6 +60,7 @@ private:
     void receive(const QString &operation, const QJsonObject &response);
     void fail(const QString &message, bool retryPending = false);
     void loadChannel();
+    void loadNodalProbe(bool useSelection);
     void refreshView();
     QJsonObject currentSnapshot() const;
     void chooseExport();

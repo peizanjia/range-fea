@@ -84,4 +84,4 @@ python3 -B scripts/benchmark/nonlinear-piezo/robust.py \
 
 使用理想合成电荷测量。电荷反馈 LQR 的输入权重由全状态基准的 0.01 调至 0.025。仿真结果对应明确的传感器、观测器和控制器配方。验收用当前杆长与施加电压独立恢复电荷，再逐拍复算观测器更正；篡改电荷或观测状态的独立负例均被拒绝。[传感器验证入口](../../../scripts/benchmark/nonlinear-piezo/README.md)
 
-两种控制各通过 120 次电荷观测校正，独立复算的创新量误差小于 4.6×10⁻¹⁶ C。与独立 ROM 相比，每拍电压请求 RMS 差为 0.311 V 和 0.266 V。同一施加电压下，非线性参考与全阶固定切线的横向位移 RMS 差为 13.145 mm 和 12.278 mm，局部切线相对工作点的最大变化约为 39%。两种工况各有 42 个松弛状态。完整证据位于 `artifacts/coursework-innovations-20261119/nonlinear-sensor/`，基准全状态数值复查位于其 `baseline-recheck/`。本轮可运行入口位于课程基准目录。GUI、Agent、一般连续体大变形、材料塑性、接触和真实硬件闭环需另行开发或验证。
+两种控制各通过 120 次电荷观测校正，独立复算的创新量误差小于 4.6×10⁻¹⁶ C。与独立 ROM 相比，每拍电压请求 RMS 差为 0.311 V 和 0.266 V。同一施加电压下，非线性参考与全阶固定切线的横向位移 RMS 差为 13.145 mm 和 12.278 mm，局部切线相对工作点的最大变化约为 39%。两种工况各有 42 个松弛状态。完整证据位于 `artifacts/coursework-innovations-20261119/nonlinear-sensor/`，基准全状态数值复查位于其 `baseline-recheck/`。本轮可运行入口位于课程基准目录。后续加入了 Qt 课程结果回放页。[界面与计算验收](../2026-11-07-manual-gui/COURSEWORK_GUI_EXECUTION.md#2026-11-30-窄窗与课程创新续作)

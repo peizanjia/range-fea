@@ -11,6 +11,7 @@
 #include <rpiezo_experiment_service.h>
 #include <rmodel_command_session.h>
 #include <rproject_catalog.h>
+#include <rnative_result_broker.h>
 #include <rtrusted_experiment_service.h>
 #include <rtrusted_convergence_service.h>
 #include <rtrusted_mechanics_service.h>
@@ -2545,6 +2546,7 @@ QJsonObject ModelCommandHost::handleReadOnly(const QJsonObject &request, const Q
         QStringLiteral("native.job.query"), QStringLiteral("native.job.recovery.query"),
         QStringLiteral("native.result.catalog.query"), QStringLiteral("native.result.channels.query"),
         QStringLiteral("native.result.series.query"), QStringLiteral("native.result.summary.query"),
+        QStringLiteral("native.result.nodal.query"),
         QStringLiteral("operation.query"), QStringLiteral("operations.query"), QStringLiteral("mesh.job.query"),
         QStringLiteral("experiment.query"), QStringLiteral("analysis.inspect"), QStringLiteral("analysis.diagnose")};
     const QString operation = request.value(QStringLiteral("operation")).toString();
@@ -3231,6 +3233,109 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         return ok(result);
     }
 
+    if (operation == QStringLiteral("native.result.nodal.query"))
+    {
+        QJsonObject required = parameters;
+        quint64 requestedNode = 0, requestedRecord = 0;
+        const bool hasNode = required.contains("nodePhysicalId"), hasRecord = required.contains("recordNo");
+        if ((hasNode && (!unsignedInteger(required.take("nodePhysicalId"), &requestedNode)
+                         || requestedNode == 0 || requestedNode >= RConstants::eod))
+            || (hasRecord && (!unsignedInteger(required.take("recordNo"), &requestedRecord)
+                             || requestedRecord > quint64(std::numeric_limits<int>::max())))
+            || !exactKeys(required, {"jobId", "artifactId"})
+            || !validToken(required.value("jobId")) || !validToken(required.value("artifactId")))
+            return invalid("INVALID_PARAMETERS", tr("A nodal probe requires a registered job/artifact and optional physical node and stored record numbers."));
+        const QString jobId = required.value("jobId").toString(), artifactId = required.value("artifactId").toString();
+        SolverManager &manager = SolverManager::getInstance();
+        // The registry/catalog boundary revalidates the registered source chain;
+        // callers never supply a MODEL or manifest path.
+        const auto catalog = manager.nativeResultQuery(jobId, "catalog", {{"artifactId", artifactId}, {"offset", 0}, {"limit", 1}});
+        if (!catalog.value("valid").toBool()) return invalid(catalog.value("code").toString(), catalog.value("message").toString());
+        const auto job = nativeJob(jobId);
+        if (job.value("state") != QJsonValue("succeeded") || !job.value("resultManifestVerified").toBool()
+            || !job.value("resultArtifactVerified").toBool() || job.value("resultArtifactId") != QJsonValue(artifactId))
+            return invalid("RESULT_UNAVAILABLE", tr("Nodal probes require the verified terminal artifact of a completed job."));
+        const auto verified = RNativeResultBroker::readVerifiedModels(job.value("resultManifestRef").toString(),
+            job.value("resultManifestSha256").toString());
+        if (!verified.valid) return invalid(verified.code, verified.message);
+        if (verified.jobId != jobId || verified.artifactId != artifactId
+            || verified.inputSnapshotSha256 != job.value("inputSnapshotSha256").toString()
+            || verified.inputPackageSha256 != job.value("inputPackageSha256").toString()
+            || verified.sourceSnapshotRef != catalog.value("sourceSnapshotRef").toObject())
+            return invalid("RESULT_SOURCE_MISMATCH", tr("The verified MODEL differs from the registered solve source."));
+        if (verified.records.isEmpty() || (verified.analysisType != "static"
+                                           && verified.analysisType != "structural-dynamics"))
+            return invalid("UNSUPPORTED_ANALYSIS_MODE", tr("Nodal displacement probes support static and structural dynamics results."));
+        const RNativeResultBroker::VerifiedRecord *selected = &verified.records.last();
+        QJsonArray frames;
+        bool foundRecord = !hasRecord;
+        for (const auto &record : verified.records)
+        {
+            frames.append(QJsonObject{{"recordNo", record.recordNo}, {"timeS", record.timeS}});
+            if (hasRecord && record.recordNo == int(requestedRecord)) { selected = &record; foundRecord = true; }
+        }
+        if (!foundRecord) return invalid("FRAME_NOT_FOUND", tr("The requested record is not a persisted native frame."));
+        QJsonValue frameSource = catalog.value("sourceSnapshotRef"), frameProof = QJsonValue::Null;
+        if (verified.analysisType == "structural-dynamics")
+        {
+            const auto offset = selected - verified.records.constData();
+            const auto page = offset == 0 ? catalog : manager.nativeResultQuery(jobId, "catalog",
+                {{"artifactId", artifactId}, {"offset", int(offset)}, {"limit", 1}});
+            if (!page.value("valid").toBool()) return invalid(page.value("code").toString(), page.value("message").toString());
+            const auto metadataPage = page.value("frames").toArray();
+            if (metadataPage.size() != 1)
+                return invalid("RESULT_SOURCE_MISMATCH", tr("The verified frame is absent from the registered catalog."));
+            const auto metadata = metadataPage.first().toObject();
+            if (metadata.value("recordNo").toInt(-1) != selected->recordNo
+                || metadata.value("sha256").toString() != selected->modelSha256
+                || metadata.value("originKind").toString() != selected->originKind)
+                return invalid("RESULT_SOURCE_MISMATCH", tr("The persisted frame provenance changed during the probe."));
+            frameSource = metadata.value("origin");
+            if (metadata.value("historyProof").isObject()) frameProof = metadata.value("historyProof");
+        }
+        const RModel &model = *selected->model;
+        uint node = RConstants::eod;
+        if (!hasNode && model.getNNodes()) requestedNode = model.getNodePhysicalId(0);
+        for (uint i = 0; i < model.getNNodes(); ++i)
+            if (model.getNodePhysicalId(i) == requestedNode) { node = i; break; }
+        if (node == RConstants::eod) return invalid("NODE_NOT_FOUND", tr("The physical node is absent from the verified frame."));
+        const uint variableID = model.findVariable(R_VARIABLE_DISPLACEMENT);
+        if (variableID == RConstants::eod) return invalid("FIELD_UNAVAILABLE", tr("This frame has no native displacement field."));
+        const auto &variable = model.getVariable(variableID);
+        if (variable.getApplyType() != R_VARIABLE_APPLY_NODE || variable.getNVectors() != 3
+            || variable.getNValues() != model.getNNodes() || variable.getUnits() != "m")
+            return invalid("FIELD_UNAVAILABLE", tr("The displacement field has unsupported dimensions or units."));
+        QJsonArray components;
+        double magnitude = 0;
+        for (uint axis = 0; axis < 3; ++axis)
+        {
+            const double value = variable.getValue(axis, node);
+            if (!std::isfinite(value)) return invalid("NONFINITE_RESULT_FIELD", tr("The node displacement is not finite."));
+            components.append(value); magnitude = std::hypot(magnitude, value);
+        }
+        if (!std::isfinite(magnitude)) return invalid("NONFINITE_RESULT_FIELD", tr("The node displacement magnitude is not finite."));
+        const auto after = nativeJob(jobId);
+        if (after.value("state") != QJsonValue("succeeded") || !after.value("resultArtifactVerified").toBool()
+            || !after.value("resultManifestVerified").toBool())
+            return invalid("RESULT_SOURCE_MISMATCH", tr("The registered result no longer verifies after the probe."));
+        for (const auto &key : {"resultArtifactId", "resultArtifactSha256", "resultManifestSha256", "inputSnapshotSha256", "inputPackageSha256"})
+            if (after.value(key) != job.value(key)) return invalid("RESULT_SOURCE_MISMATCH", tr("The registered result changed during the probe."));
+        QJsonObject provenance = catalog;
+        for (const auto &key : {"frames", "offset", "limit", "nextCursor", "reusedHistory", "reusedHistoryScope"})
+            provenance.remove(key);
+        provenance.insert("frameCount", verified.records.size());
+        provenance.insert("manifestSha256", verified.manifestSha256);
+        provenance.insert("inputSnapshotSha256", verified.inputSnapshotSha256);
+        provenance.insert("inputPackageSha256", verified.inputPackageSha256);
+        const QJsonObject probe{{"recordNo", selected->recordNo}, {"timeS", selected->timeS},
+            {"modelSha256", selected->modelSha256}, {"nodePhysicalId", double(requestedNode)},
+            {"coordinateSystem", "global"}, {"componentsXYZ", components}, {"magnitude", magnitude},
+            {"unit", "m"}, {"originKind", selected->originKind}, {"origin", frameSource}, {"historyProof", frameProof}};
+        provenance.insert("nodalProbe", probe);
+        return ok({{"valid", true}, {"operation", "nodal"}, {"jobId", jobId}, {"artifactId", artifactId},
+            {"frames", frames}, {"probe", probe}, {"provenance", provenance}});
+    }
+
     if (operation == QStringLiteral("native.result.catalog.query")
         || operation == QStringLiteral("native.result.channels.query")
         || operation == QStringLiteral("native.result.series.query")
@@ -3270,11 +3375,33 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             return invalid("ARTIFACT_IDENTITY_MISMATCH", tr("The catalog does not match the requested job and artifact."));
         if (job.value("resultArtifactId").toString() != artifactId)
             return invalid("ARTIFACT_IDENTITY_MISMATCH", tr("Field display requires the registered terminal artifact, not an earlier live snapshot."));
-        const QJsonObject summary = manager.nativeResultQuery(jobId, "summary",
-            {{"artifactId", artifactId}, {"channelId", parameters.value("channelId")}});
-        if (!summary.value("valid").toBool()) return invalid(summary.value("code").toString(), summary.value("message").toString());
-        if (summary.value("artifactId").toString() != artifactId || summary.value("channelId") != parameters.value("channelId"))
-            return invalid("ARTIFACT_IDENTITY_MISMATCH", tr("The physical channel does not match the requested artifact."));
+        QJsonObject summary;
+        if (catalog.value("analysis").toObject().value("type") == QJsonValue("static"))
+        {
+            const auto channel = parameters.value("channelId").toString().split(QLatin1Char(':'));
+            bool nodeNumber = false;
+            const auto node = channel.value(1).toUInt(&nodeNumber);
+            const auto axis = channel.value(3);
+            if (channel.size() != 4 || channel[0] != "node" || !nodeNumber || node == 0 || node == RConstants::eod
+                || channel[1] != QString::number(node) || channel[2] != "displacement"
+                || (axis != "X" && axis != "Y" && axis != "Z"))
+                return invalid("UNSUPPORTED_CHANNEL", tr("A static field display requires a physical nodal displacement channel."));
+            QJsonObject probeRequest = request;
+            probeRequest.insert("operation", "native.result.nodal.query");
+            probeRequest.insert("parameters", QJsonObject{{"jobId", jobId}, {"artifactId", artifactId}, {"nodePhysicalId", double(node)}});
+            const auto checked = handle(probeRequest);
+            if (checked.value("status") != QJsonValue("ok")) return checked;
+            const auto probe = checked.value("result").toObject().value("probe").toObject();
+            summary = {{"nodePhysicalId", probe.value("nodePhysicalId")}, {"unit", probe.value("unit")},
+                       {"variableId", "var-displacement"}, {"axis", axis}};
+        }
+        else
+        {
+            summary = manager.nativeResultQuery(jobId, "summary", {{"artifactId", artifactId}, {"channelId", parameters.value("channelId")}});
+            if (!summary.value("valid").toBool()) return invalid(summary.value("code").toString(), summary.value("message").toString());
+            if (summary.value("artifactId").toString() != artifactId || summary.value("channelId") != parameters.value("channelId"))
+                return invalid("ARTIFACT_IDENTITY_MISMATCH", tr("The physical channel does not match the requested artifact."));
+        }
         const QMap<QString, RVariableType> supported{
             {"var-displacement", R_VARIABLE_DISPLACEMENT}, {"var-velocity", R_VARIABLE_VELOCITY},
             {"var-acceleration", R_VARIABLE_ACCELERATION}, {"var-rotation", R_VARIABLE_ROTATION},
@@ -3862,7 +3989,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             {"readOnly", true}, {"identity", "registered-terminal-job-and-artifact"},
             {"scope", "axial-accepted-endpoints"}});
         for (const QString &quantity : {QStringLiteral("catalog"), QStringLiteral("channels"),
-                                       QStringLiteral("series"), QStringLiteral("summary")})
+                                       QStringLiteral("series"), QStringLiteral("summary"), QStringLiteral("nodal")})
             operations.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("native.result.") + quantity + QStringLiteral(".query")},
                 {QStringLiteral("version"), 1}, {QStringLiteral("readOnly"), true},
                 {QStringLiteral("identity"), QStringLiteral("registered-job-and-artifact")}});

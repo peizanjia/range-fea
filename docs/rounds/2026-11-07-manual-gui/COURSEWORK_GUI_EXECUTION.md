@@ -119,3 +119,46 @@
 2. 打开 `desktop-modal-release/` 下的第四阶梁记录。进入动画页查看频率与相位，再播放或导出。四个空间记录、实际 MP4 和 PNG 帧清单可用于离线备用。
 3. 进入控制对比页，依序导入 `coursework-solves/comparison-inputs/` 下的未控、LQR 与 MPC CSV。读取节点 5 的 Z 位移、RMS 和 MPC 电压。第 1–1,660 个接受步来自本轮全阶复算。
 4. 用 `nonlinear-sensor/verification.json` 对照几何非线性与固定切线轨迹，再用 `dwr/verification.json` 展示目标量与网格。两项都有原生复算和独立参考。
+
+## 2026-11-30 窄窗与课程创新续作
+
+本轮证据放在 `artifacts/coursework-next-20261130/`。计算输入、验证摘要、截图和导出分别保留。全长轨迹继续使用离线复算数据，短算例通过桌面原生求解提交流程运行。
+
+### 几何非线性与 ROM 控制
+
+工作点、杆索属性和采样设置固定。两档各运行未控、LQR、MPC，每组 600 个原生 FE 接受步。未控工况用于检验线性化适用范围。误差定义为非线性与固定切线参考的顶点 Y 位移 RMS 差，除以独立非线性参考的位移 RMS。
+
+| 初始扰动 | 未控线性化差异 | 未控索状态 | LQR / MPC 的全阶位移 RMS 降幅 |
+| --- | ---: | --- | ---: |
+| 1 mm | 0.154% | 全程受拉 | 66.70% / 66.59%，FE 全状态投影反馈 |
+| 100 mm | 27.85% | 106 个松弛状态，随后再拉紧 | 55.94% / 57.56%，原生电荷反馈和 ROM 观测器 |
+
+每个控制周期由 ROM 出指令。原生非线性 FE 按限幅和限速后的实际电压响应，并推进杆索当前构形。大扰动下独立重建的施加电压误差小于 2.2×10⁻¹⁵ V。两个幅值的控制权重和反馈配置各见 `study-contract.json` 与工况配方，降幅用于各自相对未控的对照。算例使用合成杆索与理想传感电荷。[完整复算命令](../../../scripts/benchmark/nonlinear-piezo/README.md)
+
+在 Qt 中分别启动了 20 步和 600 步电荷反馈 MPC。短计算约 32 s，完整计算约 11 min 25 s。通过各自原生结果清单读取节点 103 的 Y 位移，0.20 s 为 0.06919581569507707 m，6.00 s 为 −0.0028774662603320085 m。两者分别与六秒基准在同一接受步的值一致。工作台导出的同输入对照 CSV 含 601 行，逐行对齐原始值和单位。完整的短计算源、原生结果和长计算分别见 `native-preview-source/`、`desktop-preview/` 和 `desktop-native-piezo/`。
+
+### 目标导向加密
+
+同一粗网格按左右两个输出分别标记，各选出 4 个三角形且无交集。每条轨迹使用原生 TRI3 求解，独立制造解给出两个区域水平位移平均值。目标误差阈值为 0.04 m，左右目标加密均在 204 个自由度首次达标，均匀加密在 1,922 个自由度首次达标。本轮累计约 27 s 与 89 s，计入网格、富集、原问题和对偶求解。内存为对应进程族的峰值上界。无效区域、过期基准、超预算和取消均在候选提交前被拦截。试验由离线脚本驱动。将 DWR 证据接入 Host 审批及 Agent 候选试算仍待开发。[原生对照和负例](../../../scripts/benchmark/goal-oriented-mesh/NATIVE_CHECK.md)
+
+### 结果包和操作路径
+
+在本轮证据目录中为各求解结果生成结果包，将 `coursework.json` 和所引用的原始文件保存在同一目录。Qt 菜单为 **Results → More → Coursework studies**。结果包可播放同时间的位移、电压与索状态，或切到样本表导出。DWR 结果包可在 **Marked mesh** 比较原始粗网格上的两组标记，并在 **Plots** 查看自由度、误差与累计代价。CSV 保存全表、单位、结果包摘要和原始文件摘要。
+
+```sh
+run=artifacts/coursework-next-20261130
+python3 -B scripts/benchmark/coursework_study.py nonlinear "$run/nonlinear-small" "$run/nonlinear-small/coursework.json"
+python3 -B scripts/benchmark/coursework_study.py nonlinear "$run/nonlinear-sensor" "$run/nonlinear-sensor/coursework.json"
+python3 -B scripts/benchmark/goal-oriented-mesh/marker_view.py "$run/dwr-study/verification.json"
+python3 -B scripts/benchmark/coursework_study.py mesh "$run/dwr-study" "$run/dwr-study/coursework.json"
+```
+
+已有同名结果包时可直接打开或使用同目录中的新文件名生成。原生位移探针由 **Results → More → Native job results** 进入。作业登记、工件和已接受 MODEL 核验后才返回节点物理 ID、实际帧、全局 XYZ 与模长。CSV 逐行带帧号和量纲，XYZ 与 MODEL 摘要保留在来源字段。静力终帧可定位同节点的位移云图。瞬态场的跨视图自动同步和单元探针仍待接入。
+
+### 本地桌面彩排
+
+- Qt 6.10.2，Linux X11，Mesa llvmpipe。用同一冻结梁在两个独立配置中发起静力求解，打开结果、第四阶模态记录和课程结果包。模型复制到各自工作目录，避免求解器改写原样本。
+- 亮色 1440×900、1024×700、960×600，以及 150% 缩放的等效 960×600 均核对了 Load、500 kg、重力方向及约 4,903 N 的载荷标注。切到 Right 后显示支承条件。深色和关闭标注的画面也保留。宽窗从模型页到载荷表需选择 Physics、Load、Weight。窄窗另需打开树，收起树后 960 px 窗口在属性栏旁保留约 690 px 逻辑视口。
+- 两次新作业均以同一份 1,631 四面体梁为输入，节点位移峰值约 1.15115 mm。独立积分的总外载为 −4,948.319185 N，竖向反力误差约 2.51×10⁻⁸ N，支承位移为零。第一轮探针导出中，节点 1、静力记录 0 的位移模长为 0.0011499903535399393 m，和 XYZ 向量独立合成一致。模态样本是离线打开的已核对记录，界面保留输入关联未核验的状态。
+- 两次彩排均播放了第四阶模态，通过不同相位的几何画面核对实际变形。第二次导出的 MP4 为 30 帧、1.25 s，相应 30 张 PNG 中有 15 张不同画面。真实窗口的证据在 `rehearsal-a/`、`rehearsal-b/`。数值与视频核对分别见 `gui-export-check.json`、`rehearsal-b/modal-video-check.json`。本轮从 Linux 源码构建验证，安装包和外部 Agent 服务另有验收范围。
+- 十一组 Linux CTest 全部通过。完善静力云图入口和续算帧来源后，重新通过静力定位、续算旧帧身份、修改或关闭源模型后的核对，以及原生结果组件的定向测试。记录分别见 `final-ctest.log`、`final-native-static-test.log`、`final-native-frames-test.log` 和 `final-native-widget-test.log`。DWR 的七项脚本测试和两个文档布局测试另有日志。
