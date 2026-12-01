@@ -52,6 +52,11 @@ const RRVector &PickValue::getValues() const
     return this->values;
 }
 
+double PickValue::getColorBarValue() const
+{
+    return this->values.size() == 1 ? this->values[0] : RRVector::euclideanNorm(this->values);
+}
+
 void PickValue::setValues(const RRVector &values)
 {
     this->values = values;

@@ -1,6 +1,7 @@
 #include <omp.h>
 
 #include <rbl_r3vector.h>
+#include <rml_display_range.h>
 #include <rml_shape_generator.h>
 #include <rml_triangle.h>
 
@@ -683,10 +684,7 @@ std::vector<double> GLVectorField::getScalarValues(uint elementID, RVariableAppl
 
     for (uint i=0;i<scalarValues.size();i++)
     {
-        scalarValues[i] = (scalarValues[i] - minValue) / (maxValue - minValue);
-
-        scalarValues[i] = std::min(scalarValues[i],0.99);
-        scalarValues[i] = std::max(scalarValues[i],0.01);
+        scalarValues[i] = std::clamp(RDisplayRange::normalize(scalarValues[i],minValue,maxValue),0.01,0.99);
     }
 
     return scalarValues;

@@ -11,6 +11,7 @@
 #include <QScreen>
 
 #include <rbl_stop_watch.h>
+#include <rml_display_range.h>
 
 #include "gl_widget.h"
 #include <cmath>
@@ -954,7 +955,7 @@ void GLWidget::drawValueRanges(QPainter &painter)
                 for (int k=0;k<vectorList.size();k++)
                 {
                     pickedPositions.push_back(vectorList.at(k).getPosition());
-                    pickedValues.push_back(RRVector::euclideanNorm(vectorList.at(k).getValues()));
+                    pickedValues.push_back(vectorList.at(k).getColorBarValue());
                 }
             }
 
@@ -1092,9 +1093,14 @@ void GLWidget::drawValueRange(QPainter &painter,
     // Picked values
     for (uint i=0;i<pickedValues.size();i++)
     {
+        if (!std::isfinite(pickedValues[i]))
+        {
+            continue;
+        }
+        const double fraction = RDisplayRange::normalize(pickedValues[i],lowerValue,upperValue);
         int pickedWidth = imageWidth;
         int pickedX = imageX - pickedWidth;
-        int pickedY = imageY + imageHeight - qRound(double(imageHeight) * (pickedValues[i] - lowerValue)/ (upperValue - lowerValue));
+        int pickedY = imageY + imageHeight - qRound(double(imageHeight)*fraction);
 
         painter.setPen(borderColor);
         painter.drawLine(pickedX,pickedY,pickedX+pickedWidth,pickedY);
@@ -1103,7 +1109,9 @@ void GLWidget::drawValueRange(QPainter &painter,
         painter.drawLine(pickedX,pickedY,pickPosition.x(),pickPosition.y());
 
         painter.setPen(QColor(200,0,0,255));
-        painter.drawText(rangeX+padding,pickedY-fontPixelDescent+qRound(double(fontPixelHeight)*(pickedValues[i] - lowerValue)/ (upperValue - lowerValue)),QLocale().toString(pickedValues[i]));
+        painter.drawText(rangeX+padding,
+                         pickedY-fontPixelDescent+qRound(double(fontPixelHeight)*fraction),
+                         QLocale().toString(pickedValues[i]));
     }
     R_LOG_TRACE_OUT;
 }

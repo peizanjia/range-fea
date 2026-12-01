@@ -27,10 +27,12 @@
 
 固定点位于 E 区右底角向内 50 mm 的 45° 方向。采样单元和峰值位置随网格变化，固定点数值也仍有离散误差。网格对照和独立 TRI6 证据用于衡量这一影响。[固定点及尖角的独立核验](../2026-11-18-coursework-plane-strain/RELIABILITY.md)
 
-## 桌面显示的续作条件
+## 桌面色标与拾取
 
-旧模型复制后经 CLI 直接复算，结果文件的 σzz 值和色标范围都更新为约 −317.13 至 162.42 kPa。将这一结果通过桌面更新使用的 `RModel::update` 合入旧模型时，读数已更新，色标仍为 [0, 0]。云图拾取标签也需要保留单分量的正负号。下一步用压应力、恒定场和有效自定义色标固定回归，随后把同一作业、单元、应力分量和单位贯穿云图、探针与 CSV。[桌面更新路径](../../../src/fea/src/model_io.cpp) · [拾取色标](../../../src/fea/src/gl_widget.cpp)
+旧模型经 CLI 直接复算，结果文件的 σzz 值和色标范围都更新为约 −317.13 至 162.42 kPa。修复前桌面使用 `RModel::update` 合入该结果，读数更新而色标被旧的 [0, 0] 覆盖。模型库 `c3999f3` 复验得到 −317.13 至 162.42 kPa，保留有效自定义色标和原有调色板、显示开关及缩放。恒定场的普通单元、切面及拾取在色标中点绘制。[桌面更新路径](../../../src/fea/src/model_io.cpp) · [归一化规则](../../../src/range-model-lib/include/rml_display_range.h)
+
+原生拾取从单元读取的 −160 MPa 保留负号，向量拾取沿用模长。Linux 离屏回归覆盖模型读写、普通和插值单元色彩坐标、原生结果部件和模型操作。下一轮在两文档、两作业和非终帧中核对云图、探针和导出共享的已接受结果身份。真实窗口和普通元素应力的同源 CSV 继续按独立门限验收。[带符号拾取测试](../../../src/fea/tests/tst_gui_host_context.cpp) · [执行队列](EXECUTION_QUEUE.md)
 
 ## 本机证据
 
-原始记录位于 `artifacts/range-fea-roadmap-20261201/m0-3-plane-strain/`。膜条合同、旧版失败、结构回归和文件读回分别见 `acceptance-contract.json`、`red.log`、`structural-regression.junit.xml`、`solver-output/verification.json`。两级网格及复算数据在 `five-material/`，色标读数在 `legacy-display/`。课程源快照和既有结果文件继续保留为比较输入。
+原始记录位于 `artifacts/range-fea-roadmap-20261201/m0-3-plane-strain/`。膜条合同、旧版失败、结构回归和文件读回分别见 `acceptance-contract.json`、`red.log`、`structural-regression.junit.xml`、`solver-output/verification.json`。两级网格及复算数据在 `five-material/`，原始色标读数在 `legacy-display/`。修复后的 `overlay.json`、拾取和桌面 CTest 收据在同轮的 `m1-1-result-display/`。课程源快照和既有结果文件继续保留为比较输入。

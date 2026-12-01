@@ -198,6 +198,26 @@ class TestGuiHostContext : public QObject
 {
     Q_OBJECT
 private slots:
+    void pickedColorBarValuePreservesSignedStress()
+    {
+        Model model = meshSurfaceFixture();
+        const uint position = model.addVariable(RVariable(R_VARIABLE_STRESS_Z));
+        auto &stress = model.getVariable(position);
+        stress.setApplyType(R_VARIABLE_APPLY_ELEMENT);
+        stress.resize(1,model.getNElements());
+        stress.setValue(0,0,-160e6);
+
+        const PickItem pick(SessionEntityID(0,R_ENTITY_GROUP_SURFACE,0),0,0);
+        const auto values = model.getPickedResultsValues(pick).values(R_VARIABLE_STRESS_Z);
+        QCOMPARE(values.size(),1);
+        QCOMPARE(values.first().getColorBarValue(),-160e6);
+
+        RRVector vector(3,0.0);
+        vector[0] = -3.0;
+        vector[1] = 4.0;
+        QCOMPARE(PickValue(RR3Vector(0.0,0.0,0.0),vector).getColorBarValue(),5.0);
+    }
+
     void meshCommandsUseSharedControllerExactSourceAndManualApproval()
     {
         static QTemporaryDir workspace;

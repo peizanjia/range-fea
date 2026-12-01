@@ -3111,6 +3111,9 @@ int main(int argc, char **argv)
         settings.setValue("cloud/syncDataDirectory", false);
         // Bound native child parallelism in this isolated test settings directory.
         settings.setValue("application/nThreads", 4);
+        const QString solverPath = qEnvironmentVariable("RANGE_TEST_GUI_SOLVER");
+        if (!solverPath.isEmpty())
+            settings.setValue("application/solverPath", solverPath);
         lifecycleBootTrace("before settings sync");
         settings.sync();
         lifecycleBootTrace("after settings sync");

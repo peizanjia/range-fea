@@ -44,6 +44,9 @@ class PickValue
         //! Return const reference to pick values.
         const RRVector &getValues() const;
 
+        //! Return a signed scalar or the magnitude used for vector coloring.
+        double getColorBarValue() const;
+
         //! Set pick values.
         void setValues(const RRVector &values);
 

@@ -931,6 +931,9 @@ if(RANGE_BUILD_TESTS)
         TIMEOUT 120)
     # Stage 5 added multiple solver-backed convergence cases to this aggregate.
     set_tests_properties(tst_gui_model_operations PROPERTIES TIMEOUT 600)
+    # Single-config builds place the test executable and the solver in separate directories.
+    set_property(TEST tst_gui_model_operations APPEND PROPERTY ENVIRONMENT
+        "RANGE_TEST_GUI_SOLVER=$<TARGET_FILE:fea-solver>")
     # The combined GUI/model lifecycle suite includes long-running integration
     # workflows; keep its larger deadline separate from the short sibling tests.
     set_tests_properties(tst_gui_model_lifecycle PROPERTIES TIMEOUT 600)
