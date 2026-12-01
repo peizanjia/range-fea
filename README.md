@@ -1,5 +1,9 @@
 # Range Software - FEA
 
+## Coursework demo 课程演示
+
+For `codex/coursework-demo`, see the [课程演示功能清单](docs/reference/COURSEWORK_DEMO_FEATURES.md) and [课程演示操作手册](docs/reference/COURSEWORK_DEMO_USER_GUIDE.md). The guide includes the native beam and short piezo runs, modal animation, offline comparison packages, and the steps to reproduce the inputs.
+
 ## Current project and documentation
 
 The current course-project workstream is the [Trusted Computation Agent, Stages 0–8](docs/rounds/2026-10-21-trusted-computation/plans/TRUSTED_COMPUTATION_AGENT_PLAN.md): rod/beam modeling, diagnosis, independent verification, bounded numerical repair, convergence, Agent orchestration, controlled comparison, and course delivery. It builds on the existing Range FEA platform; the historical product stages and the separate PC, WF, and CW plans are not additional course stages.
@@ -38,7 +42,7 @@ The following command will attempt to download and install all required packages
 ```
 sudo ./src/range-build-tools/prereqs.sh
 ```
-_NOTE: In case your OS does not provide you with Qt version 6.8 or newer download and install it from [https://www.qt.io/download/](https://www.qt.io/download/)._
+_The current source requires Qt 6.10 or newer. [Qt downloads](https://www.qt.io/download/)._
 ## Build
 ```
 cmake -S src -B build-Release && \

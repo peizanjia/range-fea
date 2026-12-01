@@ -2,6 +2,8 @@
 
 [交付计划](plans/COURSEWORK_GUI_DELIVERY_20261129.md) · 工作分支 `codex/coursework-gui` · 开工基线 `1e7085a`
 
+演示版的 [功能清单](../../reference/COURSEWORK_DEMO_FEATURES.md) 与 [操作手册](../../reference/COURSEWORK_DEMO_USER_GUIDE.md) 记录当前入口。以下按日期保留每次彩排与验收的原始范围。
+
 ## 2026-11-29 导航与动画
 
 | 操作路径 | 改动与检查项 |

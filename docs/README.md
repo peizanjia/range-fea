@@ -6,6 +6,7 @@
 
 | 需求 | 入口 |
 |---|---|
+| 课程演示版的功能、现场复算与离线播放 | [功能清单](reference/COURSEWORK_DEMO_FEATURES.md) · [操作手册](reference/COURSEWORK_DEMO_USER_GUIDE.md) |
 | 追溯一次目标或交互轮次 | [轮次目录](history/README.md) |
 | 当前接口、SDK和GUI操作 | [持续手册](reference/README.md) |
 | 跨轮产品路线、CI和开发指南 | [开发导航](development/README.md) |

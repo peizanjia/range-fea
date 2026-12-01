@@ -4,6 +4,8 @@
 
 | 手册 | 起源目标／上下文 |
 |---|---|
+| [课程演示版功能清单](COURSEWORK_DEMO_FEATURES.md) | [课程 GUI 彩排与验收](../rounds/2026-11-07-manual-gui/COURSEWORK_GUI_EXECUTION.md) |
+| [课程演示版操作手册](COURSEWORK_DEMO_USER_GUIDE.md) | [课程基准与复算证据](../rounds/2026-11-19-coursework-innovations/README.md) |
 | [AGENT_OPERATIONS.md](AGENT_OPERATIONS.md) | [共用应用服务、GUI/Agent与受控扩展v1](../rounds/2026-10-01-application-agent-v1/README.md) |
 | [APPLICATION_SERVICE.md](APPLICATION_SERVICE.md) | [共用应用服务、GUI/Agent与受控扩展v1](../rounds/2026-10-01-application-agent-v1/README.md) |
 | [PROJECT_CATALOG.md](PROJECT_CATALOG.md) | [全工作流WF-01至WF-14](../rounds/2026-10-08-workflow-delivery/README.md) |

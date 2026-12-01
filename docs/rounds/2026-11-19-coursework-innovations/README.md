@@ -2,6 +2,8 @@
 
 课程交付已有 GUI、非线性压电和目标导向加密的验收记录。下一轮先做索松弛事件感知的 ROM 预测基准。[交付验收复核](COURSEWORK_NEXT_ITERATION.md#2026-11-30-验收复核) · [索松弛事件感知 ROM–MPC 计划](COURSEWORK_EVENT_AWARE_CONTROL_PLAN.md)
 
+课程版功能与现场步骤见 [功能清单](../../reference/COURSEWORK_DEMO_FEATURES.md) 和 [操作手册](../../reference/COURSEWORK_DEMO_USER_GUIDE.md)。
+
 11 月 18 日的三个根仓库提交补充了五材料平面应变、局部应力收敛及结构化 QUAD4 的计算证据。原生平面应变使用小变形线弹性公式。专用混合 TRUSS1 则使用当前构形装配杆和索的内力与切线，可在全阶计算中检验几何非线性及索的仅受拉特性。[平面应变验证](../2026-11-18-coursework-plane-strain/README.md) · [网格研究](../2026-11-18-coursework-plane-strain/MESH_STUDY.md) · [TRUSS1 装配](../../../src/range-solver-lib/include/rstructural_truss_assembly.h)
 
 本轮代码为课程验证入口，位于 `scripts/benchmark/`。试算结果位于本机 `artifacts/coursework-innovations-20261119/`。
