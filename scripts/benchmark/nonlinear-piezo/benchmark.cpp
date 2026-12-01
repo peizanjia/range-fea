@@ -1,5 +1,6 @@
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -64,7 +65,8 @@ RBoundaryCondition support(bool x, bool y, bool z)
     return condition;
 }
 
-RModel sourceModel(const QString &kind, bool sensorOnly, double amplitude, uint caseSteps)
+RModel sourceModel(const QString &kind, bool sensorOnly, double amplitude, uint caseSteps,
+                   const QJsonObject &externalConnection)
 {
     RModel model;
     model.setName("Synthetic oblique rod-piezo-cable nonlinear " + kind
@@ -178,7 +180,14 @@ RModel sourceModel(const QString &kind, bool sensorOnly, double amplitude, uint 
         outputs.append(QJsonObject{{"id", "apex_" + quantity}, {"physicalNodeId", 103},
                                    {"dof", "Y"}, {"quantity", quantity}});
     QJsonObject controller{{"kind", kind}, {"controlEveryFESteps", int(stride)}};
-    if (kind != "none") {
+    if (kind == "external") {
+        controller["stateSource"] = "sensor_only";
+        controller["selectedOutputs"] = QJsonArray{"drive"};
+        controller["voltageLower"] = QJsonArray{-3.};
+        controller["voltageUpper"] = QJsonArray{3.};
+        controller["deltaVoltageLimits"] = QJsonArray{.5};
+        controller["external"] = QJsonObject{{"connection", externalConnection}, {"initialState", QJsonObject{}}};
+    } else if (kind != "none") {
         controller["stateSource"] = sensorOnly ? "sensor_only" : "full_fe";
         controller["Q"] = QJsonArray{QJsonArray{20., 0.}, QJsonArray{0., 1.}};
         controller["R"] = QJsonArray{QJsonArray{sensorOnly && kind == "LQR" ? .025 : .01}};
@@ -216,13 +225,14 @@ RModel sourceModel(const QString &kind, bool sensorOnly, double amplitude, uint 
 struct Output {
     QSaveFile file;
     QTextStream stream;
-    Output(const QString &path) : file(path), stream(&file)
+    explicit Output(const QString &path, const char *header =
+                    "step,timeS,qX,qY,vX,vY,aX,aY,requestedV,appliedV,kineticJ,storedJ,electricalWorkJ,"
+                    "dampingJ,externalWorkJ,energyBalanceJ,residualNorm,maxTangentChangeRel,cableTaut,"
+                    "cableN,maxIterations,amplitudeLimited,slewLimited") : file(path), stream(&file)
     {
         require(file.open(QIODevice::WriteOnly), "Cannot open trace " + path);
         stream.setRealNumberPrecision(17);
-        stream << "step,timeS,qX,qY,vX,vY,aX,aY,requestedV,appliedV,kineticJ,storedJ,electricalWorkJ,"
-                  "dampingJ,externalWorkJ,energyBalanceJ,residualNorm,maxTangentChangeRel,cableTaut,"
-                  "cableN,maxIterations,amplitudeLimited,slewLimited\n";
+        stream << header << '\n';
     }
     void finish()
     {
@@ -303,11 +313,21 @@ public:
     }
 };
 
-void benchmark(const QDir &directory, const QString &kind, const QString &python, const QString &modules,
-               bool exportOnly, bool sensorOnly, double amplitude, uint caseSteps, bool nativeMpc = false)
+double chargeReadout(const Run &run)
 {
-    require(kind == "none" || kind == "LQR" || kind == "MPC", "Unknown benchmark controller");
-    auto model = sourceModel(kind, sensorOnly, amplitude, caseSteps);
+    const auto &readouts = run.acceptedRuntime().readouts;
+    const auto readout = std::find_if(readouts.cbegin(), readouts.cend(), [](const auto &item) {
+        return item.portId == "drive" && item.unit == "C" && !item.actionRecord;
+    });
+    require(readout != readouts.cend(), "Expected the native charge sensor at the left boundary");
+    return readout->deltaValue;
+}
+
+void benchmark(const QDir &directory, const QString &kind, const QString &python, const QString &modules,
+               bool exportOnly, bool sensorOnly, double amplitude, uint caseSteps, bool nativeOnly,
+               const QJsonObject &externalConnection)
+{
+    auto model = sourceModel(kind, sensorOnly, amplitude, caseSteps, externalConnection);
     auto bridge = PiezoAxialBackendBridge::create(model, python, modules);
     Run run(model, bridge.callbacks);
     const auto &system = run.system();
@@ -328,7 +348,7 @@ void benchmark(const QDir &directory, const QString &kind, const QString &python
     writeJson(directory.filePath(prefix + "-fixture.json"),
               QJsonObject{{"dt", dt}, {"steps", int(caseSteps)}, {"initialDisplacementM", amplitude},
                           {"source", "synthetic effective native scalar laws"},
-                          {"fullMechanicalDOFs", 2}, {"retainedModes", 1},
+                          {"fullMechanicalDOFs", 2}, {"retainedModes", kind == "external" ? 2 : 1},
                           {"initialQ", numbers(initial.displacements)}, {"initialV", numbers(initial.velocities)},
                           {"memberRigidityN", rigidity}, {"piezoCouplingNPerV", coupling},
                           {"cableInitialTensionN", cableTension},
@@ -337,28 +357,44 @@ void benchmark(const QDir &directory, const QString &kind, const QString &python
     if (exportOnly) return;
     Output output(directory.filePath(prefix + ".csv"));
     std::unique_ptr<ObserverTrace> observer;
-    if (sensorOnly && kind != "none")
+    if (sensorOnly && (kind == "LQR" || kind == "MPC"))
         observer = std::make_unique<ObserverTrace>(directory.filePath(prefix + "-observer.csv"));
+    std::unique_ptr<Output> samples;
+    if (kind == "none" && nativeOnly)
+        samples = std::make_unique<Output>(directory.filePath("none-sensors.csv"), "controlTick,timeS,chargeC");
+    QSaveFile externalTrace(directory.filePath("external-accepted.jsonl"));
+    if (kind == "external")
+        require(externalTrace.open(QIODevice::WriteOnly), "Cannot open external accepted trace");
     record(output, 0, initial, 0., 0., diagnose(driver, initial, reference), 0);
     std::vector<double> applied;
     while (run.hasRemainingSteps()) {
-        const bool recordObserver = observer && run.completedSteps() % stride == 0;
+        const uint leftStep = run.completedSteps();
+        const bool onTick = leftStep % stride == 0;
         const double sampleTime = run.acceptedState().time;
         const double previousApplied = applied.empty() ? 0. : applied.back();
-        double charge = 0.;
-        if (recordObserver) {
-            const auto &readouts = run.acceptedRuntime().readouts;
-            require(readouts.size() == 1 && readouts.front().portId == "drive"
-                        && readouts.front().unit == "C" && !readouts.front().actionRecord,
-                    "Expected the native charge sensor at the left control boundary");
-            charge = readouts.front().deltaValue;
-        }
+        const double charge = onTick && (observer || samples || kind == "external") ? chargeReadout(run) : 0.;
+        QElapsedTimer acceptedLatency;
+        acceptedLatency.start();
         auto step = run.prepare(model);
         run.validatePrepared(*step);
         run.commit(*step);
         const auto &runtime = run.acceptedRuntime();
-        if (recordObserver)
+        if (onTick && observer)
             observer->append(runtime.controlTick-1, sampleTime, charge, runtime.lastFrameBytes);
+        if (onTick && samples)
+            samples->stream << leftStep/stride << ',' << sampleTime << ',' << charge << '\n';
+        if (onTick && kind == "external") {
+            const auto packet = QJsonDocument::fromJson(runtime.lastFrameBytes).object();
+            const auto state = packet.value("candidateOpaqueState").toObject().value("externalControllerState").toObject();
+            require(!state.isEmpty() && runtime.controlTick == leftStep/stride+1,
+                    "External state did not advance at the accepted control boundary");
+            const QJsonObject trace{{"controlTick", int(leftStep/stride)}, {"leftStep", int(leftStep)},
+                                    {"timeS", sampleTime}, {"chargeC", charge}, {"previousAppliedV", previousApplied},
+                                    {"requestedV", runtime.heldRequested.at(0)}, {"firstAppliedV", runtime.lastApplied.at(0)},
+                                    {"prepareAndCommitMs", double(acceptedLatency.nsecsElapsed())/1e6}, {"providerState", state}};
+            const auto line = QJsonDocument(trace).toJson(QJsonDocument::Compact) + '\n';
+            require(externalTrace.write(line) == line.size(), "Cannot write external accepted trace");
+        }
         applied.push_back(runtime.lastApplied.at(0));
         record(output, run.completedSteps(), run.acceptedState(), runtime.heldRequested.at(0),
                runtime.lastApplied.at(0), diagnose(driver, run.acceptedState(), reference), 0,
@@ -367,7 +403,9 @@ void benchmark(const QDir &directory, const QString &kind, const QString &python
     }
     output.finish();
     if (observer) observer->finish();
-    if (nativeMpc) {
+    if (samples) samples->finish();
+    if (kind == "external") require(externalTrace.commit(), "Cannot commit external accepted trace");
+    if (nativeOnly) {
         std::cout << kind.toStdString() << " completed " << caseSteps << " native FE accepted steps\n";
         return;
     }
@@ -405,9 +443,12 @@ int main(int argc, char **argv)
     const RParallelExecutionContext execution(policy);
     try {
         const auto arguments = app.arguments();
-        require(arguments.size() >= 5, "Usage: benchmark OUTPUT KIND PYTHON MODULES [--export-only] [--sensor-only] [--small-disturbance] [--classroom-preview] [--native-mpc-amplitude-mm MM]");
+        require(arguments.size() >= 5, "Usage: benchmark OUTPUT KIND PYTHON MODULES [OPTIONS]");
+        const auto kind = arguments[2];
+        require(kind == "none" || kind == "LQR" || kind == "MPC" || kind == "external", "Unknown benchmark controller");
         bool exportOnly = false, sensorOnly = false, smallDisturbance = false, preview = false;
-        bool nativeMpc = false;
+        QString amplitudeOption;
+        QJsonObject externalConnection;
         double amplitude = defaultAmplitude;
         for (int index = 5; index < arguments.size(); ++index) {
             const auto &option = arguments[index];
@@ -415,22 +456,37 @@ int main(int argc, char **argv)
             else if (option == "--sensor-only" && !sensorOnly) sensorOnly = true;
             else if (option == "--small-disturbance" && !smallDisturbance) smallDisturbance = true;
             else if (option == "--classroom-preview" && !preview) preview = true;
-            else if (option == "--native-mpc-amplitude-mm" && !nativeMpc) {
-                require(++index < arguments.size(), "Missing native MPC amplitude in mm");
+            else if ((option == "--native-mpc-amplitude-mm" || option == "--native-passive-amplitude-mm"
+                      || option == "--external-amplitude-mm") && amplitudeOption.isEmpty()) {
+                require(++index < arguments.size(), "Missing native amplitude in mm");
                 bool valid = false;
                 const double millimetres = arguments[index].toDouble(&valid);
                 require(valid && std::isfinite(millimetres) && millimetres > 0. && millimetres <= 100.,
-                        "Native MPC amplitude must be finite and in (0, 100] mm");
+                        "Native amplitude must be finite and in (0, 100] mm");
                 amplitude = millimetres / 1000.;
-                nativeMpc = true;
+                amplitudeOption = option;
+            } else if (option == "--external-controller-config" && externalConnection.isEmpty()) {
+                require(++index < arguments.size(), "Missing external connection JSON path");
+                QFile file(arguments[index]);
+                require(file.open(QIODevice::ReadOnly) && file.size() <= 64*1024, "Invalid external connection file");
+                externalConnection = QJsonDocument::fromJson(file.readAll()).object();
+                require(!externalConnection.isEmpty(), "External connection must be a nonempty JSON object");
             }
             else throw std::invalid_argument("Unknown or duplicate benchmark option");
         }
         require(!preview || exportOnly, "The classroom preview exports a model for an independent native job");
-        require(!nativeMpc || (!smallDisturbance && !preview && arguments[2] == "MPC"),
-                "Native MPC amplitude requires MPC and excludes small disturbance/preview modes");
-        benchmark(QDir(arguments[1]), arguments[2], arguments[3], arguments[4], exportOnly, sensorOnly || nativeMpc,
-                  smallDisturbance ? .001 : amplitude, preview ? previewSteps : steps, nativeMpc);
+        require(amplitudeOption.isEmpty() || (!smallDisturbance && !preview), "Native single cases exclude small/preview modes");
+        require(amplitudeOption.isEmpty() || (kind == "MPC" && amplitudeOption == "--native-mpc-amplitude-mm")
+                    || (kind == "none" && amplitudeOption == "--native-passive-amplitude-mm")
+                    || (kind == "external" && amplitudeOption == "--external-amplitude-mm"),
+                "Native amplitude option must match the controller");
+        require((kind == "external") == !externalConnection.isEmpty()
+                    && (kind != "external" || amplitudeOption == "--external-amplitude-mm"),
+                "External runs require a connection configuration and explicit amplitude");
+        benchmark(QDir(arguments[1]), kind, arguments[3], arguments[4], exportOnly,
+                  sensorOnly || kind == "external" || amplitudeOption == "--native-mpc-amplitude-mm",
+                  smallDisturbance ? .001 : amplitude, preview ? previewSteps : steps,
+                  !amplitudeOption.isEmpty(), externalConnection);
     } catch (const RError &error) {
         std::cerr << error.getMessage().toStdString() << '\n';
         return 1;

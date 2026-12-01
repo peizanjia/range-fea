@@ -81,7 +81,15 @@ def _discretize(a, b, c, dt):
     return transition[:4, :4], transition[:4, 4:5], transition[:4, 5]
 
 
-def _schedules(plant, state, voltage, dt, variants):
+def _nominal_midpoints(state, voltage, dt):
+    midpoints = np.empty((len(voltage), 4))
+    for i, applied in enumerate(voltage):
+        midpoints[i] = _advance_nominal(state, applied, dt/2)
+        state = _advance_nominal(midpoints[i], applied, dt/2)
+    return midpoints
+
+
+def _schedules(plant, state, voltage, dt, variants, midpoints=None):
     schedules = {key: (np.empty((len(voltage), 4, 4)), np.empty((len(voltage), 4, 1)),
                        np.empty((len(voltage), 4))) for key in variants}
     if not len(voltage):
@@ -103,10 +111,9 @@ def _schedules(plant, state, voltage, dt, variants):
     if not dynamic:
         return schedules
     locked_taut = bool(trial_tension(state[:2]) > 0)
-    nominal = state.copy()
-    for i, applied in enumerate(voltage):
-        midpoint = _advance_nominal(nominal, applied, dt/2)
-        nominal = _advance_nominal(midpoint, applied, dt/2)
+    if midpoints is None:
+        midpoints = _nominal_midpoints(state, voltage, dt)
+    for i, (applied, midpoint) in enumerate(zip(voltage, midpoints)):
         for key in dynamic:
             branch = bool(trial_tension(midpoint[:2]) > 0) if key == "event" else locked_taut
             value, a, b = rhs_and_jacobian(midpoint, applied, branch)
@@ -129,6 +136,21 @@ def affine_schedule(plant, initial_state, nominal_applied, variant):
         raise ValueError(f"Unknown variant: {variant}")
     state, voltage, dt = _inputs(plant, initial_state, nominal_applied)
     return _schedules(plant, state, voltage, dt, (variant,))[variant]
+
+
+def branch_schedule(plant, initial_state, nominal_applied, *, operators=True):
+    """Return the scheduled cable branch at each 10 ms interval midpoint.
+
+    When operators are requested, return the paired event schedule and branch
+    history from the same nominal states. Otherwise skip discretization.
+    """
+    state, voltage, dt = _inputs(plant, initial_state, nominal_applied)
+    midpoints = _nominal_midpoints(state, voltage, dt)
+    taut = trial_tension(midpoints[:, :2]) > 0
+    if not operators:
+        return taut
+    schedule = _schedules(plant, state, voltage, dt, ("event",), midpoints)["event"]
+    return schedule, taut
 
 
 def predict(plant, initial_state, applied_voltage):

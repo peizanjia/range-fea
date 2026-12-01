@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import statistics
 import subprocess
 
 
@@ -47,7 +48,7 @@ def clean_empty_runtime(temporary, profile):
             path.rmdir()
 
 
-def verify_native_mpc(output, amplitude_mm):
+def verify_native_case(output, amplitude_mm, kind):
     def rows(name):
         with (output / name).open(newline="") as stream:
             result = [{key: float(value) for key, value in row.items()} for row in csv.DictReader(stream)]
@@ -55,14 +56,19 @@ def verify_native_mpc(output, amplitude_mm):
             raise RuntimeError(f"Empty or nonfinite native trace: {name}")
         return result
 
-    trace = rows("mpc.csv")
-    observer = rows("mpc-observer.csv")
+    trace = rows(f"{kind.lower()}.csv")
+    if kind == "external":
+        with (output / "external-accepted.jsonl").open() as stream:
+            observer = [json.loads(line) for line in stream]
+    else:
+        observer = rows("none-sensors.csv" if kind == "none" else "mpc-observer.csv")
     if len(trace) != 601 or len(observer) != 120:
-        raise RuntimeError("Native MPC requires 601 FE frames and 120 observer corrections")
+        raise RuntimeError("Native case requires 601 FE frames and 120 charge samples")
     if any(row["step"] != index or abs(row["timeS"] - .01 * index) > 1e-14
            for index, row in enumerate(trace)):
         raise RuntimeError("Incomplete native accepted-step grid")
     if any(row["controlTick"] != index or abs(row["timeS"] - .05 * index) > 1e-14
+           or not math.isfinite(row["chargeC"])
            for index, row in enumerate(observer)):
         raise RuntimeError("Incomplete native observer control grid")
     if trace[0]["qX"] != 0 or trace[0]["qY"] != amplitude_mm / 1000.:
@@ -71,13 +77,65 @@ def verify_native_mpc(output, amplitude_mm):
     peak_delta = max(abs(right["appliedV"] - left["appliedV"]) for left, right in zip(trace, trace[1:]))
     if peak_voltage > 3 + 1e-12 or peak_delta > .1 + 1e-12:
         raise RuntimeError("Native MPC exceeded voltage or FE-step slew limits")
+    if kind == "none" and any(row["appliedV"] != 0 or row["requestedV"] != 0 for row in trace):
+        raise RuntimeError("The passive study received a nonzero voltage")
     if any(row["cableTaut"] not in (0, 1) or row["cableN"] < -1e-12 for row in trace):
         raise RuntimeError("Invalid cable state or compressive cable force")
     slack = sum(left["cableTaut"] == 1 and right["cableTaut"] == 0 for left, right in zip(trace, trace[1:]))
     retaut = sum(left["cableTaut"] == 0 and right["cableTaut"] == 1 for left, right in zip(trace, trace[1:]))
-    return {"acceptedSteps": 600, "observerCorrections": 120,
+    checked = {"acceptedSteps": 600, "observerCorrections": 0 if kind == "none" else 120,
+            "chargeSamples": 120,
             "peakAppliedVoltageV": peak_voltage, "peakAppliedStepDeltaV": peak_delta,
             "slackTransitions": slack, "retautTransitions": retaut}
+    if kind == "external":
+        checked.update(verify_external(trace, observer))
+    return checked
+
+
+def verify_external(trace, observer):
+    latencies, fallbacks = [], {}
+    for index, row in enumerate(observer):
+        left = index * 5
+        state = row["providerState"]
+        request = row["requestedV"]
+        actual = trace[left]["appliedV"]
+        estimate = state["observer"]["state"]
+        branches = state["plannedCableTaut"]
+        if (row["leftStep"] != left or row["previousAppliedV"] != actual
+                or row["firstAppliedV"] != trace[left+1]["appliedV"]
+                or state["tick"] != index or state["requested"] != request or state["previous"] != actual
+                or not math.isfinite(request) or abs(request) > 3 or abs(request-actual) > .5 + 1e-12
+                or len(estimate) != 4 or not all(math.isfinite(value) for value in estimate)
+                or (branches is not None and (len(branches) != 50 or any(type(v) is not bool for v in branches)))):
+            raise RuntimeError("External accepted state or timing does not match the FE trace")
+        for applied in trace[left+1:left+6]:
+            actual += max(-.1, min(.1, request-actual))
+            if applied["requestedV"] != request or abs(applied["appliedV"]-actual) > 2e-12:
+                raise RuntimeError("External provider slew reconstruction does not match the accepted FE zeros/holds")
+        lag = row["prepareAndCommitMs"]
+        if not math.isfinite(lag) or lag <= 0:
+            raise RuntimeError("Invalid native control-step wall time")
+        latencies.append(lag)
+        if state["fallback"] is not None:
+            reason = state["fallback"]
+            fallbacks[reason] = fallbacks.get(reason, 0) + 1
+    return {"nativeControlStepMsMedian": statistics.median(latencies),
+            "nativeControlStepMsP95": sorted(latencies)[math.ceil(.95*len(latencies))-1],
+            "nativeControlStepsOver50Ms": sum(value > 50. for value in latencies),
+            "fallbacks": fallbacks}
+
+
+def external_configuration(runtime, plant_path, variant, deadline_ms):
+    provider = BENCHMARK / "event_controller.py"
+    dependencies = [provider, plant_path, *(BENCHMARK / name for name in
+                    ("event_observer.py", "event_two_mode.py", "event_predictors.py", "verify.py", "rom.py"))]
+    arguments = ["-B", "-u", str(provider), str(plant_path), variant]
+    if deadline_ms is not None:
+        arguments.extend(("--deadline-ms", str(deadline_ms)))
+    return {"transport": "stdio", "executable": str(runtime), "args": arguments,
+            "cwd": str(BENCHMARK), "dependencies": list(map(str, dependencies)),
+            "algorithm": {"id": "coursework-cable-mpc", "version": "1"},
+            "handshakeTimeout": 10., "requestTimeout": 5.}
 
 
 def main():
@@ -92,17 +150,34 @@ def main():
                         help="Export a 20-step model to run in the desktop solver")
     parser.add_argument("--small-disturbance", action="store_true", help="Freeze the 1 mm small-disturbance study")
     parser.add_argument("--sensor-only", action="store_true", help="Use the benchmark sensor-only feedback configuration")
-    parser.add_argument("--native-mpc-amplitude-mm", type=float,
-                        help="Run only native sensor-only MPC at an amplitude in (0, 100] mm; requires fresh --output")
+    single_case = parser.add_mutually_exclusive_group()
+    single_case.add_argument("--native-mpc-amplitude-mm", type=float, help="Run only native sensor-only MPC")
+    single_case.add_argument("--native-passive-amplitude-mm", type=float, help="Run only the passive charge-sampled plant")
+    single_case.add_argument("--external-amplitude-mm", type=float, help="Run only the external charge-only controller")
+    parser.add_argument("--prepare-only", action="store_true", help="Export a single-case fixture without integration")
+    parser.add_argument("--event-mpc", choices=("fixed", "current", "event", "locked"))
+    parser.add_argument("--event-plant", type=Path, help="Qualified plant export under artifacts/")
+    parser.add_argument("--event-deadline-ms", type=float, help="Apply a callback deadline with a hold fallback")
     arguments = parser.parse_args()
-    native_mpc = arguments.native_mpc_amplitude_mm is not None
-    if native_mpc:
-        if (not math.isfinite(arguments.native_mpc_amplitude_mm)
-                or not 0 < arguments.native_mpc_amplitude_mm <= 100):
-            parser.error("--native-mpc-amplitude-mm must be finite and in (0, 100] mm")
+    flags = (("MPC", "--native-mpc-amplitude-mm", arguments.native_mpc_amplitude_mm),
+             ("none", "--native-passive-amplitude-mm", arguments.native_passive_amplitude_mm),
+             ("external", "--external-amplitude-mm", arguments.external_amplitude_mm))
+    kind, amplitude_flag, amplitude_mm = next((item for item in flags if item[2] is not None), (None, None, None))
+    if kind is not None:
+        if not math.isfinite(amplitude_mm) or not 0 < amplitude_mm <= 100:
+            parser.error("Native case amplitudes must be finite and in (0, 100] mm")
         if not arguments.output or arguments.verify_only or arguments.small_disturbance or arguments.classroom_preview:
-            parser.error("--native-mpc-amplitude-mm requires explicit fresh --output and excludes --verify-only, --small-disturbance and --classroom-preview")
-        arguments.sensor_only = True
+            parser.error("A native single case requires fresh --output and excludes verification and preview modes")
+    if arguments.prepare_only and kind is None:
+        parser.error("--prepare-only requires a native single case")
+    if kind == "external":
+        if arguments.event_mpc is None or arguments.event_plant is None:
+            parser.error("External case requires --event-mpc and --event-plant")
+        if arguments.event_deadline_ms is not None and (not math.isfinite(arguments.event_deadline_ms)
+                                                        or arguments.event_deadline_ms <= 0):
+            parser.error("--event-deadline-ms must be finite and positive")
+    elif any(value is not None for value in (arguments.event_mpc, arguments.event_plant, arguments.event_deadline_ms)):
+        parser.error("Event MPC options require --external-amplitude-mm")
     if arguments.classroom_preview and (arguments.verify_only or not arguments.output):
         parser.error("--classroom-preview requires an explicit new --output and cannot use --verify-only")
     libraries = arguments.libraries.resolve()
@@ -119,7 +194,8 @@ def main():
     for path in (output, build, temporary):
         path.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
-    environment.update(PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+    environment.update(PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+                       PYTHONPATH=str(MODULE_ROOT))
     for variable in ("TMPDIR", "TMP", "TEMP"):
         environment[variable] = str(temporary)
     profile = under(output / "profile", output)
@@ -130,18 +206,26 @@ def main():
         path.mkdir(parents=True, exist_ok=True)
         environment[name] = str(path)
     Path(environment["XDG_RUNTIME_DIR"]).chmod(0o700)
+    environment["RANGE_APPLICATION_PROFILE_DIR"] = str(profile)
     executable = build / "nonlinear_benchmark"
     source = BENCHMARK / "benchmark.cpp"
     build_receipt = build / "linked-inputs.json"
     python_files = [runtime, BENCHMARK / "run.py", BENCHMARK / "rom.py", BENCHMARK / "verify.py",
                     *sorted((MODULE_ROOT / "range_workflow").rglob("*.py"))]
-    python_inputs = inventory(python_files)
     native_arguments = ["--sensor-only"] if arguments.sensor_only else []
-    if native_mpc:
-        native_arguments += ["--native-mpc-amplitude-mm", str(arguments.native_mpc_amplitude_mm)]
+    if kind is not None:
+        native_arguments.extend((amplitude_flag, str(amplitude_mm)))
+    if kind == "external":
+        plant_path = under(arguments.event_plant, ROOT / "artifacts")
+        connection = external_configuration(runtime, plant_path, arguments.event_mpc, arguments.event_deadline_ms)
+        config_path = output / "external-connection.json"
+        config_path.write_text(json.dumps(connection, indent=2) + "\n", encoding="utf-8")
+        python_files.extend(Path(path) for path in connection["dependencies"])
+        native_arguments.extend(("--external-controller-config", str(config_path)))
+    python_inputs = inventory(python_files)
     if arguments.small_disturbance:
         native_arguments.append("--small-disturbance")
-    if not arguments.verify_only and not arguments.classroom_preview and not native_mpc:
+    if not arguments.verify_only and not arguments.classroom_preview and kind is None:
         # Persist before model generation or any response comparison.
         contract = {
             "schemaVersion": 1, "initialDisplacementM": .001 if arguments.small_disturbance else .1,
@@ -182,11 +266,11 @@ def main():
             linked_inputs = json.loads(build_receipt.read_text(encoding="utf-8"))
             if linked_inputs != {"compile_inputs": compile_identity, "executable_sha256": sha256(executable)}:
                 raise RuntimeError("The reused native executable or its recorded build inputs have changed. Rebuild it.")
-        controllers = ("MPC",) if native_mpc else (arguments.classroom_preview,) if arguments.classroom_preview else ("none", "LQR", "MPC")
-        for kind in controllers:
+        controllers = (kind,) if kind else (arguments.classroom_preview,) if arguments.classroom_preview else ("none", "LQR", "MPC")
+        for controller in controllers if kind is None or arguments.prepare_only else ():
             preview_arguments = ["--classroom-preview"] if arguments.classroom_preview else []
-            with (output / f"{kind}-export.log").open("w") as log:
-                subprocess.run([str(executable), str(output), kind, str(runtime),
+            with (output / f"{controller}-export.log").open("w") as log:
+                subprocess.run([str(executable), str(output), controller, str(runtime),
                                 str(MODULE_ROOT), "--export-only", *native_arguments, *preview_arguments],
                                check=True, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
         if arguments.classroom_preview:
@@ -196,22 +280,28 @@ def main():
             (output / "identities.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
             print(output / f"{arguments.classroom_preview.lower()}-initial.rbm")
             return
-        if native_mpc:
-            with (output / "MPC.log").open("w") as log:
-                subprocess.run([str(executable), str(output), "MPC", str(runtime), str(MODULE_ROOT),
-                                *native_arguments], check=True, cwd=ROOT, env=environment,
-                               stdout=log, stderr=subprocess.STDOUT)
-            validation = verify_native_mpc(output, arguments.native_mpc_amplitude_mm)
+        if kind is not None:
+            execution = {"MPC": "native-sensor-only-mpc", "none": "native-passive-cable-repeated-cycles",
+                         "external": "native-external-charge-only-mpc"}[kind]
+            validation = {}
+            if arguments.prepare_only:
+                execution += "-export"
+            else:
+                with (output / f"{kind}.log").open("w") as log:
+                    subprocess.run([str(executable), str(output), kind, str(runtime), str(MODULE_ROOT),
+                                    *native_arguments], check=True, cwd=ROOT, env=environment,
+                                   stdout=log, stderr=subprocess.STDOUT)
+                validation = verify_native_case(output, amplitude_mm, kind)
             if inventory(python_files) != python_inputs:
                 raise RuntimeError("Python benchmark inputs changed during the run")
             receipt = {
-                "execution": "native-sensor-only-mpc", "native_build": linked_inputs,
+                "execution": execution, "native_build": linked_inputs,
                 "sourceCommit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-                "amplitudeMm": arguments.native_mpc_amplitude_mm, "python_inputs": python_inputs,
+                "amplitudeMm": amplitude_mm, "python_inputs": python_inputs,
                 "validation": validation,
-                "observerSampling": "120 actual control corrections at left boundaries, every 5 FE steps",
+                "observerSampling": "Native drive-charge samples at left boundaries, every 5 FE steps",
                 "verified_outputs": inventory(sorted(path for path in output.iterdir()
-                    if path.suffix in (".csv", ".rbm", ".json"))),
+                    if path.suffix in (".csv", ".rbm", ".json", ".jsonl"))),
             }
             (output / "identities.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
             clean_empty_runtime(temporary, profile)
