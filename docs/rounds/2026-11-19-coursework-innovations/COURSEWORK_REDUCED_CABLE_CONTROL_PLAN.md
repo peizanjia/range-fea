@@ -128,3 +128,40 @@ bench=scripts/benchmark/nonlinear-piezo/reduced_cable_interface_study.py
 python "$bench" freeze artifacts/coursework-cable-interface-reproduction
 python "$bench" score artifacts/coursework-cable-interface-reproduction
 ```
+
+## 截断方向的动力学诊断与六状态修正
+
+先复查已评分的九组轨迹。取 Craig–Bampton 基底的单位质量正交补 $w$，用 $\eta=w^TMq$ 提取被截断位移，同时比较全阶轨迹和其质量投影的保留方向内力。在 88 mm 算例的 5.23 s，参考、逐步投影及独立三坐标预测的索试力分别为 0.206、0.178、−0.003 N。109 mm 算例的 0.44 s 对应为 0.041、0.058、−0.005 N。两处逐步投影均保持张紧，而独立推进判为松弛。该对照表明这两处错判无法由单一瞬间的几何投影解释。逐步残差与原始轨迹哈希在 `artifacts/coursework-cable-events-20261201/reduced-fixture-screen/tail-residual-attribution/`。
+
+第一种修正在计算动力学方程右端时沿 $w$ 解出弹性平衡位移，始终积分三个坐标和三个速度。阻尼投影使用重构位移对保留坐标的切线。第二种诊断显式积分被截断方向，用平衡切线近似该方向的恢复力。它和四自由度参考一样有八个状态，用于排查惯性影响。两者的保留状态均以质量投影初始化，八状态诊断把未知的尾部初位移和速度设为零。[修正与复算入口](../../../scripts/benchmark/nonlinear-piezo/reduced_cable_tail_study.py)
+
+| A 点 Y 初扰动 | 参考事件数 | Craig–Bampton F1 | 六状态静力修正 F1 | 八状态惯性诊断 F1 |
+| --- | --- | --- | --- | --- |
+| 90 mm | 6 | 0.83 | 1.00 | 1.00 |
+| 97 mm，有电压 | 4 | 0.20 | 0.20 | 0.60 |
+| 106 mm | 6 | 0.83 | 0.83 | 0.67 |
+| 115 mm，有电压 | 6 | 0.63 | 0.33 | 0.50 |
+
+四组大扰动使用 10 ms 采样和 20 ms 配对容差。5 mm 有电压算例无切换，参考细化与初始分支检查通过。六状态修正的截断方向弹性残差低于 $10^{-11}\ \mathrm{N}/\sqrt{\mathrm{kg}}$，四组大扰动的 A 点 Y 位移 RMS 误差均下降。索事件整体仍低于 F1 0.80 门限。八状态诊断也未通过。冻结条件和逐步证据保存在 `artifacts/coursework-cable-events-20261201/reduced-fixture-screen/tail-holdout/`。用 `reduced_cable_tail_study.py freeze` 与 `score` 可在 `artifacts/` 的新目录复算。
+
+## 历史电荷对 0.2 秒索力预测的信息量
+
+针对控制器的 0.2 s 预测时长，在额定张紧和索试力为 ±0.03 N 的两个近切换姿态上冻结局部切线。使用 50 ms 电荷采样，比较单一驱动端电荷与增加 B 点合成短路电荷通道。历史中已施加电压的机械响应和电荷馈通按已知量扣除。统一使用每个能量坐标标准差 $0.025\ \sqrt{\mathrm J}$ 的合成先验和标准差 $10^{-5}\ \mathrm C$ 的合成电荷噪声。从历史样本算出初始状态的后验不确定度，再传到 0.2 s 后的索试力。对三个机械坐标和四个机械坐标分别做筛查。[历史电荷筛查](../../../scripts/benchmark/nonlinear-piezo/cable_charge_observability_study.py)
+
+三坐标模型的 95% 区间半宽以两个近切换姿态的最大值计。
+
+| 历史窗口 | 单通道 | 双通道 |
+| --- | --- | --- |
+| 0.2 s | 0.171 N | 0.0430 N |
+| 0.5 s | 0.131 N | 0.00176 N |
+| 1.0 s | 0.00302 N | 0.000137 N |
+
+局部模型以半宽不超过 0.03 N 为门限。单通道从 1.0 s 起通过，双通道从 0.5 s 起通过。四坐标筛查得到相同的首个通过窗口。96 组局部高斯覆盖检查中，每组抽样 2048 次，95% 区间实测覆盖率介于 93.75% 和 96.24%。这些结果对应理想局部模型和合成噪声。收据在 `artifacts/coursework-cable-events-20261201/reduced-fixture-screen/charge-observability/verification.json`。
+
+## 非线性回放与残差拒判
+
+用已冻结的 90 mm 和 106 mm 四坐标非线性零电压轨迹生成合成电荷。预测只读取当时及此前采集的电荷和实际电压，用统一的张紧平衡切线外推索试力 0.2 s。参考位移只用于生成合成测量和离线评分。区间不含零才判张紧或松弛。拟合后的电荷残差 RMS 大于三倍合成噪声标准差时拒判。验收预先要求在 $|N_\mathrm{trial}|\le0.15\ \mathrm N$ 的近切换样本中覆盖率至少 90%，可判比例至少 30%，所判样本的错误比例不超过 1%。[非线性压力测试](../../../scripts/benchmark/nonlinear-piezo/cable_charge_transfer_study.py)
+
+四种配置均未通过。单通道 0.5 s 窗口的近切换覆盖率最高，为 8/14。残差检查后仍有 2/10 次可判预测给错分支。其余三个配置在近切换区间全部拒判。局部线性筛查给出的短窗优势在这两组大扰动回放中未达到应用门限。下一轮用分支切换的非线性降阶模型拟合历史电荷，把测量噪声与模型残差分开定标。先在新的双扰动留出组查区间覆盖、可判比例、误报和耗时，再接电荷反馈闭环。
+
+本轮 66 项 Python 回归测试通过。压力测试的逐条预测、哈希与门限在 `artifacts/coursework-cable-events-20261201/reduced-fixture-screen/charge-transfer/`。
