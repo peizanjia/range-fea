@@ -9,6 +9,7 @@
 | 追溯一次目标或交互轮次 | [轮次目录](history/README.md) |
 | 当前接口、SDK和GUI操作 | [持续手册](reference/README.md) |
 | 跨轮产品路线、CI和开发指南 | [开发导航](development/README.md) |
+| 当前长周期能力盘点、实施与验收 | [2026-12-01 长周期路线图](rounds/2026-12-01-long-cycle-roadmap/README.md) |
 | 文件保存、清理、分支和提交推送 | [仓库维护规范](development/REPOSITORY_MAINTENANCE.md) |
 | 最近手动GUI及当前文件整理 | [手动GUI](rounds/2026-11-07-manual-gui/README.md)、[目录整理](rounds/2026-11-11-repository-organization/README.md) |
 | 本机证据与脚本 | [artifacts索引](../artifacts/README.md)、[scripts索引](../scripts/README.md) |
@@ -34,6 +35,7 @@
 - [2026-11-07-manual-gui · 不依赖助手的手动GUI全流程优化](rounds/2026-11-07-manual-gui/README.md)
 - [2026-11-11-repository-organization · 按历史目标实体整理仓库](rounds/2026-11-11-repository-organization/README.md)
 - [2026-11-19-coursework-innovations · 目标导向加密、压电闭环、参数辨识与弧长法](rounds/2026-11-19-coursework-innovations/README.md)
+- [2026-12-01-long-cycle-roadmap · 能力盘点、长周期开发与滚动验收](rounds/2026-12-01-long-cycle-roadmap/README.md)
 
 ## 留在目录外的明确例外
 

@@ -2,6 +2,7 @@
 
 全局路线/CI与可复用操作指南在此；某轮设计、验收与checkpoint已归所属round，避免把过时“当前”当新任务。
 
+- [当前长周期路线图与执行队列](../rounds/2026-12-01-long-cycle-roadmap/README.md)
 - [CI_VALIDATION.md](CI_VALIDATION.md)
 - [仓库维护规范](REPOSITORY_MAINTENANCE.md)
 - [DEVELOPMENT_PLAN.md](DEVELOPMENT_PLAN.md)

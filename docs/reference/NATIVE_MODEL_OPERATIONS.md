@@ -172,4 +172,6 @@ Native GUI job 目前报告 `queued`、`running`、`cancelling`、`succeeded`、
 
 Host/Core 必须拒绝 unknown operation/version/fields、非 SI 或不匹配单位、未公开命令、无效/重复 group ID、错误实体类型、label 代替 target ID、过期游标、关闭文档、sessionEpoch/revision 不符、已知 pending draft/Project Catalog 冲突、busy/model task、过期/已消费 preview、缺少可信审批、job source 不匹配、terminal job cancel 和未验证结果 hash。被拒绝的编辑不能改变模型/输出。`OBSERVED_MODIFIED_UNLOGGED` 表示 GUI 模型已改变、但对应 audit 未完成；响应中的 `outcome=observed_modified_unlogged` / `modelModified=true` 是已发生变更的证据，不能笼统称为正常 accepted。CLI `journal_failure` 可能发生在发布前或发布后，必须同时检查 `status` 和是否已发布。失败、取消请求和结果验证状态都按返回事实报告。
 
-当前受限交付包含 Core 四类配置、GUI host preview/approve/execute、原生 job registry、progress journal、cancel request 和 verified result document open。WF-03 的“将支持矩阵内的当前文档快照接入受限控制工作流”、WF-04 的一般 native result channels/curves、WF-05 的 durable job/operation recovery 与 checkpoint restore 仍为后续范围。新增行为必须先由运行时 capability 公布并补充拒绝矩阵，不得把计划中的 `analysis.series.query`、`document.snapshot.create` 等名称当成当前 operation。
+有限范围内已交付 Core 四类配置、GUI Host 预览／审批／执行、原生作业登记、进度、取消与核验结果打开。WF-03 提供部分当前文档快照到控制工作流的接线，WF-04 提供原生结果通道和时程查询，WF-05 提供持久操作核对与受支持的接受态恢复。具体模型拓扑、结果和恢复条件见各接口。[控制工作流](CONTROL_WORKFLOW.md) · [原生结果](NATIVE_RESULTS.md) · [恢复操作](RECOVERY_OPERATIONS.md)
+
+每个操作由运行时公布能力、输入范围和拒绝条件。对 `analysis.series.query`、`document.snapshot.create` 等其他接口名称，以实际公开的操作为准。
