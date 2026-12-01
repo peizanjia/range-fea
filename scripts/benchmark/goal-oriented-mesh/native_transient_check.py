@@ -16,7 +16,7 @@ from native_check import HERE, ROOT, build_writer, run, sha256, under
 from transient_reference import OMEGA, assemble, window_average
 
 
-def inputs(path, mesh, system, dt, steps):
+def inputs(path, mesh, system, dt, steps, carrier_spacing):
     young = MU*(3*LAMBDA+2*MU)/(LAMBDA+MU)
     poisson = LAMBDA/(2*(LAMBDA+MU))
     free = np.repeat(~np.any((mesh.nodes == 0) | (mesh.nodes == 1), axis=1), 2)
@@ -25,7 +25,7 @@ def inputs(path, mesh, system, dt, steps):
     applied[free, 1] = system.initial_velocity
     clock = np.arange(steps+1)*dt
     # The same global history grid is used at either FE step size.
-    carrier_times = np.arange(round(clock[-1]/.00125)+1)*.00125
+    carrier_times = np.arange(round(clock[-1]/carrier_spacing)+1)*carrier_spacing
     carrier = np.sin(OMEGA*carrier_times)
     with path.open("x") as out:
         out.write(f"{len(mesh.nodes)} {len(mesh.cells)} {young:.17g} {poisson:.17g} "
@@ -90,7 +90,7 @@ def accepted_state(path, mesh, expected_step, expected_time, free):
     return state[:, free]
 
 
-def compare(system, native, reference, clock, carrier):
+def compare(system, native, reference, clock, carrier, *, carrier_goal_limit=None):
     norm = np.linalg.norm(reference, axis=(0, 2))
     errors = np.linalg.norm(native-reference, axis=(0, 2))/np.maximum(norm, 1e-30)
     residuals, recurrence = [], []
@@ -101,12 +101,14 @@ def compare(system, native, reference, clock, carrier):
         q0, v0, a0 = native[i-1]
         h = clock[i]-clock[i-1]
         recurrence.append([np.linalg.norm(q-q0-h*v0-h*h*(a0+a)/4), np.linalg.norm(v-v0-h*(a0+a)/2)])
+    exact_carrier = np.sin(OMEGA*clock)
     qualification = {"trajectoryRelativeL2ByField": dict(zip(("displacement", "velocity", "acceleration"), errors)),
                      "maximumPhysicalResidual": max(residuals),
                      "maximumRecurrenceResidual": dict(zip(("displacementM", "velocityMPerS"), np.max(recurrence, axis=0))),
-                     "maximumCarrierEndpointError": float(np.max(np.abs(carrier-np.sin(OMEGA*clock)))),
-                     "continuousForcingNote": "Sine sampled at FE endpoints. Assembled endpoint forces are interpolated inside FE intervals."}
+                     "maximumCarrierEndpointError": float(np.max(np.abs(carrier-exact_carrier))),
+                     "continuousForcingNote": "Assembled endpoint forces are interpolated inside FE intervals."}
     goal_passed = True
+    carrier_passed = qualification["maximumCarrierEndpointError"] <= 1e-13
     if clock[-1] >= .6:
         actual = window_average(clock, native[:, 0]@system.goals, native[:, 1]@system.goals)
         expected = window_average(clock, reference[:, 0]@system.goals, reference[:, 1]@system.goals)
@@ -115,8 +117,15 @@ def compare(system, native, reference, clock, carrier):
                              goalRelativeL2=relative_goal_error,
                              maximumGoalDifferenceM=float(np.max(np.abs(actual-expected))))
         goal_passed = relative_goal_error <= 1e-7
+        if carrier_goal_limit is not None:
+            analytic = discrete_reference(system, clock, exact_carrier)
+            analytic_goal = window_average(clock, analytic[:, 0]@system.goals, analytic[:, 1]@system.goals)
+            carrier_error = float(np.max(np.abs(expected-analytic_goal)))
+            qualification.update(analyticCarrierDiscreteGoalM=analytic_goal.tolist(),
+                                 carrierGoalAbsoluteErrorM=carrier_error, carrierGoalErrorLimitM=carrier_goal_limit)
+            carrier_passed = carrier_error <= carrier_goal_limit
     qualification["passed"] = bool(max(errors) <= 1e-7 and max(residuals) <= 1e-8
-                                   and qualification["maximumCarrierEndpointError"] <= 1e-13 and goal_passed)
+                                   and carrier_passed and goal_passed)
     return qualification
 
 
@@ -128,7 +137,12 @@ def main():
     parser.add_argument("--full", action="store_true", help="Integrate through the full registered one-second observation")
     parser.add_argument("--divisions", type=int, choices=(8, 12, 16), default=8)
     parser.add_argument("--step-ms", type=float, choices=(2.5, 1.25), default=2.5)
+    parser.add_argument("--carrier-knot-ms", type=float, choices=(1.25, 12.5), default=1.25,
+                        help="Use the registered global force history grid for all nodes")
     args = parser.parse_args()
+    approximate_carrier = args.carrier_knot_ms == 12.5
+    if approximate_carrier and not args.full:
+        parser.error("The sampled 12.5 ms carrier requires a complete goal window to verify its interpolation error")
     output = under(args.output, ROOT / "artifacts")
     build = under(args.build, ROOT / "build")
     libraries = under(args.libraries, ROOT / "build")
@@ -156,10 +170,12 @@ def main():
     steps = round(1/dt) if args.full else 20
     mesh, system = square_mesh(args.divisions), assemble(args.divisions)
     model, fixture = output / "problem.rbm", output / "transient.dat"
-    free, clock, carrier = inputs(fixture, mesh, system, dt, steps)
+    carrier_spacing = args.carrier_knot_ms/1000
+    free, clock, carrier = inputs(fixture, mesh, system, dt, steps, carrier_spacing)
     measured = {"write": run([writer, "create-transient", fixture, model], output, environment, output / "write.log")}
     shutil.copyfile(model, output / "input.rbm")
-    measured["solve"] = run([solver, f"--file={model}", "--nthreads=1"], output, environment, output / "solve.log")
+    measured["solve"] = run([solver, f"--file={model}", "--nthreads=1"], output, environment, output / "solve.log",
+                            timeout=600 if args.full else 120)
     expected_payloads = [output / f"problem-{ordinal:05d}.rbm" for ordinal in range(1, steps+1)]
     if sorted(output.glob("problem-*.rbm")) != expected_payloads:
         raise ValueError("Native result payloads do not match the accepted time grid")
@@ -173,14 +189,15 @@ def main():
         measured["extract"].append(run([writer, "extract-state", payload, extracted], output,
                                            environment, states / f"step-{step:05d}.log"))
         native.append(accepted_state(extracted, mesh, step, clock[step], free))
-    metrics = compare(system, np.stack(native), reference, clock, carrier)
+    metrics = compare(system, np.stack(native), reference, clock, carrier,
+                      carrier_goal_limit=1e-7 if approximate_carrier else None)
     totals = iterations(output / "solve.log")
     if len(totals) < steps:
         raise ValueError("Native iteration log did not cover every accepted step")
     if sha256(writer) != writer_hash or any(sha256(Path(path)) != digest for path, digest in digests.items()):
         raise ValueError("Native fixture or qualification inputs changed during the run")
     result = {"scope": "full observation window" if args.full else "native 20-step preflight",
-              "stepS": dt, "divisions": args.divisions, "acceptedSteps": steps,
+              "stepS": dt, "carrierKnotS": carrier_spacing, "divisions": args.divisions, "acceptedSteps": steps,
               "triangles": len(mesh.cells), "freeDOFs": int(np.sum(free)),
               "metrics": metrics, "allObservedLinearSolveIterationCounts": totals,
               "nativeLinearSolveIterationTotal": sum(totals),
