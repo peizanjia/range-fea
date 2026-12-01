@@ -89,6 +89,13 @@ public:
         minimumPlotGutter = qMax(78,width);
         update();
     }
+
+    void setCompactLayout(bool compact)
+    {
+        compactLayout = compact;
+        setMinimumHeight(compact ? 144 : 240);
+        update();
+    }
     std::function<void(const QString &, quint64)> cursorObserved;
     std::function<void(quint64)> datasetPaintObserved;
     quint64 datasetGeneration = 0, paintedGeneration = 0;
@@ -186,7 +193,8 @@ protected:
         drawLegend(painter, text);
 
         const QString horizontalTitle = axisTitle(dataset->xLabel, dataset->xUnit);
-        const QString verticalTitle = axisTitle(dataset->yLabel, dataset->yUnit);
+        const QString verticalTitle = compactLayout && !dataset->yUnit.isEmpty()
+            ? dataset->yUnit : axisTitle(dataset->yLabel, dataset->yUnit);
         const auto drawXTick = [&](double normalizedX) {
             const qreal px = area.left() + (normalizedX - xMinimum) / (xMaximum - xMinimum) * area.width();
             painter.setPen(QPen(grid, 1, Qt::DotLine));
@@ -373,6 +381,7 @@ private:
     bool hasView = false;
     bool autoFit = true;
     bool panning = false;
+    bool compactLayout = false;
     int minimumPlotGutter = 78;
     QPointF panOrigin;
     double panXMinimum = -1.0, panXMaximum = 1.0;
@@ -386,8 +395,15 @@ private:
             tickWidth=qMax(tickWidth,qreal(metrics.horizontalAdvance(axisValue(
                 yMaximum+(tick/4.0)*(yMinimum-yMaximum),yScale))));
         const qreal left=qMax(double(minimumPlotGutter),tickWidth+44.0);
-        constexpr qreal right = 16.0, top = 52.0, bottom = 58.0;
+        constexpr qreal right = 16.0;
+        const qreal top = legendCenter() + 14.0;
+        const qreal bottom = compactLayout ? 44.0 : 58.0;
         return QRectF(left, top, qMax(1.0, width() - left - right), qMax(1.0, height() - top - bottom));
+    }
+
+    qreal legendCenter() const
+    {
+        return compactLayout && dataset && dataset->title.isEmpty() ? 16.0 : 38.0;
     }
 
     void updateAccessibleDescription()
@@ -565,7 +581,7 @@ private:
     std::array<QColor, kMaximumTraces> traceColors() const
     {
         if (palette().color(QPalette::Base).lightness() < 128)
-            return {QColor("#3987e5"), QColor("#e69f00"), QColor("#009e73"), QColor("#cc79a7")};
+            return {QColor("#3987e5"), QColor("#d95926"), QColor("#199e70"), QColor("#8b63cf")};
         return {QColor("#0072b2"), QColor("#d55e00"), QColor("#009e73"), QColor("#882255")};
     }
 
@@ -573,20 +589,21 @@ private:
     {
         if (!dataset || dataset->traces.isEmpty()) return;
         const auto colors = traceColors();
+        const qreal legendY = legendCenter();
         const int count = dataset->traces.size();
         const qreal itemWidth = qMax(1.0, (width() - 20.0) / count);
         for (int index = 0; index < count; ++index)
         {
             const qreal left = 10.0 + index * itemWidth;
             painter.setPen(QPen(colors[index], 2));
-            painter.drawLine(QPointF(left, 38), QPointF(left + 15, 38));
+            painter.drawLine(QPointF(left, legendY), QPointF(left + 15, legendY));
             painter.setPen(text);
             const QString label = dataset->traces[index].label.isEmpty()
                 ? dataset->traces[index].id : dataset->traces[index].label;
             const QString withUnit = dataset->traces[index].unit.isEmpty()
                 ? label : QStringLiteral("%1 [%2]").arg(label, dataset->traces[index].unit);
             const int available = qMax(1, int(itemWidth) - 24);
-            painter.drawText(QRectF(left + 20, 29, available, 18), Qt::AlignLeft | Qt::AlignVCenter,
+            painter.drawText(QRectF(left + 20, legendY - 9, available, 18), Qt::AlignLeft | Qt::AlignVCenter,
                              QFontMetrics(font()).elidedText(withUnit, Qt::ElideRight, available));
         }
     }
@@ -794,6 +811,11 @@ void SeriesPlotWidget::setHoldButtonVisible(bool visible)
 void SeriesPlotWidget::setMinimumPlotGutter(int width)
 {
     canvas->setMinimumPlotGutter(width);
+}
+
+void SeriesPlotWidget::setCompactLayout(bool compact)
+{
+    canvas->setCompactLayout(compact);
 }
 
 void SeriesPlotWidget::updateExportAvailability()
