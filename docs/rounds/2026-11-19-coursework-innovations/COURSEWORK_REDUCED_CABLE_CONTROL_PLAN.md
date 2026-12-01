@@ -25,4 +25,48 @@
 
 首批同输入对照采用 6 s 的零电压自由响应。三组起点固定为 A 点 1 mm、A 点 100 mm，以及 A 点 100 mm 加 B 点 20 mm，初速度均为零。比较四坐标非线性、固定切线全阶、固定切线两模态以及两模态非线性，独立检查参考细化。小扰动的固定切线全阶 Y 响应相对差应低于 5% 且未发生索状态切换。较大扰动的事件时刻按 20 ms 容差核对，两模态预测的事件 F1 门限为 0.80。记录误差门限失败的算例，作为后续换基底与观测增强的依据。
 
-1 mm 和 100 mm 原生模型的 4 个自由度以及 M、K、C、B 与独立装配一致。两个原生求解器预检各完成 20 步至 0.2 s。完整 6 s 的独立对照通过小扰动线性门限。两组大扰动全阶均出现三次松弛再拉紧，最低两模态全部漏报。100 mm 锚点的几何差为 9.19 mm，固定切线的额外模态截断差为 4.73 mm，均以 A 点 Y 响应 RMS 计。下一步根据索伸长在各模态的参与度选择保留基底，并冻结新的留出工况。原生预检、装配和数值报告分别见 `reduced-native-runs/`、`reduced-native-writer/` 和 `reduced-fixture-screen/passive-replay/`。
+1 mm 和 100 mm 原生模型的 4 个自由度以及 M、K、C、B 与独立装配一致。两个原生求解器预检各完成 20 步至 0.2 s。完整 6 s 的独立对照通过小扰动线性门限。两组大扰动全阶均出现三次松弛再拉紧，最低两模态全部漏报。100 mm 锚点的几何差为 9.19 mm，固定切线的额外模态截断差为 4.73 mm，均以 A 点 Y 响应 RMS 计。原生预检、装配和数值报告分别见 `reduced-native-runs/`、`reduced-native-writer/` 和 `reduced-fixture-screen/passive-replay/`。
+
+## 索柔度选基的留出验收
+
+枚举四个平衡切线振形的全部六种二模态组合。先核对单电荷端口观测秩和驱动耦合，再比较各组合保留的索伸长静柔度。以从 0 开始的序号计，`[1, 2]` 的索柔度保留率最高，为 75.3%。最低两模态 `[0, 1]` 保留 54.0%。新组合的驱动保留率为 59.4%，能量归一化观测奇异值比 0.285。选基和门限在新算例求解前冻结。[选基与评分脚本](../../../scripts/benchmark/nonlinear-piezo/reduced_cable_basis_study.py)
+
+四组独立零电压算例各算 6 s。2 mm 和 58 mm 无索事件，两种基底均无误报。82 mm 和 95 mm 算例的四坐标参考分别出现 6 次和 4 次事件。两种基底均漏报全部事件，F1 均为 0。直接将每步参考解质量投影到保留空间也漏报全部事件。`[1, 2]` 在两组发生索事件的算例中，A 点 Y 位移 RMS 误差分别为 47.74 和 57.57 mm。最低两模态的对应误差为 4.40 和 3.55 mm。参考解细化检查通过，静柔度选基未达到每个事件算例 F1 至少 0.80 的门限。
+
+复算收据及逐步数据保存在 `artifacts/coursework-cable-events-20261201/reduced-fixture-screen/modal-pair-holdout/`。`contract.json` 记录脚本哈希、运行时、起点和门限，`evaluation/verification.json` 记录验收结果和 CSV 哈希。
+
+## A 点双坐标静力凝聚
+
+把 A 点沿索向与横向的平移都纳入保留空间，用平衡切线关系 $K_{BB}q_B+K_{BA}q_A=0$ 构造 B 点恢复矩阵。对基底质量归一，在投影切线的模态坐标里保留完整阻尼矩阵。两种方向的 A 点单位力，四坐标与凝聚静力解的最大差为 $6.94\times10^{-18}\ \mathrm{m/N}$。凝聚频率为 0.489 Hz 和 1.002 Hz，保留 96.4% 的驱动耦合平方和，单电荷观测奇异值比 0.277。[静力凝聚与评分脚本](../../../scripts/benchmark/nonlinear-piezo/reduced_cable_attachment_study.py)
+
+另冻结 3、69、87、98 mm 四组 A 点 Y 初扰动，搭配带符号的辅助点偏移。全部参考解通过细化检查，前两组无索事件且凝聚模型无误报。下表均以 20 ms 配对容差，按松弛和拉紧方向逐一匹配。
+
+| A 点初扰动 | 四坐标参考事件数 | 最低两模态 F1 | 索柔度两模态 F1 | 凝聚 F1 | 参考解投影至凝聚基底 F1 |
+| --- | --- | --- | --- | --- | --- |
+| 87 mm | 2 | 0 | 0 | 0 | 0 |
+| 98 mm | 8 | 0 | 0.17 | 0.17 | 0.33 |
+
+87 mm 和 98 mm 的凝聚 A 点 Y 位移 RMS 误差为 6.65 和 13.06 mm。逐步投影参考位移的 RMS 误差为 1.72 和 4.15 mm。两种误差提示应分别排查保留空间及其时间推进。凝聚模型未达到事件 F1 门限。覆盖上述两组研究和既有索预测、观测、控制的 48 项 Python 测试通过。复算收据在 `artifacts/coursework-cable-events-20261201/reduced-fixture-screen/attachment-holdout/`。
+
+在仓库根目录用装有 NumPy 和 SciPy 的同一 Python 解释器执行。重复复算时更换输出目录，保留已有收据。验收门限未通过时，`score` 返回 1 并保存逐步 CSV 与验收报告。
+
+```sh
+export PYTHONPATH="$PWD/src/range-workflow/python"
+bench_dir=scripts/benchmark/nonlinear-piezo
+python "$bench_dir/reduced_cable_basis_study.py" freeze artifacts/coursework-modal-pair-reproduction
+python "$bench_dir/reduced_cable_basis_study.py" score artifacts/coursework-modal-pair-reproduction
+python "$bench_dir/reduced_cable_attachment_study.py" freeze artifacts/coursework-attachment-reproduction
+python "$bench_dir/reduced_cable_attachment_study.py" score artifacts/coursework-attachment-reproduction
+```
+
+## 原生 FE 首个索事件周期
+
+在 Linux 上构建[四自由度原生夹具](../../../scripts/benchmark/nonlinear-piezo/reduced_native_fixture.cpp)，以 `100 --steps 180` 从 A 点 100 mm、B 点零位移启动，接受 180 个 10 ms 零电压步。CSV 含初始态与全部受理态，包括 A、B 四个位移分量、实际电压、受理索分支与轴力，以及驱动端电荷。原有四参数模式仍可生成 20 步预检模型。
+
+原生 FE 与独立积分在相同采样点判定第一次松弛和复张，分别为第 107 步和第 139 步，均通过 20 ms 容差。四个位移分量的 RMS 差介于 0.022 和 0.087 mm。用原生受理位移复算的索轴力和电荷与记录吻合，差分别小于 $10^{-12}\ \mathrm{N}$ 和 $10^{-12}\ \mathrm{C}$。验收范围为 1.8 s 的被动锚点。复算参数、原生模型、逐步记录和验证结果在 `artifacts/coursework-cable-events-20261201/reduced-native-stage2/`。
+
+## 后续基底与控制验收
+
+1. 将凝聚模型的质量投影初值与直接保持 A 点两分量的初值作对照，量化初值重建对首个事件的影响。精确 A 点初值只用于离线归因。
+2. 给凝聚基底加入 B 点固定界面惯性振形，作为三坐标诊断模型。冻结新的扰动、电压和事件门限，检查首个事件误差和每个大扰动算例的 F1，并报告增加一个机械坐标的收益。至少两组完整循环要求 F1 达到 0.80，所有无事件算例要求零误报。对照仍保留四坐标参考和两个双坐标基底。
+3. 通过离线索事件门限后再接入电荷观测。先核对同一实际电压的原生 FE 与 ROM 响应，再让只读电荷和实际电压的低阶控制器驱动完整非线性 FE。沿用 10 ms FE 步长与已冻结的电压限幅、限速和回退记录。四自由度闭环的减振、辅助点放大和截断能量仍待原生测试。

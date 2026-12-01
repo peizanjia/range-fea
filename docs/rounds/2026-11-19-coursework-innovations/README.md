@@ -1,6 +1,6 @@
 # 2026-11-19 课程创新算例与验证
 
-课程交付已有 GUI、非线性压电和目标导向加密的验收记录。索松弛研究补充了单模态与两坐标的留出量化对照，以及原生电荷反馈闭环校准。[交付验收复核](COURSEWORK_NEXT_ITERATION.md#2026-11-30-验收复核) · [索松弛事件感知预测与控制](COURSEWORK_EVENT_AWARE_CONTROL_PLAN.md) · [网格与时步预算计划](COURSEWORK_SPACE_TIME_BUDGET_PLAN.md)
+课程交付已有 GUI、非线性压电和目标导向加密的验收记录。索松弛研究补充了单模态与两坐标的留出量化对照，以及原生电荷反馈闭环校准。[交付验收复核](COURSEWORK_NEXT_ITERATION.md#2026-11-30-验收复核) · [索松弛事件感知预测与控制](COURSEWORK_EVENT_AWARE_CONTROL_PLAN.md) · [四自由度试件与降阶基底](COURSEWORK_REDUCED_CABLE_CONTROL_PLAN.md) · [网格与时步预算计划](COURSEWORK_SPACE_TIME_BUDGET_PLAN.md)
 
 11 月 18 日的三个根仓库提交补充了五材料平面应变、局部应力收敛及结构化 QUAD4 的计算证据。原生平面应变使用小变形线弹性公式。专用混合 TRUSS1 则使用当前构形装配杆和索的内力与切线，可在全阶计算中检验几何非线性及索的仅受拉特性。[平面应变验证](../2026-11-18-coursework-plane-strain/README.md) · [网格研究](../2026-11-18-coursework-plane-strain/MESH_STUDY.md) · [TRUSS1 装配](../../../src/range-solver-lib/include/rstructural_truss_assembly.h)
 

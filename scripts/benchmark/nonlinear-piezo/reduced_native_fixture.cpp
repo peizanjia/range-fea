@@ -1,18 +1,22 @@
-// Four-free-DOF synthetic fixture export only; no native run recorder.
+// Four-free-DOF synthetic fixture export, with optional bounded native accepted-state tracing.
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QTextStream>
 #include <rbl_error.h>
 #include <rbl_logger.h>
 #include <rml_model.h>
 #include <piezo_axial_backend_bridge.h>
 #include <rstructural_piezo_axial_native_run.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 
 namespace
@@ -36,7 +40,7 @@ RBoundaryCondition support(bool all)
     component(result, R_VARIABLE_DISPLACEMENT_Z, 0.0);
     return result;
 }
-RModel sourceModel(double amplitude)
+RModel sourceModel(double amplitude, uint steps = 20)
 {
     RModel model;
     model.setName("Synthetic four-DOF stiff_light_auxiliary native preflight");
@@ -103,16 +107,16 @@ RModel sourceModel(double amplitude)
     auto &dynamics = setup.getStructuralDynamicsSetup();
     dynamics.setEnabled(true);
     dynamics.setTimeStep(.01);
-    dynamics.setNSteps(20);
+    dynamics.setNSteps(steps);
     dynamics.setOutputFrequency(1);
     auto &clock = model.getTimeSolver();
     clock.setEnabled(true);
     // Axial native-run semantics: initial time = inputStartTime - dt.
     clock.setInputStartTime(.01);
     clock.setInputTimeStepSize(.01);
-    clock.setInputNTimeSteps(20);
+    clock.setInputNTimeSteps(steps);
     std::vector<double> times;
-    for (uint i = 1; i <= 20; ++i) times.push_back(i * .01);
+    for (uint i = 1; i <= steps; ++i) times.push_back(i * .01);
     clock.setTimes(times);
     auto &truss = setup.getStructuralTrussDynamicsSetup();
     truss.enabled = true;
@@ -159,7 +163,7 @@ RModel sourceModel(double amplitude)
         for (const auto &quantity : {QString("displacement"), QString("velocity"), QString("acceleration")})
             outputs.append(QJsonObject{{"id", QString(i == 4 ? "A_" : "B_") + quantity},
                 {"physicalNodeId", int(101 + i)}, {"dof", "Y"}, {"quantity", quantity}});
-    const QJsonObject recipe{{"family", "axialRod"}, {"dt", .01}, {"steps", 20},
+    const QJsonObject recipe{{"family", "axialRod"}, {"dt", .01}, {"steps", int(steps)},
         {"controller", QJsonObject{{"kind", "none"}, {"controlEveryFESteps", 5}}},
         {"design", QJsonObject{{"modeIndices", QJsonArray{0, 1}}, {"outputs", outputs}}},
         {"damping", QJsonObject{{"kind", "imported"}, {"imported_C", fullC}}},
@@ -170,6 +174,62 @@ RModel sourceModel(double amplitude)
     axial.bindToModel(model);
     return model;
 }
+
+class AcceptedTrace
+{
+    QSaveFile file;
+    QTextStream stream;
+
+public:
+    explicit AcceptedTrace(const QString &path) : file(path), stream(&file)
+    {
+        require(file.open(QIODevice::WriteOnly), "Cannot open accepted native trace");
+        stream.setRealNumberPrecision(17);
+        stream << "step,time_s,Ax_m,Ay_m,Bx_m,By_m,applied_voltage_V,cable_taut,"
+                  "cable_axial_force_N,charge_C,charge_delta_C\n";
+    }
+
+    void append(uint step, const RStructuralPiezoAxialNativeRun &run,
+                const RStructuralTrussDynamics &driver, std::size_t actuatorMember,
+                std::size_t cableMember)
+    {
+        const auto &state = run.acceptedState();
+        require(step == run.completedSteps(), "Accepted native trace step counter mismatch");
+        require(state.displacements.size() > 16, "Accepted native state lacks four free coordinates");
+        const auto *voltage = std::get_if<RStructuralTrussVoltage>(
+            &state.appliedInputs.memberInputs.at(actuatorMember));
+        require(voltage && voltage->value == 0., "Passive anchor applied voltage is not exactly zero");
+
+        const auto assembly = driver.certifyAcceptedState(state);
+        const auto &cable = assembly.memberResponses.at(cableMember);
+        require(cable.cableTaut.has_value() && std::isfinite(cable.axialForce),
+                "Native accepted cable response is incomplete or nonfinite");
+
+        const auto &readouts = run.acceptedRuntime().readouts;
+        const auto readout = std::find_if(readouts.cbegin(), readouts.cend(), [](const auto &sample) {
+            return sample.portId == "drive" && sample.unit == "C" && !sample.actionRecord;
+        });
+        require(readout != readouts.cend() && readout->mode == RStructuralPiezoReadoutMode::ActuatorCharge,
+                "Expected the native actuator charge readout");
+        for (std::size_t index : {12u, 13u, 15u, 16u})
+            require(std::isfinite(state.displacements.at(index)), "Native accepted displacement is nonfinite");
+        require(std::isfinite(state.time) && std::isfinite(readout->charge)
+                    && std::isfinite(readout->deltaCharge),
+                "Native accepted time or charge readout is nonfinite");
+        stream << step << ',' << state.time << ',' << state.displacements[12] << ','
+               << state.displacements[13] << ',' << state.displacements[15] << ','
+               << state.displacements[16] << ',' << voltage->value << ',' << int(*cable.cableTaut)
+               << ',' << cable.axialForce << ',' << readout->charge << ',' << readout->deltaCharge << '\n';
+        require(stream.status() == QTextStream::Ok, "Cannot write accepted native trace row");
+    }
+
+    void finish()
+    {
+        stream.flush();
+        require(stream.status() == QTextStream::Ok && file.commit(),
+                "Cannot commit complete accepted native trace");
+    }
+};
 }
 
 int main(int argc, char **argv)
@@ -178,16 +238,29 @@ int main(int argc, char **argv)
     RLogger::getInstance().setLevel(R_LOG_LEVEL_QUIET);
     try
     {
-        require(argc == 5, "Usage: reduced_native_fixture OUTPUT_DIRECTORY PYTHON MODULES AMPLITUDE_MM");
+        const bool integrate = argc == 7;
+        require(argc == 5 || (integrate && QString::fromLocal8Bit(argv[5]) == "--steps"),
+                "Usage: reduced_native_fixture OUTPUT_DIRECTORY PYTHON MODULES AMPLITUDE_MM [--steps N]");
         bool amplitudeOk = false;
         const double amplitudeMm = QString::fromLocal8Bit(argv[4]).toDouble(&amplitudeOk);
         require(amplitudeOk && std::isfinite(amplitudeMm) && (amplitudeMm == 1. || amplitudeMm == 100.),
                 "Preflight amplitude must be either 1 or 100 mm");
+        uint steps = 20;
+        if (integrate)
+        {
+            bool stepsOk = false;
+            const uint requestedSteps = QString::fromLocal8Bit(argv[6]).toUInt(&stepsOk, 10);
+            require(stepsOk && requestedSteps >= 1 && requestedSteps <= 600,
+                    "Native passive integration steps must be an integer from 1 through 600");
+            steps = requestedSteps;
+        }
         const QDir directory(QString::fromLocal8Bit(argv[1]));
         require(!QFileInfo::exists(directory.filePath("initial.rbm"))
-                && !QFileInfo::exists(directory.filePath("export.json")), "Fixture outputs already exist");
+                && !QFileInfo::exists(directory.filePath("export.json"))
+                && (!integrate || !QFileInfo::exists(directory.filePath("accepted-native.csv"))),
+                "Fixture outputs already exist");
         require(QDir().mkpath(directory.absolutePath()), "Cannot create fixture output directory");
-        auto model = sourceModel(amplitudeMm / 1000.);
+        auto model = sourceModel(amplitudeMm / 1000., steps);
         auto bridge = PiezoAxialBackendBridge::create(model, QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]));
         RStructuralPiezoAxialNativeRun run(model, bridge.callbacks);
         std::vector<std::size_t> freeDofs;
@@ -207,7 +280,34 @@ int main(int argc, char **argv)
         const auto bytes = QJsonDocument(bridge.exportPackage).toJson(QJsonDocument::Indented);
         require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit(), "Cannot commit native export");
         model.write(directory.filePath("initial.rbm"), false);
-        std::cout << "Exported stiff_light_auxiliary: 4 free DOFs, modes [0,1], 20 passive steps; no integration performed\n";
+        if (!integrate)
+        {
+            std::cout << "Exported stiff_light_auxiliary: 4 free DOFs, modes [0,1], 20 passive steps; no integration performed\n";
+            return 0;
+        }
+
+        const auto findMember = [&run](std::uint64_t physicalElementId) {
+            const auto &members = run.system().members;
+            const auto it = std::find_if(members.cbegin(), members.cend(), [physicalElementId](const auto &member) {
+                return member.physicalElementId == physicalElementId;
+            });
+            require(it != members.cend(), "Native fixture is missing a required physical member");
+            return std::size_t(std::distance(members.cbegin(), it));
+        };
+        const std::size_t actuatorMember = findMember(702);
+        const std::size_t cableMember = findMember(703);
+        AcceptedTrace trace(directory.filePath("accepted-native.csv"));
+        trace.append(0, run, driver, actuatorMember, cableMember);
+        while (run.hasRemainingSteps())
+        {
+            auto step = run.prepare(model);
+            run.validatePrepared(*step);
+            run.commit(*step);
+            trace.append(run.completedSteps(), run, driver, actuatorMember, cableMember);
+        }
+        require(run.completedSteps() == steps, "Native accepted step count differs from request");
+        trace.finish();
+        std::cout << "Integrated " << steps << " passive native FE accepted steps; trace: accepted-native.csv\n";
     }
     catch (const RError &error)
     {
