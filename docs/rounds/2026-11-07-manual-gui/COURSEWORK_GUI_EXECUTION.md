@@ -166,3 +166,9 @@ python3 -B scripts/benchmark/coursework_study.py mesh "$run/dwr-study" "$run/dwr
 ## 2026-12-01 原生瞬态终帧定位
 
 原生结果面板可以从选定的瞬态终帧探针定位同一 MODEL 的位移云图。Host 重新校验作业、工件、记录号和终帧摘要，返回时刻、MODEL 摘要和续算来源。较早帧仍可探查和导出，明确拒绝以终帧替代。两组原生作业测试复核了记录 400（0.4 s）的位移和云图绑定，以及续算旧帧的拒绝。结果面板的 13 项测试和原有静力显示用例也通过。旧时刻云图播放仍待接入，窗口效果另做桌面验收。本次离屏测试日志位于 `artifacts/coursework-cable-events-20261201/terminal-frame/`。
+
+## 2026-12-01 索事件课程结果包
+
+在 **Results → More → Coursework studies** 打开 `artifacts/coursework-cable-events-20261201/coursework-preview-qt/cable-forecasts.json`。用下拉框切换 1 mm 与 100 mm 初位移。两组使用各自原生接受的相同输入重放，显示 0.45–0.95 s 的位移、实际电压和索力。播放或移动游标时三图、样本表和索状态共用一个样本号。结果包记录冻结预测和原生历史的摘要，Qt 再检查随包 CSV 摘要。[索事件预测证据](../2026-11-19-coursework-innovations/COURSEWORK_EVENT_AWARE_CONTROL_PLAN.md)
+
+离屏截图发现曲线面板的最小高度小于内部画布所需尺寸。为课程结果启用紧凑坐标布局，让滚动容器随新增图组更新最小尺寸，并对齐三个时间轴的起点。固定比例 100% 和 150% 的 Qt 实测均通过。100 mm 视图移至 0.47 s 时三图定位同一帧，样本表显示原生第 47 步和松弛状态，Qt 导出的各列数值与该帧一致。三组系列与原生结果回归通过。截图与日志保存于同一 `coursework-preview-qt` 目录。原生三维视口的早期帧云图仍由单独的帧加载流程验收。[Qt 滚动容器尺寸约束](https://doc.qt.io/qt-6/qscrollarea.html#size-hints-and-layouts)

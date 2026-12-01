@@ -143,6 +143,7 @@ CourseworkStudyWidget::CourseworkStudyWidget(QWidget *parent) : QWidget(parent)
     auto *charts = new QWidget;
     chartLayout = new QVBoxLayout(charts);
     chartLayout->setContentsMargins(0,0,0,0);
+    chartLayout->setSizeConstraint(QLayout::SetMinimumSize);
     scroll->setWidget(charts);
     tabs->addTab(scroll,tr("Plots"));
     samples = new QTableWidget;
@@ -398,10 +399,11 @@ void CourseworkStudyWidget::showView(int index)
             dataset.traces.append(std::move(trace));
         }
         auto *plot = new SeriesPlotWidget;
-        plot->setMinimumHeight(185);
-        plot->setMinimumPlotGutter(74);
+        plot->setCompactLayout(true);
+        plot->setMinimumPlotGutter(100);
         plot->setExportButtonVisible(false);
         plot->setHoldButtonVisible(false);
+        plot->setMinimumHeight(plot->minimumSizeHint().height());
         chartLayout->addWidget(plot);
         plots.append(plot);
         plot->setDataset(dataset);

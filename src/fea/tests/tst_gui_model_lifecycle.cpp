@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QFile>
+#include <QDir>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
@@ -47,6 +48,7 @@
 #include "bc_manager_tree.h"
 #include "bc_tree.h"
 #include "coursework_study_widget.h"
+#include "series_plot_widget.h"
 #include "model_command_host.h"
 #include "model_io.h"
 #include "modal_setup_widget.h"
@@ -302,6 +304,71 @@ private slots:
         QVERIFY(exported.open(QIODevice::ReadOnly));
         QVERIFY(exported.readLine().contains(hash.toUtf8()));
         QVERIFY(exported.readAll().endsWith("1,0.125\n"));
+    }
+
+    void courseworkCablePreviewKeepsTimeAndCableStateAligned()
+    {
+        const QString path = qEnvironmentVariable("RANGE_COURSEWORK_CABLE_PREVIEW");
+        if (path.isEmpty()) QSKIP("Provide a generated cable-forecasts.json for this integration check");
+        QFile input(path);
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        const QByteArray packageBytes = input.readAll();
+        const auto expected = QJsonDocument::fromJson(packageBytes).object().value("views").toArray();
+        QCOMPARE(expected.size(), 2);
+
+        CourseworkStudyWidget widget;
+        QString error;
+        QVERIFY2(widget.openStudy(path, &error), qPrintable(error));
+        widget.resize(960,760);
+        widget.show();
+        auto *views = widget.findChild<QComboBox *>("courseworkView");
+        auto *table = widget.findChild<QTableWidget *>("courseworkSamples");
+        auto *slider = widget.findChild<QSlider *>();
+        QVERIFY(views && table && slider);
+        QCOMPARE(views->count(), 2);
+        QCOMPARE(table->rowCount(), 51);
+        QCOMPARE(table->item(0,12)->text(), QString("1"));
+        views->setCurrentIndex(1);
+        auto *tabs = widget.findChild<QTabWidget *>();
+        QVERIFY(tabs);
+        tabs->setCurrentIndex(1);
+        slider->setValue(2);
+        QCOMPARE(table->currentRow(), 2);
+        QCOMPARE(table->item(2,11)->text(), QString("47"));
+        QCOMPARE(table->item(2,12)->text(), QString("0"));
+        const auto plots = widget.findChildren<SeriesPlotWidget *>();
+        QCOMPARE(plots.size(), 3);
+        for (const auto *plot : plots)
+        {
+            QVERIFY(plot->cursor().has_value());
+            QCOMPARE(plot->cursor()->ordinal, quint64(2));
+            QVERIFY(qFuzzyCompare(plot->dataset().traces.front().points.at(2).x(), 0.47));
+        }
+        tabs->setCurrentIndex(0);
+        QCoreApplication::processEvents();
+        for (const auto *plot : plots)
+        {
+            const auto *canvas = plot->findChild<QWidget *>("seriesPlotCanvas");
+            QVERIFY(canvas);
+            const auto area = canvas->geometry();
+            const auto detail = QString("Plot %1×%2, canvas %3×%4 at %5,%6")
+                .arg(plot->width()).arg(plot->height()).arg(area.width()).arg(area.height()).arg(area.x()).arg(area.y());
+            QVERIFY2(plot->rect().contains(area), qPrintable(detail));
+        }
+        const QDir output(QFileInfo(path).absolutePath());
+        QVERIFY2(widget.exportSamples(output.filePath("qt-100mm-samples.csv"), &error), qPrintable(error));
+        QFile exported(output.filePath("qt-100mm-samples.csv"));
+        QVERIFY(exported.open(QIODevice::ReadOnly));
+        const auto hash = QCryptographicHash::hash(packageBytes,QCryptographicHash::Sha256).toHex();
+        QVERIFY(exported.readLine().contains(hash));
+        QVERIFY(exported.readLine().contains("Cable taut"));
+        const auto row = expected.at(1).toObject().value("rows").toArray().at(2).toArray();
+        const auto samples = exported.readAll().split('\n');
+        QCOMPARE(samples.size(), 52);
+        const auto values = samples.at(2).split(',');
+        QCOMPARE(values.size(), row.size());
+        for (qsizetype i = 0; i < row.size(); ++i) QCOMPARE(values[i].toDouble(), row[i].toDouble());
+        QVERIFY(widget.grab().save(output.filePath("qt-100mm-shared-cursor.png")));
     }
 
     void boundaryConditionScopeFollowsSelectionAndNewAssignments()

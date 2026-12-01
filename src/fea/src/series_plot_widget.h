@@ -78,6 +78,7 @@ public:
     void setExportButtonVisible(bool visible);
     void setHoldButtonVisible(bool visible);
     void setMinimumPlotGutter(int width);
+    void setCompactLayout(bool compact);
 
 public slots:
     void setDisplayHeld(bool held);
