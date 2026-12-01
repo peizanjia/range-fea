@@ -99,3 +99,32 @@ python "$bench" score artifacts/coursework-cable-inertia-reproduction
 ```
 
 `score` 在验收门限未通过时返回 1。每次复算使用新的输出目录。
+
+## 六秒原生锚点与初值诊断
+
+四自由度原生 FE 的 1 mm 和 100 mm 零电压锚点均通过完整 6 s 复核。各有 600 个受理步及 1 个初始样本。1 mm 全程张紧。100 mm 在 1.07、2.80、5.29 s 松弛，在 1.39、3.07、5.47 s 复张。六个切换与独立四坐标参考在同一采样点，A 点 Y 位移 RMS 差 0.074 mm，四分量最大 RMS 差 0.242 mm。由原生位移复算的索状态、轴力和驱动端电荷均通过。运行与核验收据保存在 `artifacts/coursework-cable-events-20261201/reduced-native-6s/`，可用目录内 `verify_native_6s.py --verify-existing` 复核原始轨迹。
+
+用已经评分的三组大扰动补做初值诊断。保持精确 A 初值，并用 B 的质量内积把已知的 B 初位移拟合到 Craig–Bampton 保留振形。F1 为 0.40、0.83、0.50。与三坐标质量投影的 0.40、1.00、0.50 相比，两个未达门限的算例保持原分数。这项诊断使用已知 A、B 初值，范围限于离线归因。结果、实现和哈希在 `artifacts/coursework-cable-events-20261201/reduced-fixture-screen/inertia-conditional-initial/`。
+
+## 直接保留 A 点的三坐标基底
+
+试件的 B 点静力恢复矩阵秩为一。新基底保留两个纯 A 坐标和 B 点静力恢复方向，并按质量矩阵归一化。投影保持 A 点两分量，因此在投影参考位移时精确保持整根索的几何长度。A 点两个方向的单位力静力解仍可复现。模型推进继续积分三个坐标并计算逐杆非线性内力。对参考轨迹的投影恒等式与模型推进分别验收。[基底与复算入口](../../../scripts/benchmark/nonlinear-piezo/reduced_cable_interface_study.py)
+
+预先冻结 6、91、101、113 mm 四组 A 点 Y 位移和不同的 A 点 X、B 点初值。6、101 mm 算例施加同样的加窗正弦电压到各模型，分别使用 0.09、0.13 V 幅值参数。其余零电压。与 Craig–Bampton 基底比较时沿用质量投影初值、6 s 时长、20 ms 匹配容差及 F1 0.80 门限。
+
+| A 点 Y 初扰动 | 参考事件数 | Craig–Bampton F1 | 直接保留 A 点 F1 | Craig–Bampton A 点 Y RMS 误差 | 直接保留 A 点的 A 点 Y RMS 误差 |
+| --- | --- | --- | --- | --- | --- |
+| 91 mm | 6 | 0.83 | 0.00 | 0.60 mm | 2.96 mm |
+| 101 mm，有电压 | 8 | 0.29 | 0.50 | 1.91 mm | 3.98 mm |
+| 113 mm | 6 | 0.83 | 0.00 | 0.99 mm | 4.01 mm |
+
+两种基底均通过参考细化、初始索状态一致和小扰动零误报检查。直接保留 A 点的基底在初始质量投影时将 A 位移误差压到数值舍入量级，仍在 91、113 mm 两个算例中提前 30 ms 预测首个松弛，第一个算例末轮松弛则提前 150 ms。保留空间可以表达精确的索长，独立推进的位移和事件时刻仍会偏离。保持 A 点投影精确及利用已知 B 初值两种处理，都未解决事件门限。保留 Craig–Bampton 为后续对照基线。下一轮量化沿被截断 B 方向的逐步残差及其对 A 点运动的作用，再用新留出组验证动态修正。
+
+该轮累计 55 项 Python 回归测试通过。冻结条件、逐步 CSV 和评分报告在 `artifacts/coursework-cable-events-20261201/reduced-fixture-screen/interface-holdout/`。
+
+```sh
+export PYTHONPATH="$PWD/src/range-workflow/python"
+bench=scripts/benchmark/nonlinear-piezo/reduced_cable_interface_study.py
+python "$bench" freeze artifacts/coursework-cable-interface-reproduction
+python "$bench" score artifacts/coursework-cable-interface-reproduction
+```
