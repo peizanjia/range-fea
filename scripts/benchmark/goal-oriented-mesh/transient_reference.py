@@ -22,6 +22,7 @@ AMPLITUDE = 1e-3  # m
 OMEGA = 2*np.pi  # s^-1
 WINDOW = (.1, .6)  # s
 DENSITY = 1.  # kg/m^3; unit thickness
+TIME_STEPS = {'original': (.02, .01, .005), 'asymptotic': (.005, .0025, .00125)}
 
 
 @dataclass
@@ -98,6 +99,9 @@ class ModalReference:
     def goal_history(self, times):
         return oscillator(times, self.frequencies, self.force, self.velocity)[0]@self.goals
 
+    def goal_velocity_history(self, times):
+        return oscillator(times, self.frequencies, self.force, self.velocity)[1]@self.goals
+
     def goal(self):
         # Adaptive integration of exact modal response, independent of step-grid quadrature.
         return np.array([quad(lambda t: float(self.goal_history(t)[i]), *WINDOW,
@@ -121,23 +125,40 @@ class ModalReference:
         return state[-2:]/(WINDOW[1]-WINDOW[0])
 
 
-def window_average(times, goals):
+def window_average(times, goals, derivatives=None):
+    """Window mean using trapezoid or exact integral of endpoint cubic Hermite.
+
+    The Hermite correction is h^2*(goal_velocity_left-goal_velocity_right)/12.
+    Both projected physical q and v must belong to the same accepted endpoints.
+    """
+    times, goals = np.asarray(times, dtype=float), np.asarray(goals, dtype=float)
+    if (times.ndim != 1 or goals.ndim < 1 or len(goals) != len(times) or
+            not np.all(np.isfinite(times)) or not np.all(np.isfinite(goals)) or
+            np.any(np.diff(times) <= 0)):
+        raise ValueError('Finite increasing times and matching goal samples required')
     indices = [np.flatnonzero(np.isclose(times, t, atol=1e-14, rtol=0)) for t in WINDOW]
     if any(len(i) != 1 for i in indices):
         raise ValueError('Observation window endpoints must be on the time grid')
     left, right = (int(i[0]) for i in indices)
-    return np.trapezoid(goals[left:right+1], times[left:right+1], axis=0)/(WINDOW[1]-WINDOW[0])
+    integral = np.trapezoid(goals[left:right+1], times[left:right+1], axis=0)
+    if derivatives is not None:
+        derivatives = np.asarray(derivatives, dtype=float)
+        if derivatives.shape != goals.shape or not np.all(np.isfinite(derivatives)):
+            raise ValueError('Finite goal derivatives must match goal sample shape')
+        h = np.diff(times[left:right+1]).reshape((-1,)+(1,)*(goals.ndim-1))
+        integral += np.sum(h**2/12*(derivatives[left:right]-derivatives[left+1:right+1]), axis=0)
+    return integral/(WINDOW[1]-WINDOW[0])
 
 
-def newmark(system, dt):
-    if dt not in (.02, .01, .005):
-        raise ValueError('Stage-1 dt must be 20, 10 or 5 ms')
+def newmark(system, dt, *, mode='original', return_velocity=False):
+    if mode not in TIME_STEPS or dt not in TIME_STEPS[mode]:
+        raise ValueError('Time step must belong to the explicitly selected registered mode')
     nsteps = round(1/dt)
     times = np.arange(nsteps+1)*dt
     q, v = np.zeros_like(system.force), system.initial_velocity.copy()
     a = spsolve(system.mass, -system.stiffness@q)
     factor = splu(system.mass+dt**2/4*system.stiffness)
-    goals, residual = [q@system.goals], 0.
+    goals, velocities, residual = [q@system.goals], [v@system.goals], 0.
     for t in times[1:]:
         qp, vp = q+dt*v+dt**2/4*a, v+dt/2*a
         force = system.force*np.sin(OMEGA*t)
@@ -147,10 +168,15 @@ def newmark(system, dt):
         scale = np.linalg.norm(force)+np.linalg.norm(inertia)+np.linalg.norm(elastic)
         residual = max(residual, np.linalg.norm(inertia+elastic-force)/max(scale, 1e-30))
         goals.append(q@system.goals)
+        velocities.append(v@system.goals)
+    if return_velocity:
+        return times, np.array(goals), np.array(velocities), residual
     return times, np.array(goals), residual
 
 
-def study(divisions=(8, 12, 16)):
+def study(divisions=(8, 12, 16), *, mode='original'):
+    if mode not in TIME_STEPS:
+        raise ValueError('Unknown registered mode')
     started = time.perf_counter()
     sine_average = (np.cos(OMEGA*WINDOW[0])-np.cos(OMEGA*WINDOW[1]))/(OMEGA*(WINDOW[1]-WINDOW[0]))
     continuum = AMPLITUDE*exact_goals()*sine_average
@@ -164,10 +190,11 @@ def study(divisions=(8, 12, 16)):
         exact = reference.goal()
         crosscheck = reference.first_order_crosscheck()
         history = []
-        for dt in (.02, .01, .005):
-            times, goals, residual = newmark(assembled, dt)
-            discrete_goal = window_average(times, goals)
-            exact_sampled = window_average(times, reference.goal_history(times))
+        for dt in TIME_STEPS[mode]:
+            times, goals, velocities, residual = newmark(assembled, dt, mode=mode, return_velocity=True)
+            discrete_goal = window_average(times, goals, velocities if mode == 'asymptotic' else None)
+            exact_sampled = window_average(times, reference.goal_history(times),
+                reference.goal_velocity_history(times) if mode == 'asymptotic' else None)
             history.append({'dt_s': dt, 'steps': len(times)-1,
                 'goal_m': discrete_goal.tolist(),
                 'signed_total_error_vs_continuum_m': (discrete_goal-continuum).tolist(),
@@ -179,6 +206,13 @@ def study(divisions=(8, 12, 16)):
                 'effective_operator_nnz': int((assembled.mass+dt**2/4*assembled.stiffness).nnz)})
         errors = np.abs(np.array([r['signed_time_error_vs_semidiscrete_m'] for r in history]))
         orders = np.log2(errors[:-1]/errors[1:])
+        stepping_errors = np.abs(np.array([r['signed_newmark_error_at_common_goal_quadrature_m'] for r in history]))
+        stepping_orders = np.log2(stepping_errors[:-1]/stepping_errors[1:])
+        quadrature_passed = max(np.max(np.abs(r['signed_exact_response_goal_quadrature_error_m'])) for r in history) <= 1e-7
+        failed = (["independent_integral_crosscheck"] if np.max(np.abs(crosscheck-exact)) > 1e-7 else []) + \
+            (["time_order_outside_1.7_to_2.3"] if not np.all((orders >= 1.7)&(orders <= 2.3)) else [])
+        if mode == 'asymptotic' and not quadrature_passed:
+            failed.append('exact_response_Hermite_goal_quadrature_above_0.1_um')
         rows.append({'divisions': divisions_h, 'h_m': 1/divisions_h,
             'free_dofs': len(assembled.force), 'consistent_mass': 'rho*area/12 * [[2,1,1],[1,2,1],[1,1,2]] tensor I2',
             'initial_velocity': 'constrained L2 projection of A*omega*U using consistent mass',
@@ -187,12 +221,15 @@ def study(divisions=(8, 12, 16)):
             'first_order_goal_m': crosscheck.tolist(),
             'first_order_crosscheck_absolute_error_m': np.abs(crosscheck-exact).tolist(),
             'observed_time_orders': orders.tolist(),
-            'time_order_definition': 'log2(abs(J_Newmark(dt)-J_exact_semidiscrete)/abs(J_Newmark(dt/2)-J_exact_semidiscrete)); Newmark J uses trapezoid window integration',
-            'failed_stage1_gates': (["independent_integral_crosscheck"] if np.max(np.abs(crosscheck-exact)) > 1e-7 else []) +
-                (["time_order_outside_1.7_to_2.3"] if not np.all((orders >= 1.7)&(orders <= 2.3)) else []),
-            'stage1_passed': bool(np.max(np.abs(crosscheck-exact)) <= 1e-7 and np.all((orders >= 1.7)&(orders <= 2.3))),
+            'observed_common_quadrature_time_stepping_orders': stepping_orders.tolist(),
+            'exact_response_goal_quadrature_passed': bool(quadrature_passed),
+            'time_order_definition': 'log2(abs(J_Newmark(dt)-J_exact_semidiscrete)/abs(J_Newmark(dt/2)-J_exact_semidiscrete)); goal integration selected by registered mode',
+            'failed_stage1_gates': failed,
+            'stage1_passed': not failed,
             'newmark': history})
     return {'schema': 1, 'scope': 'independent stage 1 only; no native qualification or budget advantage',
+        'registered_mode': mode, 'time_steps_s': list(TIME_STEPS[mode]),
+        'goal_integration': 'piecewise cubic Hermite from projected q,v endpoints' if mode == 'asymptotic' else 'trapezoid from projected q endpoints',
         'units': {'length': 'm', 'time': 's', 'mass': 'kg', 'force': 'N'},
         'amplitude_m': AMPLITUDE, 'omega_per_s': OMEGA, 'window_s': list(WINDOW),
         'force_temporal_representation': 'analytic sine evaluated directly; no temporal interpolation',
@@ -209,12 +246,15 @@ def study(divisions=(8, 12, 16)):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--mode', choices=tuple(TIME_STEPS), default='original')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[3]
     output = args.output.resolve()
     if not output.is_relative_to(root/'artifacts/coursework-space-time-20261201'):
         raise ValueError('Output must remain inside scoped space-time artifacts')
-    report = study()
+    if args.mode == 'asymptotic' and args.output.exists():
+        raise ValueError('Asymptotic follow-up requires a fresh result path')
+    report = study(mode=args.mode)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2, allow_nan=False)+'\n')
     print(json.dumps({'stage1_passed': report['stage1_passed'], 'output': str(output),

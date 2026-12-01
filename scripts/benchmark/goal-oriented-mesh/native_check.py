@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -33,13 +34,26 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def run(command, directory, environment, log):
+def run(command, directory, environment, log, *, timeout=120):
     started = time.perf_counter()
     usage = log.with_suffix(log.suffix + ".usage")
     with log.open("w") as output:
-        subprocess.run(["/usr/bin/time", "-f", "%M", "-o", str(usage), *map(str, command)],
-                       cwd=directory, env=environment, stdout=output,
-                       stderr=subprocess.STDOUT, timeout=120, check=True)
+        measured = ["/usr/bin/time", "-f", "%M", "-o", str(usage), *map(str, command)]
+        with subprocess.Popen(measured, cwd=directory, env=environment, stdout=output,
+                              stderr=subprocess.STDOUT, start_new_session=True) as process:
+            try:
+                status = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # The measurement program and its native child share a private
+                # process group, so a timeout cannot leave a solver writing.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+                raise
+            if status:
+                raise subprocess.CalledProcessError(status, measured)
     return {"wall_seconds": time.perf_counter() - started,
             "peak_rss_kib": int(usage.read_text().strip())}
 

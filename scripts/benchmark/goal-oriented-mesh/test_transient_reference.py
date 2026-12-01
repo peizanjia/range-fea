@@ -9,6 +9,33 @@ from transient_reference import (AMPLITUDE, OMEGA, ModalReference, assemble,
 
 
 class TransientReferenceTests(unittest.TestCase):
+    def test_hermite_window_integrates_cubic_exactly(self):
+        times = np.arange(0, 101)*.01
+        goals = np.column_stack((times**3-2*times+1, 3*times**2))
+        derivatives = np.column_stack((3*times**2-2, 6*times))
+        primitive = lambda t: np.array([t**4/4-t**2+t, t**3])
+        expected = (primitive(.6)-primitive(.1))/.5
+        np.testing.assert_allclose(window_average(times, goals, derivatives), expected, atol=2e-16)
+        self.assertGreater(np.max(np.abs(window_average(times, goals)-expected)), 1e-6)
+        with self.assertRaises(ValueError):
+            window_average(times, goals, derivatives[:-1])
+        with self.assertRaises(ValueError):
+            window_average(times, goals, derivatives*np.nan)
+
+    def test_registered_modes_preserve_original_and_return_endpoint_velocity(self):
+        system = assemble(4)
+        original = newmark(system, .005)
+        fine = newmark(system, .005, mode='asymptotic', return_velocity=True)
+        for actual, expected in zip((fine[0], fine[1], fine[3]), original):
+            np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(fine[2][0], system.initial_velocity@system.goals)
+        with self.assertRaises(ValueError):
+            newmark(system, .0025)
+        with self.assertRaises(ValueError):
+            newmark(system, .02, mode='asymptotic')
+        with self.assertRaises(ValueError):
+            newmark(system, .005, mode='other')
+
     def test_resonance_and_near_resonance_match_independent_ode(self):
         frequencies = OMEGA*np.array([1., 1+1e-12, 1-1e-12, .7, 2.])
         force = np.linspace(.1, .5, 5)
