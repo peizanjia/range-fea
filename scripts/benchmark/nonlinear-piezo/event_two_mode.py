@@ -9,15 +9,18 @@ interval midpoints; exact ZOH applies to each frozen affine model, not to the
 underlying nonlinear dynamics or its within-interval switching.
 """
 
+import math
+
 import numpy as np
 from scipy.linalg import expm
 
-from event_predictors import (DAMPING, MASS, REFERENCE_LENGTH, force_and_tangent,
-                              trial_tension)
-from verify import independent_acceleration
+from event_predictors import (AXIAL_STIFFNESS, DAMPING, MASS, PIEZO_FORCE_PER_VOLT,
+                              PRETENSION, REFERENCE_LENGTH, force_and_tangent, trial_tension)
 
 
 VARIANTS = ("fixed", "current", "event", "locked")
+_LENGTH = float(REFERENCE_LENGTH)
+_STIFFNESS = float(AXIAL_STIFFNESS)
 
 
 def _inputs(plant, initial_state, applied):
@@ -57,21 +60,38 @@ def rhs_and_jacobian(state, voltage, cable_taut=None):
     return value, jacobian, np.r_[np.zeros(2), -drive/MASS]
 
 
+def _nominal_derivative(state, voltage):
+    """Scalar chord assembly for the two coincident left members and driven right rod."""
+    qx, qy, vx, vy = state
+    x_left, x_right, y = qx+1., qx-1., qy+.5
+    left, right = math.hypot(x_left, y), math.hypot(x_right, y)
+    if min(left, right) <= 1e-12:
+        raise ValueError("Collapsed member in the nominal trajectory")
+    left_extension = _STIFFNESS*(left-_LENGTH)
+    left_force = (left_extension+max(0., PRETENSION+left_extension))/left
+    right_force = (_STIFFNESS*(right-_LENGTH)+PIEZO_FORCE_PER_VOLT*voltage)/right
+    external_x = 1./_LENGTH
+    external_y = .5/_LENGTH
+    return (vx, vy, (external_x-DAMPING*vx-left_force*x_left-right_force*x_right)/MASS,
+            (external_y-DAMPING*vy-(left_force+right_force)*y)/MASS)
+
+
 def _advance_nominal(state, voltage, dt, subdivisions=4):
-    """Independent physical RK4 path, without analytic tangent calls."""
-    state = state.copy()
+    """Physical RK4 with scalar intermediates and no tangent evaluations."""
+    state = tuple(map(float, state))
+    voltage = float(voltage)
     h = dt/subdivisions
 
-    def rhs(x):
-        return np.r_[x[2:], independent_acceleration(x[:2], x[2:], voltage)]
+    def shift(value, derivative, scale):
+        return tuple(v + scale*d for v, d in zip(value, derivative))
 
     for _ in range(subdivisions):
-        k1 = rhs(state)
-        k2 = rhs(state+h*k1/2)
-        k3 = rhs(state+h*k2/2)
-        k4 = rhs(state+h*k3)
-        state += h*(k1+2*k2+2*k3+k4)/6
-    return state
+        k1 = _nominal_derivative(state, voltage)
+        k2 = _nominal_derivative(shift(state, k1, h/2), voltage)
+        k3 = _nominal_derivative(shift(state, k2, h/2), voltage)
+        k4 = _nominal_derivative(shift(state, k3, h), voltage)
+        state = tuple(v+h*(a+2*b+2*c+d)/6 for v, a, b, c, d in zip(state, k1, k2, k3, k4))
+    return np.asarray(state)
 
 
 def _discretize(a, b, c, dt):

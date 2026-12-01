@@ -8,7 +8,7 @@ from scipy.integrate import solve_ivp
 
 import event_two_mode as enriched
 from event_predictors import force_and_tangent, trial_tension
-from verify import fixed_tangent, independent_nonlinear
+from verify import fixed_tangent, independent_acceleration, independent_nonlinear
 
 
 def manufactured_plant():
@@ -50,6 +50,18 @@ class TwoCoordinateTests(unittest.TestCase):
             np.testing.assert_allclose(b, finite_b, atol=1e-8, rtol=1e-7)
             reference = independent_nonlinear(initial, [.7], 1e-6, 4)[1]
             np.testing.assert_allclose((reference-initial)/1e-6, value, atol=2e-6, rtol=1e-5)
+
+    def test_scalar_nominal_matches_independent_member_assembly(self):
+        generator = np.random.default_rng(702)
+        states = generator.uniform([-.18, -.18, -1., -1.], [.18, .18, 1., 1.], (60, 4))
+        self.assertTrue(np.any(trial_tension(states[:, :2]) < 0))
+        self.assertTrue(np.any(trial_tension(states[:, :2]) > 0))
+        for state, voltage in zip(states, generator.uniform(-3., 3., len(states))):
+            derivative = enriched._nominal_derivative(state, voltage)
+            np.testing.assert_allclose(derivative[2:], independent_acceleration(state[:2], state[2:], voltage),
+                                       atol=1e-14, rtol=0.)
+            reference = independent_nonlinear(state, [voltage], .005, 4)[1]
+            np.testing.assert_allclose(enriched._advance_nominal(state, voltage, .005), reference, atol=1e-14, rtol=0.)
 
     def test_exact_absolute_voltage_affine_zoh_and_frozen_input_derivative(self):
         initial, voltage = np.array([.02, .1, .03, -.02]), .7
