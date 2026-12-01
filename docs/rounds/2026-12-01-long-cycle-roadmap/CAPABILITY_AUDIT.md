@@ -32,7 +32,7 @@ M0 启动了独立 Linux Release 构建，CMake 选用 GCC 15.2.0、Qt 6.10.2 �
 
 | 能力 | 当前支持与入口 | 验收和边界 |
 | --- | --- | --- |
-| 结构静力与应力 | 小位移线弹性。TRUSS1/2、BEAM1/2、TRI1/2、QUAD1/2、TETRA1、WEDGE1、HEXA1 注册结构算例。平面应力、平面应变和轴对称各有适用构形。BEAM2 的装配走两段 BEAM1。 | **演示通过／限定验证。** 有杆梁、扭转、补片、体单元和模态用例。逐单元／分析组合验收。平面应变 σzz 与等效应力的历史后处理缺项优先在当前源码重现，尖角应力需另做固定位置或区平均核验。[单元描述](../../../src/range-model-lib/src/rml_element_descriptor.cpp) · [结构测试](../../../src/range-solver-lib/tests/tst_solver_stress.cpp) · [平面应变独立核验](../2026-11-18-coursework-plane-strain/RELIABILITY.md) |
+| 结构静力与应力 | 小位移线弹性。TRUSS1/2、BEAM1/2、TRI1/2、QUAD1/2、TETRA1、WEDGE1、HEXA1 注册结构算例。平面应力、平面应变和轴对称各有适用构形。BEAM2 的装配走两段 BEAM1。 | **演示通过／限定验证。** 有杆梁、扭转、补片、体单元和模态用例。逐单元／分析组合验收。开发分支的平面应变 σzz、等效应力和热载荷通过解析与 CLI 复算，桌面同源另行验收。[单元描述](../../../src/range-model-lib/src/rml_element_descriptor.cpp) · [结构测试](../../../src/range-solver-lib/tests/tst_solver_stress.cpp) · [平面应变验收](PLANE_STRAIN_VALIDATION.md) |
 | 模态、二阶瞬态与阻尼 | M/C/K、模态、Newmark、广义 α 和带稳定步长检查的中心差分；Rayleigh 和限定模态阻尼。支持部分支承时程、反力和物理量记录。 | **限定验证。** 分开核对旧一阶通路、当前二阶通路和原生压电。联立 MPC、转动反力、移动支承与模态阻尼已有明确组合限制。[结构动力学](../../development/playbooks/structural_dynamics.md) |
 | 线性运动约束 | 线性 MPC、刚体耦合、分布耦合、容差内最近节点 Tie 可展开为约束方程。 | **限定验证。** 源码与指定求解器案例支持这些约束。GUI 创建表单、实体选择、受力传递和冲突检验需实测。有限转动连接与面接触需要各自的算子和定义。[相互作用合同](../../../src/range-model-lib/include/rml_structural_interaction.h) · [阶段技术说明](../2026-09-20-structural-foundation/design/TECHNICAL_ROUTE_STAGE4.md) |
 | 几何非线性桁架与索 | TRUSS1 随当前弦长和方向更新内力及切线，包含被动轴向、有效压电和仅受拉索。专门的静力、混合非线性动力与原生轴向压电路线。 | **演示通过／限定验证。** 四自由度 1/100 mm 零电压各 600 步，后者六个索事件与独立参考同采样点。CW-07 另外有保持参考长度命令、规定 C² 移动锚点、反力／功、回滚与续算证据。固定拓扑、轴向材料与约束组合依各专用适配器。[几何装配](../../../src/range-solver-lib/include/rstructural_truss_assembly.h) · [CW 原生混合路径](../2026-10-11-control-workbench/acceptance/CW-native-mixed-20261011.md) · [四自由度基准](../2026-11-19-coursework-innovations/COURSEWORK_REDUCED_CABLE_CONTROL_PLAN.md) |
@@ -76,7 +76,7 @@ M0 启动了独立 Linux Release 构建，CMake 选用 GCC 15.2.0、Qt 6.10.2 �
 
 ## 优先解决的事实差距
 
-1. **数值输出口径。** M0.3 已用同一新构建复现平面应变的应力问题，并发现温差胀缩的原生位移亦有偏差。下表给出首批可反复验证的反例。多材料尖角峰值继续按网格敏感性解释。
+1. **数值输出口径。** M0.3 已修复平面应变的面外应力和热载荷，解析膜条和两级五材料原生复算通过。桌面结果更新、云图拾取和 CSV 同源验收接续推进。多材料尖角峰值继续按网格敏感性解释。[修复后的复算](PLANE_STRAIN_VALIDATION.md)
 2. **证明同一来源与更改后的真实能力。** 本机已有演示复跑，开发侧基准扩展和 Windows 在跑。先固定来源、能力声明、当前 CTest 清单和作业状态，才能在后续阶段判定回归。
 3. **把研究失败转成可复验目标。** 分别用采样回放隔离大扰动闭环退化、分支感知观测校准、带符号空间误差估计及等成本预算。达到门限的能力再接原生入口。
 4. **纠正文档漂移。** 部分现行手册仍使用早期 WF03–05 尚未完成的文字。核对现有动作、验收范围和失败条件后逐项更新，历史记录保留各自源版本。
@@ -92,4 +92,4 @@ M0 启动了独立 Linux Release 构建，CMake 选用 GCC 15.2.0、Qt 6.10.2 �
 | 热平面应变端位移 | 1.600 mm | 2.000 mm |
 | 热平面应变 von Mises | 128 MPa | 160 MPa |
 
-复现数据在 `artifacts/range-fea-roadmap-20261201/native-m0/plane-strain-reproduction/verification.json`，可用同目录上一级的 `plane_strain_probe.py` 重做。后续分别修改应力恢复与热载荷装配，加入平面应力、轴对称和温差反例。[现有夹具](../../../src/range-solver-lib/tests/tst_solver_stress.cpp) · [恢复实现](../../../src/range-solver-lib/src/rsolverstress.cpp)
+原始复现数据在 `artifacts/range-fea-roadmap-20261201/native-m0/plane-strain-reproduction/verification.json`，可用同目录上一级的 `plane_strain_probe.py` 重做。新增的温差正反例、二进制读回和五材料复算见验收记录。[修复后的复算](PLANE_STRAIN_VALIDATION.md)
