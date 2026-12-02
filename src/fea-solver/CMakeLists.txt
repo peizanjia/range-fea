@@ -10,6 +10,7 @@ qt_add_executable(fea-solver
     src/main.cpp
     src/main_task.cpp
     src/linear_model_task.cpp
+    src/static_continuation_run.cpp
     src/native_progress_journal.cpp
     src/native_result_journal.cpp
     src/native_accepted_checkpoint.cpp
@@ -28,6 +29,7 @@ qt_add_executable(fea-solver
     src/execution_event_journal.h
     src/main_task.h
     src/linear_model_task.h
+    src/static_continuation_run.h
     src/native_progress_journal.h
     src/native_result_journal.h
     src/native_accepted_checkpoint.h

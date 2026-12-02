@@ -7,6 +7,7 @@
 #include <QSettings>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 #include <rbl_arguments_parser.h>
@@ -20,6 +21,7 @@
 #include "native_execution_gate.h"
 #include "runtime_control_bridge.h"
 #include "linear_model_task.h"
+#include "static_continuation_run.h"
 #include <rparallel_execution_context.h>
 
 MainTask::MainTask(QObject *parent) :
@@ -50,6 +52,10 @@ void MainTask::run()
         validOptions.append(RArgumentOption("thermal-checkpoint",RArgumentOption::Path,QVariant(),"Atomically write/resume the thermal FE .tfec checkpoint",RArgumentOption::Optional,false));
         validOptions.append(RArgumentOption("typed-config",RArgumentOption::Path,QVariant(),"Start typed FE control from a native model and version-1 JSON configuration",RArgumentOption::Optional,false));
         validOptions.append(RArgumentOption("linear-model-output",RArgumentOption::Path,QVariant(),"Export Stage-9 SI working-point M/C/K and force/sensor matrices to JSON",RArgumentOption::Optional,false));
+        validOptions.append(RArgumentOption("continuation-output",RArgumentOption::Path,QVariant(),"Run native static continuation and publish accepted states in this directory",RArgumentOption::Optional,false));
+        validOptions.append(RArgumentOption("continuation-resume",RArgumentOption::Switch,QVariant(),"Resume native static continuation from --continuation-output",RArgumentOption::Optional,false));
+        validOptions.append(RArgumentOption("continuation-stop-after",RArgumentOption::String,QVariant(),"Stop after 0..10000 accepted static continuation steps",RArgumentOption::Optional,false));
+        validOptions.append(RArgumentOption("continuation-max-corrections",RArgumentOption::String,QVariant(),"Override native static continuation correction limit with 1..1000",RArgumentOption::Optional,false));
         validOptions.append(RArgumentOption("typed-steps",RArgumentOption::Integer,QVariant(),"Run 1..1000 quasistatic typed cable/piezo control steps from a .sfec bundle",RArgumentOption::Optional,false));
         validOptions.append(RArgumentOption("typed-checkpoint",RArgumentOption::Path,QVariant(),"Atomic accepted typed FE .sfec destination",RArgumentOption::Optional,false));
         validOptions.append(RArgumentOption("typed-controller-id",RArgumentOption::String,QVariant(),"Expected typed controller implementation/revision identity",RArgumentOption::Optional,false));
@@ -125,9 +131,66 @@ void MainTask::run()
                 RLogger::debug("SSL logging enabled\n");
             }
         }
+        const bool continuationRequested = argumentsParser.isSet("continuation-output");
+        for (const auto *option : {"continuation-resume","continuation-stop-after","continuation-max-corrections"})
+            if (argumentsParser.isSet(option) && !continuationRequested)
+                throw RError(RError::Type::InvalidInput,R_ERROR_REF,
+                             "Static continuation options require --continuation-output.");
+        // This mode owns a transaction over its source and output directory.
+        // Reject independent logger writes before opening any log destination.
+        if (continuationRequested && argumentsParser.isSet("log-file"))
+            throw RError(RError::Type::InvalidInput,R_ERROR_REF,
+                         "Static continuation cannot combine with --log-file.");
         if (argumentsParser.isSet("log-file"))
         {
             RLogger::getInstance().setFile(argumentsParser.getValue("log-file").toString());
+        }
+
+        if (continuationRequested)
+        {
+            for (const auto *option : {"linear-model-output","control-program","control-args-json",
+                                      "control-timeout-ms","typed-config","typed-steps","typed-checkpoint",
+                                      "typed-controller-id","thermal-steps","thermal-checkpoint","restart",
+                                      "convergence-file","monitoring-file","task-id","task-server",
+                                      "native-checkpoint-dir","native-checkpoint-context-json","native-accepted-trace",
+                                      "native-mixed-steps","native-layered-steps","native-axial-steps",
+                                      "pause-at-accepted-seq","native-execution-state"})
+                if (argumentsParser.isSet(option))
+                    throw RError(RError::Type::InvalidInput,R_ERROR_REF,
+                                 "Static continuation cannot combine simulation/control/task output options.");
+            for (const auto *variable : {"RANGE_NATIVE_JOB_ID","RANGE_NATIVE_PROGRESS_PATH",
+                                        "RANGE_NATIVE_RESULT_JOURNAL_PATH","RANGE_NATIVE_RESULT_DIRECTORY",
+                                        "RANGE_RUNTIME_CONTROL_PORT","RANGE_RUNTIME_CONTROL_TOKEN",
+                                        "RANGE_RUNTIME_CONTROL_RUN_ID","RANGE_RUNTIME_CONTROL_GAIN_NSM",
+                                        "RANGE_RUNTIME_CONTROL_JOB_ID"})
+                if (!qgetenv(variable).isEmpty())
+                    throw RError(RError::Type::InvalidInput,R_ERROR_REF,
+                                 "Static continuation cannot combine native dynamic journal or runtime control environment options.");
+            if (argumentsParser.isSet("nthreads") &&
+                argumentsParser.getValue("nthreads").toString() != QStringLiteral("1"))
+                throw RError(RError::Type::InvalidInput,R_ERROR_REF,
+                             "Static continuation requires --nthreads=1 or no thread override.");
+            auto boundedOption = [&](const char *option,uint minimum,uint maximum) -> std::optional<uint>
+            {
+                if (!argumentsParser.isSet(option)) return std::nullopt;
+                const QString value = argumentsParser.getValue(option).toString();
+                bool valid = false;
+                const uint number = value.toUInt(&valid,10);
+                if (!valid || QString::number(number) != value || number < minimum || number > maximum)
+                    throw RError(RError::Type::InvalidInput,R_ERROR_REF,
+                                 "--%s must be a decimal integer in %u..%u.",option,minimum,maximum);
+                return number;
+            };
+            const auto stopAfter = boundedOption("continuation-stop-after",0,10000);
+            const auto correctionLimit = boundedOption("continuation-max-corrections",1,1000);
+            RParallelExecutionConfig policy;
+            policy.setMode(RParallelExecutionMode::SerialDeterministic);
+            RParallelExecutionContext execution(policy);
+            runStaticContinuation(argumentsParser.getValue("file").toString(),
+                                  argumentsParser.getValue("continuation-output").toString(),
+                                  stopAfter,correctionLimit,argumentsParser.isSet("continuation-resume"));
+            application->exit(0);
+            return;
         }
 
         if (argumentsParser.isSet("linear-model-output"))

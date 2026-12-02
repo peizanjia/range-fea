@@ -108,6 +108,14 @@ QJsonObject dynamicsArguments()
             {QStringLiteral("newmarkBeta"), 0.25}, {QStringLiteral("modalDampingRatios"), QJsonArray{}}};
 }
 
+QJsonObject staticContinuationArguments()
+{
+    return {{QStringLiteral("enabled"), true}, {QStringLiteral("unitSI"), true},
+            {QStringLiteral("displacementScaleM"), 0.025}, {QStringLiteral("arcIncrement"), 0.1},
+            {QStringLiteral("normalizedTolerance"), 1.0e-8},
+            {QStringLiteral("acceptedIncrements"), 40}, {QStringLiteral("maximumCorrections"), 50}};
+}
+
 QJsonObject commandRequest(const RModelCommandSession &session, const QString &command,
                            const QJsonObject &parameters, bool dryRun = false)
 {
@@ -155,6 +163,9 @@ private slots:
     void geometrySessionMixedHistoryAndNativeFormats();
     void modalPreviewKeepsLegacyShape();
     void structuralDynamicsUsesSecondOrderSetupAndSyncsTimeGrid();
+    void staticContinuationPreviewAndExactHistory();
+    void staticContinuationRejectsInvalidArgumentsWithoutMutation();
+    void staticContinuationRejectsIncompatibleModesAndAllowsDisable();
     void materialSetPreservesOtherPropertiesAndUsesPhysicalId();
     void materialRejectsTabulatedReplacementWithoutMutation();
     void boundarySetUsesGlobalXYZAndStrictUnits();
@@ -164,6 +175,181 @@ private slots:
     void duplicatePhysicalIdsRejectTargetQueries();
     void sessionAcceptUndoRedoAndIdempotencyUseSharedService();
 };
+
+void TestModelCommandService::staticContinuationPreviewAndExactHistory()
+{
+    const RModel source = stressLineModel();
+    const QString pre = RModelCommandService::stateFingerprint(source);
+    const auto preview = RModelCommandService::preview(source,
+        QStringLiteral("analysis.static_continuation.configure"), staticContinuationArguments(),
+        QStringLiteral("source"), QStringLiteral("revision"));
+    QVERIFY2(preview.valid, qPrintable(preview.message));
+    QCOMPARE(preview.delta.kind, RModelCommandService::Delta::Kind::StaticContinuation);
+    QCOMPARE(RModelCommandService::stateFingerprint(source), pre);
+    QCOMPARE(preview.normalizedArguments, staticContinuationArguments());
+    QCOMPARE(preview.after, staticContinuationArguments());
+    QCOMPARE(preview.before, RModelCommandService::staticContinuationParameters(
+        source.getProblemSetup().getStructuralStaticContinuationSetup()));
+    QCOMPARE(preview.changedPaths, QJsonArray{QStringLiteral("/problemSetup/structuralStaticContinuation")});
+    QCOMPARE(preview.readSet.value(QStringLiteral("supportedStateSha256")).toString(), pre);
+    QCOMPARE(preview.units.value(QStringLiteral("displacementScaleM")).toString(), QStringLiteral("m"));
+    const auto &configured = preview.candidate.getProblemSetup().getStructuralStaticContinuationSetup();
+    QVERIFY(configured.enabled);
+    QCOMPARE(configured.displacementScaleM, 0.025);
+    QCOMPARE(configured.arcIncrement, 0.1);
+    QCOMPARE(configured.normalizedTolerance, 1.0e-8);
+    QCOMPARE(configured.acceptedIncrements, 40u);
+    QCOMPARE(configured.maximumCorrections, 50u);
+    const QString post = RModelCommandService::stateFingerprint(preview.candidate);
+    QVERIFY(post != pre);
+    const auto context = RModelCommandService::context(preview.candidate, "source", "revision");
+    QCOMPARE(context["configuration"].toObject()["structuralStaticContinuation"].toObject(), preview.after);
+    bool declared = false;
+    for (const auto &entry : RModelCommandService::capabilities(source)["commands"].toArray())
+    {
+        const auto capability = entry.toObject();
+        if (capability["id"] != "analysis.static_continuation.configure") continue;
+        declared = true;
+        QVERIFY(capability["supported"].toBool());
+        QVERIFY(capability["enableSupported"].toBool());
+        QCOMPARE(capability["required"].toArray().size(), 7);
+    }
+    QVERIFY(declared);
+    const auto undo = RModelCommandService::applyDelta(preview.candidate, preview.delta, false);
+    QVERIFY2(undo.valid, qPrintable(undo.message));
+    QCOMPARE(RModelCommandService::stateFingerprint(undo.candidate), pre);
+    const auto redo = RModelCommandService::applyDelta(undo.candidate, preview.delta, true);
+    QVERIFY2(redo.valid, qPrintable(redo.message));
+    QCOMPARE(RModelCommandService::stateFingerprint(redo.candidate), post);
+    RModel stale = preview.candidate;
+    stale.getNode(1).set(1.1, 0.0, 0.0);
+    QCOMPARE(RModelCommandService::applyDelta(stale, preview.delta, false).code, QStringLiteral("stale_history"));
+    stale = source;
+    stale.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_HEAT));
+    QCOMPARE(RModelCommandService::applyDelta(stale, preview.delta, true).code, QStringLiteral("stale_history"));
+    auto tampered = preview.delta;
+    tampered.afterStaticContinuation.arcIncrement = 0.2;
+    QCOMPARE(RModelCommandService::applyDelta(source, tampered, true).code, QStringLiteral("stale_history"));
+    const auto unchanged = RModelCommandService::preview(preview.candidate,
+        QStringLiteral("analysis.static_continuation.configure"), staticContinuationArguments());
+    QVERIFY2(unchanged.valid, qPrintable(unchanged.message));
+    QCOMPARE(unchanged.delta.kind, RModelCommandService::Delta::Kind::None);
+    QVERIFY(unchanged.changedPaths.isEmpty());
+}
+
+void TestModelCommandService::staticContinuationRejectsInvalidArgumentsWithoutMutation()
+{
+    const RModel source = stressLineModel();
+    const QString pre = RModelCommandService::stateFingerprint(source);
+    const auto reject = [&](const QJsonObject &arguments) {
+        const auto result = RModelCommandService::preview(source,
+            QStringLiteral("analysis.static_continuation.configure"), arguments);
+        QVERIFY(!result.valid);
+        QCOMPARE(result.code, QStringLiteral("invalid_parameters"));
+        QCOMPARE(RModelCommandService::stateFingerprint(source), pre);
+    };
+    for (const auto &key : staticContinuationArguments().keys())
+    {
+        auto arguments = staticContinuationArguments();
+        arguments.remove(key);
+        reject(arguments);
+    }
+    auto arguments = staticContinuationArguments();
+    arguments.insert(QStringLiteral("unexpected"), true);
+    reject(arguments);
+    const QVector<QPair<QString, QJsonValue>> invalid{
+        {"enabled", 1}, {"unitSI", false}, {"unitSI", "SI"},
+        {"displacementScaleM", 0}, {"displacementScaleM", -1},
+        {"displacementScaleM", std::numeric_limits<double>::infinity()},
+        {"arcIncrement", 0}, {"arcIncrement", -0.1},
+        {"arcIncrement", std::numeric_limits<double>::quiet_NaN()},
+        {"normalizedTolerance", 0}, {"normalizedTolerance", 1},
+        {"normalizedTolerance", -0.1}, {"normalizedTolerance", "0.1"},
+        {"acceptedIncrements", 0}, {"acceptedIncrements", 10001}, {"acceptedIncrements", 1.5},
+        {"maximumCorrections", 0}, {"maximumCorrections", 1001}, {"maximumCorrections", 1.5}};
+    for (const auto &entry : invalid)
+    {
+        arguments = staticContinuationArguments();
+        arguments.insert(entry.first, entry.second);
+        reject(arguments);
+    }
+    // Inclusive integer limits and the open floating-point tolerance interval.
+    arguments = staticContinuationArguments();
+    arguments["acceptedIncrements"] = 10000;
+    arguments["maximumCorrections"] = 1000;
+    arguments["normalizedTolerance"] = 0.999;
+    QVERIFY(RModelCommandService::preview(source, "analysis.static_continuation.configure", arguments).valid);
+}
+
+void TestModelCommandService::staticContinuationRejectsIncompatibleModesAndAllowsDisable()
+{
+    QVector<RModel> sources;
+    sources.append(stressPointModel());
+    auto solid = unboundTetraModel();
+    solid.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+    sources.append(solid);
+    RModel source = stressLineModel();
+    source.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS_MODAL)); sources.append(source);
+    source = stressLineModel(); source.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_HEAT)); sources.append(source);
+    source = stressLineModel();
+    source.setProblemTaskTree(RProblemTaskItem::generateDefaultTree(R_PROBLEM_HEAT | R_PROBLEM_STRESS)); sources.append(source);
+    source = stressLineModel(); source.getTimeSolver().setEnabled(true); sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().setRestart(true); sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralDynamicsSetup().setEnabled(true); sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralTrussDynamicsSetup().enabled = true; sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralControlSetup().enabled = true; sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralNativeControlSpec().providerId = "configured"; sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralCableSetup().enabled = true; sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralPiezoSetup().enabled = true; sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralPiezoLayeredSetup().enabled = true; sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralPiezoAxialSetup().enabled = true; sources.append(source);
+    source = stressLineModel();
+    source.getProblemSetup().getStructuralPiezoReadoutSetup().ports.push_back(RStructuralPiezoReadoutPort()); sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralThermalControlSetup().enabled = true; sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralDynamicsRestartData().available = true; sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralTrussDynamicsRestartData().available = true; sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralNativeControlState().available = true; sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralPiezoLayeredRestart().available = true; sources.append(source);
+    source = stressLineModel(); source.getProblemSetup().getStructuralPiezoAxialRestart().available = true; sources.append(source);
+    for (const auto &incompatible : sources)
+    {
+        const auto before = RModelCommandService::staticContinuationParameters(
+            incompatible.getProblemSetup().getStructuralStaticContinuationSetup());
+        const auto result = RModelCommandService::preview(incompatible,
+            QStringLiteral("analysis.static_continuation.configure"), staticContinuationArguments());
+        QVERIFY(!result.valid);
+        QCOMPARE(result.code, QStringLiteral("unsupported_analysis"));
+        QCOMPARE(RModelCommandService::staticContinuationParameters(
+            incompatible.getProblemSetup().getStructuralStaticContinuationSetup()), before);
+    }
+    const auto enabled = RModelCommandService::preview(stressLineModel(),
+        QStringLiteral("analysis.static_continuation.configure"), staticContinuationArguments());
+    QVERIFY2(enabled.valid, qPrintable(enabled.message));
+    const auto dynamics = RModelCommandService::preview(enabled.candidate,
+        QStringLiteral("analysis.structural_dynamics.configure"), dynamicsArguments());
+    QVERIFY(!dynamics.valid);
+    QCOMPARE(dynamics.code, QStringLiteral("unsupported_analysis"));
+    const auto standaloneDynamics = RModelCommandService::preview(stressLineModel(),
+        QStringLiteral("analysis.structural_dynamics.configure"), dynamicsArguments());
+    QVERIFY(standaloneDynamics.valid);
+    const auto replayDynamics = RModelCommandService::applyDelta(enabled.candidate, standaloneDynamics.delta, true);
+    QVERIFY(!replayDynamics.valid);
+    QCOMPARE(replayDynamics.code, QStringLiteral("unsupported_analysis"));
+    const auto piezo = RModelCommandService::preview(enabled.candidate,
+        QStringLiteral("piezo.configure-experiment"), QJsonObject{});
+    QVERIFY(!piezo.valid);
+    QCOMPARE(piezo.code, QStringLiteral("unsupported_analysis"));
+    source = enabled.candidate;
+    source.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_HEAT));
+    auto arguments = staticContinuationArguments();
+    arguments["enabled"] = false;
+    const auto disabled = RModelCommandService::preview(source,
+        QStringLiteral("analysis.static_continuation.configure"), arguments);
+    QVERIFY2(disabled.valid, qPrintable(disabled.message));
+    QVERIFY(!disabled.candidate.getProblemSetup().getStructuralStaticContinuationSetup().enabled);
+    QCOMPARE(disabled.candidate.getProblemTaskTree().getProblemTypeMask(), R_PROBLEM_HEAT);
+    QVERIFY(source.getProblemSetup().getStructuralStaticContinuationSetup().enabled);
+}
 
 void TestModelCommandService::staticRebindPreviewExactHistoryAndFreshAllocators()
 {

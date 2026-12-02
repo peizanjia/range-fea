@@ -280,3 +280,22 @@ if(WIN32)
     set_tests_properties(tst_control_typed_ndjson_transport PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()
+
+qt_add_executable(tst_static_continuation_cli tst_static_continuation_cli.cpp)
+target_include_directories(tst_static_continuation_cli PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../range-solver-lib/tests")
+target_link_libraries(tst_static_continuation_cli PRIVATE range-solver-lib Qt6::Test)
+target_compile_definitions(tst_static_continuation_cli PRIVATE
+    RANGE_FEA_SOLVER_EXECUTABLE="$<TARGET_FILE:fea-solver>"
+    RANGE_MODEL_COMMAND_EXECUTABLE="$<TARGET_FILE:range-model-command>")
+add_dependencies(tst_static_continuation_cli fea-solver range-model-command)
+set(_continuation_test_artifacts "${CMAKE_SOURCE_DIR}/../artifacts/static-continuation-cli")
+file(MAKE_DIRECTORY "${_continuation_test_artifacts}")
+add_test(NAME tst_static_continuation_cli COMMAND tst_static_continuation_cli
+    -o "${CMAKE_CURRENT_BINARY_DIR}/static-continuation-cli-detail.txt,txt" -o -,txt)
+set_tests_properties(tst_static_continuation_cli PROPERTIES TIMEOUT 600
+    ENVIRONMENT "RANGE_CONTINUATION_TEST_ARTIFACTS=${_continuation_test_artifacts};HOME=${_continuation_test_artifacts};USERPROFILE=${_continuation_test_artifacts};TMPDIR=${_continuation_test_artifacts};TMP=${_continuation_test_artifacts};TEMP=${_continuation_test_artifacts};XDG_CONFIG_HOME=${_continuation_test_artifacts};XDG_CACHE_HOME=${_continuation_test_artifacts};XDG_DATA_HOME=${_continuation_test_artifacts};XDG_RUNTIME_DIR=${_continuation_test_artifacts};APPDATA=${_continuation_test_artifacts};LOCALAPPDATA=${_continuation_test_artifacts};LC_ALL=C;QT_HASH_SEED=0;OMP_NUM_THREADS=1;OPENBLAS_NUM_THREADS=1")
+if(WIN32)
+    set_tests_properties(tst_static_continuation_cli PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()

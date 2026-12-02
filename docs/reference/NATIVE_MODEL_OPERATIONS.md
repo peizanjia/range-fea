@@ -167,6 +167,39 @@ Native GUI job 目前报告 `queued`、`running`、`cancelling`、`succeeded`、
 
 普通 GUI 求解结果可通过 `native.result.catalog.query`、`native.result.channels.query`、`native.result.series.query` 和 `native.result.summary.query` 读取。Agent 使用 `native_result_query`，按登记的 job、artifact 和 channel ID 请求有界数据，返回通道单位和原生来源。`nodal` 和 `element` 还可查询持久化的指定记录，支持时给出可直接传至 `native_result_display` 的 `displayArguments`。Agent 按 `catalog` 分页列出帧。时程样本来自实际发布的输出帧，采样间隔受运行输出策略限制。进度事件和独立工作区的 `telemetry.query` 各有独立来源。CSV 和跨界面数据契约见[原生结果](NATIVE_RESULTS.md)。
 
+### 静力弧长延拓 CLI
+
+在 `range-model-command` 中使用 `analysis.static_continuation.configure` 为模型配置延拓。启用要求 Stress 静力任务、TRUSS1 桁架及可选点单元。运行时进一步检查载荷、齐次支承、材料、约束和初态，当前适用被动、等温、比例死载荷的几何非线性桁架。
+
+参数文档使用命令行通用的 `sourceSha256` 和 `parameters` 信封。下面是浅桁架基准使用的 `parameters` 内容。
+
+```json
+{
+  "enabled": true,
+  "unitSI": true,
+  "displacementScaleM": 0.15,
+  "arcIncrement": 0.02,
+  "normalizedTolerance": 5e-13,
+  "acceptedIncrements": 130,
+  "maximumCorrections": 12
+}
+```
+
+位移尺度以米计，弧长增量和归一化平衡容差无量纲。命令预览报告输入状态摘要、单位、失效范围和变更路径。模型当前 RAM/RBM 版本为 1.3.25。读取 1.3.24 及更早版本时，延拓设置恢复为禁用的默认值。
+
+```sh
+range-model-command --input seed.rbm --command analysis.static_continuation.configure \
+  --parameters continuation-parameters.json --dry-run
+range-model-command --input seed.rbm --command analysis.static_continuation.configure \
+  --parameters continuation-parameters.json --output configured.rbm
+fea-solver --file=configured.rbm --continuation-output=run --continuation-stop-after=29
+fea-solver --file=configured.rbm --continuation-output=run --continuation-resume
+```
+
+`--continuation-stop-after` 指定绝对接受序号，0 只发布初始平衡点。省略时推进到模型配置的接受增量数。`--continuation-max-corrections` 可临时覆盖本次运行的校正迭代预算。运行采用串行确定性策略，续算要求相同输入字节、求解器二进制和已冻结设置。进程返回失败时，目录中已发布的最后接受点仍可供诊断和续算。点位及载荷因子读取见[静力延拓接受记录](NATIVE_RESULTS.md#静力延拓接受记录)。
+
+此入口通过独立求解目录提供。GUI Study、原生作业目录和 Agent 的延拓点选择在后续产品接入阶段验收。
+
 ## 6. 明确拒绝范围与后续边界
 
 `document.inputs.query`/文件 `context` 的 `configuration.structuralControl` 只读返回原生接受态的 enabled、controlProtocolVersion、controllerId、deterministicSeed；seed 使用十进制字符串保留 uint64 精度。`conditioningPage` 有界返回 actuatorId、delaySteps、holdSteps、noiseAmplitudeN。上下文的同一 page offset/limit/cursor 分别作用于群组和 conditioning 两个目录；labelQuery 分别过滤群组标签和 actuatorId。每个目录报告自身 total/hasMore/nextCursor，游标绑定相同 source/revision，最多 200 项。原生配置校验失败时 available=false 并报告诊断，不宣称可用，也不生成控制器运行态或传感器/执行器物理映射；这些仍由对应控制服务验证。

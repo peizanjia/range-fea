@@ -419,6 +419,104 @@ QJsonObject structuralControlState(const RStructuralControlSetup &setup,
     return result;
 }
 
+bool staticContinuationEligible(const RModel &model)
+{
+    const auto &setup = model.getProblemSetup();
+    const auto &interactions = setup.getStructuralInteractionSetup();
+    const auto &control = setup.getStructuralControlSetup();
+    const bool supportedSetup = model.getProblemTaskTree().getProblemTypeMask() == R_PROBLEM_STRESS
+        && !model.getTimeSolver().getEnabled() && !setup.getRestart()
+        && !setup.getStructuralDynamicsSetup().getEnabled()
+        && !setup.getStructuralTrussDynamicsSetup().enabled
+        && !control.enabled && control.controllerId.isEmpty() && control.channelConditioning.empty()
+        && !setup.getStructuralNativeControlSpec().hasNonDefaultData()
+        && !setup.getStructuralCableSetup().enabled
+        && !setup.getStructuralPiezoSetup().enabled
+        && !setup.getStructuralPiezoLayeredSetup().enabled
+        && !setup.getStructuralPiezoAxialSetup().enabled
+        && !setup.getStructuralPiezoReadoutSetup().hasNonDefaultData()
+        && !setup.getStructuralThermalControlSetup().enabled
+        && !setup.getStructuralDynamicsRestartData().available
+        && !setup.getStructuralTrussDynamicsRestartData().available
+        && !setup.getStructuralNativeControlState().available
+        && !setup.getStructuralPiezoLayeredRestart().available
+        && !setup.getStructuralPiezoAxialRestart().available
+        && interactions.getLinearConstraints().empty() && interactions.getCouplings().empty()
+        && interactions.getSensors().empty() && interactions.getActuators().empty()
+        && interactions.getPrescribedMotions().empty();
+    if (!supportedSetup)
+        return false;
+    bool hasTruss = false;
+    for (uint i = 0; i < model.getNElements(); ++i)
+    {
+        const auto elementType = model.getElement(i).getType();
+        if (elementType != R_ELEMENT_POINT && elementType != R_ELEMENT_TRUSS1)
+            return false;
+        hasTruss |= elementType == R_ELEMENT_TRUSS1;
+    }
+    return hasTruss;
+}
+
+QJsonObject staticContinuationUnits()
+{
+    return {{QStringLiteral("displacementScaleM"), QStringLiteral("m")},
+            {QStringLiteral("arcIncrement"), QStringLiteral("1")},
+            {QStringLiteral("normalizedTolerance"), QStringLiteral("1")}};
+}
+
+QJsonObject staticContinuationInvalidation()
+{
+    return {{QStringLiteral("results"), true}, {QStringLiteral("restart"), true}};
+}
+
+bool readStaticContinuation(const QJsonObject &arguments,
+                            RStructuralStaticContinuationSetup &setup,
+                            QString &message)
+{
+    static const QSet<QString> expected{
+        QStringLiteral("enabled"), QStringLiteral("unitSI"),
+        QStringLiteral("displacementScaleM"), QStringLiteral("arcIncrement"),
+        QStringLiteral("normalizedTolerance"), QStringLiteral("acceptedIncrements"),
+        QStringLiteral("maximumCorrections")};
+    if (!exactKeys(arguments, expected)
+        || !arguments.value(QStringLiteral("enabled")).isBool()
+        || arguments.value(QStringLiteral("unitSI")) != QJsonValue(true)
+        || !finiteNumber(arguments.value(QStringLiteral("displacementScaleM")))
+        || arguments.value(QStringLiteral("displacementScaleM")).toDouble() <= 0.0
+        || !finiteNumber(arguments.value(QStringLiteral("arcIncrement")))
+        || arguments.value(QStringLiteral("arcIncrement")).toDouble() <= 0.0
+        || !finiteNumber(arguments.value(QStringLiteral("normalizedTolerance")))
+        || arguments.value(QStringLiteral("normalizedTolerance")).toDouble() <= 0.0
+        || arguments.value(QStringLiteral("normalizedTolerance")).toDouble() >= 1.0
+        || !integer(arguments.value(QStringLiteral("acceptedIncrements")), 1, 10000)
+        || !integer(arguments.value(QStringLiteral("maximumCorrections")), 1, 1000))
+    {
+        message = QStringLiteral("Expected exact SI static continuation fields: positive finite displacementScaleM and arcIncrement, 0 < normalizedTolerance < 1, 1-10000 acceptedIncrements and 1-1000 maximumCorrections.");
+        return false;
+    }
+    setup.enabled = arguments.value(QStringLiteral("enabled")).toBool();
+    setup.displacementScaleM = arguments.value(QStringLiteral("displacementScaleM")).toDouble();
+    setup.arcIncrement = arguments.value(QStringLiteral("arcIncrement")).toDouble();
+    setup.normalizedTolerance = arguments.value(QStringLiteral("normalizedTolerance")).toDouble();
+    setup.acceptedIncrements = static_cast<uint>(arguments.value(QStringLiteral("acceptedIncrements")).toDouble());
+    setup.maximumCorrections = static_cast<uint>(arguments.value(QStringLiteral("maximumCorrections")).toDouble());
+    try
+    {
+        setup.validate();
+    }
+    catch (const RError &error)
+    {
+        message = error.getMessage();
+        return false;
+    }
+    catch (const std::exception &error)
+    {
+        message = QString::fromUtf8(error.what());
+        return false;
+    }
+    return true;
+}
+
 bool readStructuralDynamics(const QJsonObject &arguments, RStructuralDynamicsSetup &setup,
                             QString &code, QString &message)
 {
@@ -666,6 +764,9 @@ QJsonObject currentResourceState(const RModel &model, RModelCommandService::Delt
 {
     if (kind == RModelCommandService::Delta::Kind::Modal)
         return RModelCommandService::modalParameters(model.getProblemSetup().getModalSetup());
+    if (kind == RModelCommandService::Delta::Kind::StaticContinuation)
+        return RModelCommandService::staticContinuationParameters(
+            model.getProblemSetup().getStructuralStaticContinuationSetup());
     if (kind == RModelCommandService::Delta::Kind::StructuralDynamics)
         return {{QStringLiteral("structuralDynamics"), RModelCommandService::structuralDynamicsParameters(
                     model.getProblemSetup().getStructuralDynamicsSetup())},
@@ -767,7 +868,10 @@ QString analysisFingerprint(const RModel &model, bool complete)
     if (!directory.isValid()) throw std::runtime_error("Cannot stage rebinding history verification.");
     const QString path = directory.filePath(QStringLiteral("binding.bin"));
     RSaveFile output(path, RSaveFile::BINARY);
-    output.setVersion(RModel::version);
+    // Preserve the persisted journal hash for models with the default continuation setup.
+    const auto fingerprintVersion = setup.getStructuralStaticContinuationSetup() == RStructuralStaticContinuationSetup{}
+        ? RVersion(1,3,24) : RModel::version;
+    output.setVersion(fingerprintVersion);
     if (!output.open(QIODevice::WriteOnly)) throw std::runtime_error("Cannot write rebinding history verification.");
     RFileIO::writeBinary(output, model.getProblemTaskTree());
     RFileIO::writeBinary(output, model.getProblemSetup());
@@ -869,6 +973,17 @@ QJsonObject RModelCommandService::structuralDynamicsParameters(const RStructural
             {QStringLiteral("modalDampingRatios"), ratios}};
 }
 
+QJsonObject RModelCommandService::staticContinuationParameters(const RStructuralStaticContinuationSetup &setup)
+{
+    return {{QStringLiteral("enabled"), setup.enabled},
+            {QStringLiteral("unitSI"), true},
+            {QStringLiteral("displacementScaleM"), setup.displacementScaleM},
+            {QStringLiteral("arcIncrement"), setup.arcIncrement},
+            {QStringLiteral("normalizedTolerance"), setup.normalizedTolerance},
+            {QStringLiteral("acceptedIncrements"), static_cast<double>(setup.acceptedIncrements)},
+            {QStringLiteral("maximumCorrections"), static_cast<double>(setup.maximumCorrections)}};
+}
+
 QString RModelCommandService::stateFingerprint(const RModel &model)
 {
     QJsonArray groups;
@@ -950,6 +1065,25 @@ QJsonObject RModelCommandService::capabilities(const RModel &model)
                     {QStringLiteral("constraints"), QJsonArray{QStringLiteral("unitSI must be true"),
                         QStringLiteral("Newmark supports average acceleration only"),
                         QStringLiteral("modal damping cannot combine with Rayleigh damping")}}},
+        QJsonObject{{QStringLiteral("id"), QStringLiteral("analysis.static_continuation.configure")},
+                    {QStringLiteral("version"), 1}, {QStringLiteral("supported"), true},
+                    {QStringLiteral("enableSupported"), staticContinuationEligible(model)},
+                    {QStringLiteral("units"), QJsonObject{
+                        {QStringLiteral("displacementScaleM"), QStringLiteral("m")},
+                        {QStringLiteral("arcIncrement"), QStringLiteral("1")},
+                        {QStringLiteral("normalizedTolerance"), QStringLiteral("1")},
+                        {QStringLiteral("unitSI"), QStringLiteral("boolean true")}}},
+                    {QStringLiteral("required"), QJsonArray{QStringLiteral("enabled"), QStringLiteral("unitSI"),
+                        QStringLiteral("displacementScaleM"), QStringLiteral("arcIncrement"),
+                        QStringLiteral("normalizedTolerance"), QStringLiteral("acceptedIncrements"),
+                        QStringLiteral("maximumCorrections")}},
+                    {QStringLiteral("constraints"), QJsonArray{
+                        QStringLiteral("unitSI must be true"),
+                        QStringLiteral("displacementScaleM and arcIncrement must be finite and positive"),
+                        QStringLiteral("0 < normalizedTolerance < 1"),
+                        QStringLiteral("1 <= acceptedIncrements <= 10000"),
+                        QStringLiteral("1 <= maximumCorrections <= 1000"),
+                        QStringLiteral("enabling requires Stress-only static analysis without restart, dynamic, control, cable, piezo or thermal modes; disabling is available for every task family")}}},
         QJsonObject{{QStringLiteral("id"), QStringLiteral("entity.material.set")},
                     {QStringLiteral("version"), 1}, {QStringLiteral("supported"), structural},
                     {QStringLiteral("targetId"), QStringLiteral("g:<physical uint>")},
@@ -1102,6 +1236,8 @@ QJsonObject RModelCommandService::context(const RModel &model, const QString &so
                 {QStringLiteral("modal"), modalParameters(model.getProblemSetup().getModalSetup())},
                 {QStringLiteral("structuralDynamics"), structuralDynamicsParameters(
                     model.getProblemSetup().getStructuralDynamicsSetup())},
+                {QStringLiteral("structuralStaticContinuation"), staticContinuationParameters(
+                    model.getProblemSetup().getStructuralStaticContinuationSetup())},
                 {QStringLiteral("timeSolverGrid"), timeGridState(model)},
                 {QStringLiteral("structuralControl"), structuralControlState(
                     model.getProblemSetup().getStructuralControlSetup(), sourceId, revision,
@@ -1129,6 +1265,9 @@ RModelCommandService::PreviewResult RModelCommandService::preview(
     {
         if (commandId == QStringLiteral("piezo.configure-experiment"))
         {
+            if (model.getProblemSetup().getStructuralStaticContinuationSetup().enabled)
+                return reject(QStringLiteral("unsupported_analysis"),
+                              QStringLiteral("Disable static continuation before configuring a piezo experiment."));
             const auto composed = RPiezoExperimentService::preview(model,arguments);
             if (!composed.valid) return reject(composed.code,composed.message);
             result.candidate=composed.candidate;
@@ -1300,6 +1439,10 @@ RModelCommandService::PreviewResult RModelCommandService::preview(
             QString code, message;
             if (!readStructuralDynamics(arguments, result.delta.afterDynamics, code, message))
                 return reject(code, message);
+            if (result.delta.afterDynamics.getEnabled()
+                && model.getProblemSetup().getStructuralStaticContinuationSetup().enabled)
+                return reject(QStringLiteral("unsupported_analysis"),
+                              QStringLiteral("Disable static continuation before enabling second-order dynamics."));
             result.delta.beforeTimeSolver = model.getTimeSolver();
             result.delta.afterTimeSolver = result.delta.beforeTimeSolver;
             result.delta.afterTimeSolver.setEnabled(result.delta.afterDynamics.getEnabled());
@@ -1321,6 +1464,30 @@ RModelCommandService::PreviewResult RModelCommandService::preview(
             result.delta.afterState = result.after;
             result.delta.changedPath = QStringLiteral("/problemSetup/structuralDynamics");
             result.delta.changedPaths = QJsonArray{result.delta.changedPath, QStringLiteral("/timeSolver")};
+        }
+        else if (commandId == QStringLiteral("analysis.static_continuation.configure"))
+        {
+            QString message;
+            if (!readStaticContinuation(arguments, result.delta.afterStaticContinuation, message))
+                return reject(QStringLiteral("invalid_parameters"), message,
+                              QStringLiteral("/problemSetup/structuralStaticContinuation"));
+            if (result.delta.afterStaticContinuation.enabled && !staticContinuationEligible(model))
+                return reject(QStringLiteral("unsupported_analysis"),
+                    QStringLiteral("Static continuation requires a Stress-only TRUSS1 model with optional point elements and no restart, dynamics, configured interactions, control, cable, piezo or thermal modes."),
+                    QStringLiteral("/problemSetup/structuralStaticContinuation"));
+            result.delta.kind = Delta::Kind::StaticContinuation;
+            result.delta.beforeStaticContinuation = model.getProblemSetup().getStructuralStaticContinuationSetup();
+            result.before = staticContinuationParameters(result.delta.beforeStaticContinuation);
+            result.after = staticContinuationParameters(result.delta.afterStaticContinuation);
+            result.normalizedArguments = result.after;
+            result.delta.normalizedArguments = result.normalizedArguments;
+            result.delta.beforeState = result.before;
+            result.delta.afterState = result.after;
+            result.delta.changedPath = QStringLiteral("/problemSetup/structuralStaticContinuation");
+            result.delta.beforeStaticContinuationStateSha256 = stateFingerprint(model);
+            result.readSet = {{QStringLiteral("supportedStateSha256"), result.delta.beforeStaticContinuationStateSha256}};
+            result.units = staticContinuationUnits();
+            result.invalidation = staticContinuationInvalidation();
         }
         else if (commandId == QStringLiteral("entity.material.set"))
         {
@@ -1503,7 +1670,7 @@ RModelCommandService::PreviewResult RModelCommandService::preview(
             return reject(QStringLiteral("unknown_command"), QStringLiteral("This command is not supported by the shared model service."));
         }
 
-        if (result.delta.kind == Delta::Kind::Modal
+        if ((result.delta.kind == Delta::Kind::Modal || result.delta.kind == Delta::Kind::StaticContinuation)
             && sameJson(result.before, result.after)) result.delta.kind = Delta::Kind::None;
         if (result.delta.kind != Delta::Kind::None)
             result.changedPaths = result.delta.changedPaths.isEmpty()
@@ -1520,6 +1687,11 @@ RModelCommandService::PreviewResult RModelCommandService::preview(
         {
             result.candidate.getProblemSetup().setStructuralDynamicsSetup(result.delta.afterDynamics);
             result.candidate.setTimeSolver(result.delta.afterTimeSolver);
+        }
+        else if (commandId == QStringLiteral("analysis.static_continuation.configure"))
+        {
+            result.candidate.getProblemSetup().setStructuralStaticContinuationSetup(result.delta.afterStaticContinuation);
+            result.delta.afterStaticContinuationStateSha256 = stateFingerprint(result.candidate);
         }
         else if (commandId == QStringLiteral("entity.material.set"))
         {
@@ -1721,6 +1893,17 @@ RModelCommandService::PreviewResult RModelCommandService::applyDelta(
                 result.normalizedArguments, result.before, result.after);
             return result;
         }
+        if (delta.kind == Delta::Kind::StaticContinuation)
+        {
+            const QString &expectedHash = forward ? delta.beforeStaticContinuationStateSha256
+                                                  : delta.afterStaticContinuationStateSha256;
+            if (expectedHash.isEmpty() || stateFingerprint(model) != expectedHash)
+                return reject(QStringLiteral("stale_history"), QStringLiteral("Static continuation source state differs from its captured history."));
+            const auto &target = forward ? delta.afterStaticContinuation : delta.beforeStaticContinuation;
+            target.validate();
+            if (target.enabled && !staticContinuationEligible(model))
+                return reject(QStringLiteral("unsupported_analysis"), QStringLiteral("Stored continuation settings require compatible Stress-only static analysis."));
+        }
         const QJsonObject expected = forward ? delta.beforeState : delta.afterState;
         const QJsonObject next = forward ? delta.afterState : delta.beforeState;
         result.before = currentResourceState(model, delta.kind, delta.physicalId, delta.boundaryType);
@@ -1767,8 +1950,24 @@ RModelCommandService::PreviewResult RModelCommandService::applyDelta(
             result.candidate.getProblemSetup().setModalSetup(forward ? delta.afterModal : delta.beforeModal);
         else if (delta.kind == Delta::Kind::StructuralDynamics)
         {
-            result.candidate.getProblemSetup().setStructuralDynamicsSetup(forward ? delta.afterDynamics : delta.beforeDynamics);
+            const auto &target = forward ? delta.afterDynamics : delta.beforeDynamics;
+            if (target.getEnabled() && model.getProblemSetup().getStructuralStaticContinuationSetup().enabled)
+                return reject(QStringLiteral("unsupported_analysis"),
+                              QStringLiteral("Disable static continuation before enabling second-order dynamics."));
+            result.candidate.getProblemSetup().setStructuralDynamicsSetup(target);
             result.candidate.setTimeSolver(forward ? delta.afterTimeSolver : delta.beforeTimeSolver);
+        }
+        else if (delta.kind == Delta::Kind::StaticContinuation)
+        {
+            result.candidate.getProblemSetup().setStructuralStaticContinuationSetup(
+                forward ? delta.afterStaticContinuation : delta.beforeStaticContinuation);
+            const QString &nextHash = forward ? delta.afterStaticContinuationStateSha256
+                                              : delta.beforeStaticContinuationStateSha256;
+            if (nextHash.isEmpty() || stateFingerprint(result.candidate) != nextHash)
+                return reject(QStringLiteral("stale_history"), QStringLiteral("Stored continuation result differs from its captured history."));
+            result.readSet = {{QStringLiteral("supportedStateSha256"), stateFingerprint(model)}};
+            result.units = staticContinuationUnits();
+            result.invalidation = staticContinuationInvalidation();
         }
         else
         {

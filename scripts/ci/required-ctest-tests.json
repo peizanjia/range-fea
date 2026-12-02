@@ -37,6 +37,7 @@
       "tst_surface",
       "tst_structural_product_profile",
       "tst_structural_cable_setup",
+      "tst_structural_static_continuation_setup",
       "tst_structural_piezo_setup",
       "tst_structural_truss_dynamics_setup",
       "tst_element_group_io",
@@ -177,7 +178,8 @@
       "tst_native_layered_run",
       "tst_piezo_native_backend_bridge",
       "tst_stage9_runtime_startup",
-      "tst_native_axial_run"
+      "tst_native_axial_run",
+      "tst_static_continuation_cli"
     ],
     "gui-contract": [
       "tst_modal_command_widget",

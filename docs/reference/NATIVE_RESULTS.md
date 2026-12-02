@@ -47,6 +47,20 @@ Live 只读 solver 接受事务后发布的完整 MODEL 幀，不读 partial jou
 
 produced 为当前 job 产生；reused-history 保留原 job/source/runtime、原/复制幀 SHA 和祖先 proof。旧结果没有 manifest 时 legacy-history-unattributed 原来源 null，验证只覆盖捕获 restart 输入和复制字节。已有祖先校验失败不能降级 legacy；跨 session 首次捕获范围 captured-source-input，不宣称具有旧作业账本证明。
 
+## 静力延拓接受记录
+
+`fea-solver --continuation-output` 的运行目录保存冻结输入 `source.ram` 或 `source.rbm`、`run.json`、`accepted.json` 和 `points/`。这些文件构成静力路径独立的 CLI 读取入口。[运行设置与复算](NATIVE_MODEL_OPERATIONS.md#静力弧长延拓-cli)
+
+| 文件 | 读取内容 |
+| --- | --- |
+| `run.json` | 运行 ID、源 MODEL 文件名及 SHA-256、求解器 SHA-256 和冻结参数 |
+| `accepted.json` | 当前接受序号、点子目录及对应 `point.json` 的字节摘要 |
+| `points/<dir>/point.json` | 接受序号、无量纲累积弧长与本步增量、带符号载荷因子、自由度平衡残差（N）、校正次数、MODEL 和检查点摘要、上一点指针 |
+| `points/<dir>/model.rbm` | 独立可打开的位移、内力和带符号轴向应力。原模型记录参考载荷，实际施加载荷为参考载荷乘以点记录中的载荷因子。支承净反力为约束自由度的内力减去实际施加载荷 |
+| `points/<dir>/accepted.arc` | 求解器续算用的接受状态与过渡所需数据 |
+
+读取从 `accepted.json` 开始，沿 `previous` 查到序号 0。新点的 MODEL 读回通过后才更新接受指针。续算逐点复核链与摘要，并重建末点和直接前驱的力学状态。路径查询使用无量纲弧长坐标。GUI 结果目录接入前，可单独打开已登记的点 MODEL 查看云图。
+
 ## GUI、SDK、扩展
 
 Workflow FE output 展示实际 active/passive 幀；Document FE output 展示普通文档作业。曲线、表格、summary、冻结 CSV 使用同一 broker。CSV 每行保留身份、单位、范围、来源及逐幀 origin/historyProof，分页后的历史不丢来源。

@@ -1298,7 +1298,8 @@ QJsonObject RModelCommandSession::execute(const QJsonObject &request)
         response.insert(QStringLiteral("fingerprint"), operation.fingerprint);
         response.insert(QStringLiteral("diagnostics"), operation.diagnostics);
         if (operation.delta.kind == RModelCommandService::Delta::Kind::MeshRebind
-            || operation.delta.kind == RModelCommandService::Delta::Kind::PiezoExperiment)
+            || operation.delta.kind == RModelCommandService::Delta::Kind::PiezoExperiment
+            || operation.delta.kind == RModelCommandService::Delta::Kind::StaticContinuation)
         {
             response.insert(QStringLiteral("report"), operation.report);
             response.insert(QStringLiteral("readSet"), operation.readSet);

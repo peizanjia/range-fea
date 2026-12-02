@@ -888,8 +888,11 @@ private slots:
         const QJsonObject inputs = inputsResponse.value(QStringLiteral("result")).toObject();
         QVERIFY(inputs.value(QStringLiteral("analysis")).isObject());
         QVERIFY(inputs.value(QStringLiteral("configuration")).isObject());
-        QVERIFY(inputs.value(QStringLiteral("capabilities")).toObject()
-                    .value(QStringLiteral("commands")).isArray());
+        const auto commands = inputs.value(QStringLiteral("capabilities")).toObject().value(QStringLiteral("commands"));
+        QVERIFY(commands.isArray());
+        for (const auto &command : commands.toArray())
+            QVERIFY(command.toObject().value(QStringLiteral("id")).toString()
+                    != QStringLiteral("analysis.static_continuation.configure"));
         QCOMPARE(inputs.value(QStringLiteral("targetPage")).toObject().value(QStringLiteral("sourceId")).toString(), identity);
 
         const auto jobsResponse = session->getModelCommandHost()->handle(hostRequest(

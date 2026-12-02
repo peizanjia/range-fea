@@ -3277,6 +3277,17 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         if (result.value(QStringLiteral("status")) != QJsonValue(QStringLiteral("ok")))
             return invalid(result.value(QStringLiteral("code")).toString().toUpper(),
                            result.value(QStringLiteral("message")).toString());
+        if (operation == QStringLiteral("document.inputs.query"))
+        {
+            QJsonObject capabilities = result.value(QStringLiteral("capabilities")).toObject();
+            QJsonArray commands;
+            for (const auto &command : capabilities.value(QStringLiteral("commands")).toArray())
+                if (command.toObject().value(QStringLiteral("id")).toString()
+                    != QStringLiteral("analysis.static_continuation.configure"))
+                    commands.append(command);
+            capabilities.insert(QStringLiteral("commands"), commands);
+            result.insert(QStringLiteral("capabilities"), capabilities);
+        }
         result.insert(QStringLiteral("target"), QJsonObject{
             {QStringLiteral("documentId"), documentId},
             {QStringLiteral("sessionEpoch"), state->sessionEpoch}});

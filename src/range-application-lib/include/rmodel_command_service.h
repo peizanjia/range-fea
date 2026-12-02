@@ -12,6 +12,7 @@
 #include <rml_material.h>
 #include <rml_model.h>
 #include <rml_structural_dynamics_setup.h>
+#include <rml_structural_static_continuation_setup.h>
 #include <rml_time_solver.h>
 
 //! Pure, shared preview and read service for the supported native model edits.
@@ -51,7 +52,7 @@ public:
             QString afterBindingSha256;
             QJsonObject report;
         };
-        enum class Kind { None, Modal, StructuralDynamics, Material, Boundary, Geometry, MeshRebind, PiezoExperiment };
+        enum class Kind { None, Modal, StructuralDynamics, Material, Boundary, Geometry, MeshRebind, PiezoExperiment, StaticContinuation };
         struct PiezoExperiment
         {
             std::shared_ptr<const RModel> before;
@@ -69,6 +70,10 @@ public:
         RModalSetup afterModal;
         RStructuralDynamicsSetup beforeDynamics;
         RStructuralDynamicsSetup afterDynamics;
+        RStructuralStaticContinuationSetup beforeStaticContinuation;
+        RStructuralStaticContinuationSetup afterStaticContinuation;
+        QString beforeStaticContinuationStateSha256;
+        QString afterStaticContinuationStateSha256;
         RTimeSolver beforeTimeSolver;
         RTimeSolver afterTimeSolver;
         RMaterial beforeMaterial;
@@ -112,6 +117,7 @@ public:
 
     static QJsonObject modalParameters(const RModalSetup &setup);
     static QJsonObject structuralDynamicsParameters(const RStructuralDynamicsSetup &setup);
+    static QJsonObject staticContinuationParameters(const RStructuralStaticContinuationSetup &setup);
     //! Hash the full supported edit surface (analysis, time grid, materials,
     //! boundary conditions, all native geometry, and stable target identities) for journal binding.
     static QString stateFingerprint(const RModel &model);
