@@ -35,6 +35,7 @@
 #include <QTemporaryDir>
 #include <QUuid>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <rbl_job.h>
@@ -3623,6 +3624,311 @@ private slots:
         QVERIFY(displayed.value("result").toObject().value("documentId").toString() != reopenedEarly);
         QCOMPARE(session->modelCommandStamp(session->findModelByCommandIdentity(sources[1])), sourceBStamp);
 #endif
+    }
+
+    void nativeResultsWidgetPreservesSignedThermalElementStressAcrossJobs()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        Session *session = Application::instance()->getSession();
+        ModelCommandHost *host = session->getModelCommandHost();
+        SolverManager &manager = SolverManager::getInstance();
+        SessionModelGuard models(session);
+        QStringList jobs, artifacts, sources;
+        QList<QJsonObject> registeredJobs;
+        const double expected[] = {-160.0e6, 0.0, 160.0e6};
+        constexpr uint elementPhysicalId = 1;
+        constexpr int quadraticCase = 3;
+        for (int index = 0; index <= quadraticCase; ++index)
+        {
+            // Minimal buildSurfaceStrip/thermalSurfaceExpansion fixture: E=200 GPa,
+            // nu=.25, alpha=12e-6/K, free axial edge and restrained transverse strain.
+            // Current temperature is 293.15 K; the environment is the reference.
+            Model source;
+            const bool quadratic = index == quadraticCase;
+            source.setName(quadratic ? "thermal QUAD9" : "shared thermal QUAD4");
+            source.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+            source.setNNodes(quadratic ? 9 : 4);
+            source.setNode(0, RNode(0.0, 0.0, 0.0));
+            source.setNode(1, RNode(2.0, 0.0, 0.0));
+            source.setNode(2, RNode(2.0, 0.1, 0.0));
+            source.setNode(3, RNode(0.0, 0.1, 0.0));
+            if (quadratic)
+            {
+                source.setNode(4, RNode(1.0, 0.0, 0.0));
+                source.setNode(5, RNode(2.0, 0.05, 0.0));
+                source.setNode(6, RNode(1.0, 0.1, 0.0));
+                source.setNode(7, RNode(0.0, 0.05, 0.0));
+                source.setNode(8, RNode(1.0, 0.05, 0.0));
+            }
+            RElement quad(quadratic ? R_ELEMENT_QUAD2 : R_ELEMENT_QUAD1);
+            for (uint node = 0; node < quad.size(); ++node) quad.setNodeId(node, node);
+            source.addElement(quad, true, 0);
+            source.setElementPhysicalId(0, elementPhysicalId);
+            RMaterial material(RMaterial::Solid);
+            for (const auto &entry : std::vector<std::pair<RMaterialProperty::Type, double>>{
+                     {RMaterialProperty::ModulusOfElasiticity, 2.0e11},
+                     {RMaterialProperty::PoissonRatio, 0.25},
+                     {RMaterialProperty::Density, 8000.0},
+                     {RMaterialProperty::ThermalExpansionCoefficient, 1.2e-5}})
+            {
+                RMaterialProperty property(entry.first);
+                property.add(293.15, entry.second);
+                material.add(property);
+            }
+            auto &surface = source.getSurface(0);
+            surface.setName("Thermal QUAD4");
+            surface.setThickness(0.02);
+            surface.setMaterial(material);
+            surface.setStructuralFormulation(index == 1 ? RElementFormulation::PlaneStress
+                                                        : RElementFormulation::PlaneStrain);
+            REnvironmentCondition temperature(R_ENVIRONMENT_CONDITION_TEMPERATURE);
+            temperature.getComponent(temperature.findComponentPosition(R_VARIABLE_TEMPERATURE))
+                .add(0.0, 293.15 - (index == 2 ? -50.0 : 50.0));
+            surface.addEnvironmentCondition(temperature);
+            RBoundaryCondition lateral(R_BOUNDARY_CONDITION_DISPLACEMENT);
+            lateral.getComponent(lateral.findComponentPosition(R_VARIABLE_DISPLACEMENT_X)).setEnabled(false);
+            lateral.getComponent(lateral.findComponentPosition(R_VARIABLE_DISPLACEMENT_Y)).add(0.0, 0.0);
+            lateral.getComponent(lateral.findComponentPosition(R_VARIABLE_DISPLACEMENT_Z)).add(0.0, 0.0);
+            surface.addBoundaryCondition(lateral);
+            const QList<uint> fixedNodes = quadratic ? QList<uint>{0, 3, 7} : QList<uint>{0, 3};
+            for (uint node : fixedNodes)
+            {
+                RElement support(R_ELEMENT_POINT);
+                support.setNodeId(0, node);
+                source.addElement(support, true, 0);
+            }
+            source.getPoint(0).setMaterial(material);
+            RBoundaryCondition fixed(R_BOUNDARY_CONDITION_DISPLACEMENT);
+            for (auto axis : {R_VARIABLE_DISPLACEMENT_X, R_VARIABLE_DISPLACEMENT_Y, R_VARIABLE_DISPLACEMENT_Z})
+                fixed.getComponent(fixed.findComponentPosition(axis)).add(0.0, 0.0);
+            source.getPoint(0).addBoundaryCondition(fixed);
+            source.getTimeSolver().setEnabled(false);
+            source.getProblemSetup().getStructuralDynamicsSetup().setEnabled(false);
+            source.getMatrixSolverConf(RMatrixSolverConf::CG).setSolverCvgValue(1.0e-14);
+            source.getMatrixSolverConf(RMatrixSolverConf::CG).setOutputFrequency(0);
+            ModelIO::save(source, directory.filePath(QString("thermal-%1.rbm").arg(index)), false);
+            const QString identity = models.add(source);
+            sources.append(identity);
+            const auto preview = commandPreview(session, identity, "analysis.run", {{"warningsAccepted", true}});
+            QVERIFY2(preview.value("status") == QJsonValue("preview"), qPrintable(QJsonDocument(preview).toJson()));
+            const QString previewId = preview.value("result").toObject().value("previewId").toString();
+            QVERIFY(host->approvePreview(previewId));
+            const auto submitted = commandExecute(session, previewId, QString("gui-thermal-element-%1").arg(index));
+            QVERIFY2(submitted.value("status") == QJsonValue("accepted"), qPrintable(QJsonDocument(submitted).toJson()));
+            const QString job = submitted.value("result").toObject().value("jobId").toString();
+            QVERIFY(!job.isEmpty());
+            jobs.append(job);
+            QTRY_COMPARE_WITH_TIMEOUT(manager.jobQuery(job).value("state").toString(), QString("succeeded"), 120000);
+            QTRY_VERIFY_WITH_TIMEOUT(manager.getNRunning() == 0 && manager.getNWaiting() == 0, 15000);
+            const auto response = host->handle(hostRequest("native.job.query", {{"jobId", job}}));
+            QCOMPARE(response.value("status"), QJsonValue("ok"));
+            const auto registered = response.value("result").toObject().value("job").toObject();
+            QVERIFY(registered.value("resultArtifactVerified").toBool());
+            QVERIFY(registered.value("resultManifestVerified").toBool());
+            registeredJobs.append(registered);
+            artifacts.append(registered.value("resultArtifactId").toString());
+            QVERIFY(!artifacts.last().isEmpty());
+        }
+        QCOMPARE(QSet<QString>(jobs.begin(), jobs.end()).size(), quadraticCase + 1);
+        QCOMPARE(QSet<QString>(artifacts.begin(), artifacts.end()).size(), quadraticCase + 1);
+
+        NativeResultsWidget widget;
+        QJsonObject displayed, displayArguments;
+        widget.setQueryHandler([&](const QString &operation, const QJsonObject &arguments) {
+            const auto response = host->handle(hostRequest(operation, arguments));
+            if (operation == "native.result.display") { displayed = response; displayArguments = arguments; }
+            if (response.value("status") == "ok" || response.value("status") == "accepted")
+            {
+                auto result = response.value("result").toObject();
+                if (!result.contains("valid")) result.insert("valid", true);
+                return result;
+            }
+            return QJsonObject{{"valid", false}, {"code", response.value("code")}, {"message", response.value("message")}};
+        });
+        auto *quantity = widget.findChild<QComboBox *>("nativeResultProbeQuantity");
+        auto *element = widget.findChild<QLineEdit *>("nativeResultProbeNode");
+        auto *probeButton = widget.findChild<QPushButton *>("nativeResultProbe");
+        auto *fieldButton = widget.findChild<QPushButton *>("nativeResultDisplayField");
+        QVERIFY(quantity && element && probeButton && fieldButton);
+        QVERIFY(quantity->findData("var-stress_z") >= 0);
+        QList<QJsonObject> snapshots;
+        for (int index = 0; index < 3; ++index)
+        {
+            widget.setArtifact(jobs[index], artifacts[index], "shared thermal QUAD4");
+            QTRY_VERIFY(probeButton->isEnabled());
+            quantity->setCurrentIndex(quantity->findData("var-stress_z"));
+            element->setText(QString::number(elementPhysicalId));
+            probeButton->click();
+            QTRY_COMPARE(widget.displaySnapshot().value("snapshotKind"), QJsonValue("element-stress"));
+            const auto snapshot = widget.displaySnapshot();
+            const auto probe = snapshot.value("probe").toObject();
+            const auto provenance = snapshot.value("provenance").toObject();
+            snapshots.append(snapshot);
+            QCOMPARE(snapshot.value("jobId"), QJsonValue(jobs[index]));
+            QCOMPARE(snapshot.value("artifactId"), QJsonValue(artifacts[index]));
+            QCOMPARE(snapshot.value("channelId"), QJsonValue("element:1:var-stress_z"));
+            QCOMPARE(snapshot.value("unit"), QJsonValue("Pa"));
+            QCOMPARE(probe.value("elementPhysicalId"), QJsonValue(int(elementPhysicalId)));
+            QCOMPARE(probe.value("variableId"), QJsonValue("var-stress_z"));
+            QCOMPARE(probe.value("component"), QJsonValue("zz"));
+            QCOMPARE(probe.value("coordinateSystem"), QJsonValue("element-local"));
+            QCOMPARE(probe.value("unit"), QJsonValue("Pa"));
+            QVERIFY(probe.value("value").isDouble());
+            QVERIFY2(std::abs(probe.value("value").toDouble() - expected[index]) < 160.0,
+                     qPrintable(QJsonDocument(probe).toJson()));
+            QCOMPARE(provenance.value("elementProbe"), QJsonValue(probe));
+            QCOMPARE(provenance.value("manifestSha256"), registeredJobs[index].value("resultManifestSha256"));
+            QCOMPARE(probe.value("modelSha256").toString().size(), 64);
+            QCOMPARE(probe.value("elementCenterXYZm"), QJsonValue(QJsonArray{1.0, 0.05, 0.0}));
+            QCOMPARE(probe.value("localAxesXYZ"), QJsonValue(QJsonArray{
+                QJsonArray{1.0, 0.0, 0.0}, QJsonArray{0.0, 1.0, 0.0}, QJsonArray{0.0, 0.0, 1.0}}));
+            QFile manifest(registeredJobs[index].value("resultManifestRef").toString());
+            QVERIFY(manifest.open(QIODevice::ReadOnly));
+            const auto metadata = QJsonDocument::fromJson(manifest.readAll()).object();
+            QCOMPARE(metadata.value("analysis").toObject().value("type"), QJsonValue("static"));
+            QCOMPARE(probe.value("modelSha256"), metadata.value("terminalModel").toObject().value("sha256"));
+            QCOMPARE(provenance.value("sourceSnapshotRef"), metadata.value("sourceSnapshotRef"));
+            QCOMPARE(probe.value("origin"), provenance.value("sourceSnapshotRef"));
+            for (const auto &key : {"inputSnapshotSha256", "inputPackageSha256"})
+                QCOMPARE(provenance.value(key), registeredJobs[index].value(key));
+            const QJsonObject parameters{{"jobId", jobs[index]}, {"artifactId", artifacts[index]},
+                {"elementPhysicalId", int(elementPhysicalId)}, {"variableId", "var-stress_z"},
+                {"recordNo", probe.value("recordNo")}};
+            const auto queried = host->handle(hostRequest("native.result.element.query", parameters));
+            QVERIFY2(queried.value("status") == QJsonValue("ok"), qPrintable(QJsonDocument(queried).toJson()));
+            QCOMPARE(queried.value("result").toObject().value("probe"), QJsonValue(probe));
+            QTRY_VERIFY(fieldButton->isEnabled());
+            displayed = {};
+            fieldButton->click();
+            QVERIFY2(displayed.value("status") == QJsonValue("accepted"), qPrintable(QJsonDocument(displayed).toJson()));
+            const auto field = displayed.value("result").toObject();
+            QCOMPARE(field.value("fieldDisplayScope"), QJsonValue("signed-element-scalar"));
+            for (const auto &key : {"elementPhysicalId", "elementGroupPhysicalId", "variableId", "component",
+                                   "coordinateSystem", "elementCenterXYZm", "localAxesXYZ", "unit", "value",
+                                   "recordNo", "timeS", "modelSha256", "originKind", "origin"})
+                QCOMPARE(field.value(key), probe.value(key));
+            QCOMPARE(displayArguments.value("expectedModelSha256"), probe.value("modelSha256"));
+            QCOMPARE(displayArguments.value("expectedManifestSha256"), provenance.value("manifestSha256"));
+            QCOMPARE(field.value("manifestSha256"), provenance.value("manifestSha256"));
+            const auto verified = field.value("displayDescriptor").toObject().value("verifiedFrame").toObject();
+            QCOMPARE(verified.value("jobId"), snapshot.value("jobId"));
+            QCOMPARE(verified.value("artifactId"), snapshot.value("artifactId"));
+            QCOMPARE(verified.value("recordNo"), probe.value("recordNo"));
+            QCOMPARE(verified.value("modelSha256"), probe.value("modelSha256"));
+            QCOMPARE(verified.value("manifestSha256"), provenance.value("manifestSha256"));
+            const QString document = field.value("documentId").toString();
+            models.track(document);
+            const uint modelId = session->findModelByCommandIdentity(document);
+            QVERIFY(modelId != RConstants::eod);
+            QVERIFY(session->getSelectedModelIDs().contains(modelId));
+            const auto picks = session->getPickList().getItems(modelId);
+            QCOMPARE(picks.size(), 1);
+            QCOMPARE(picks.first().getItemType(), PICK_ITEM_ELEMENT);
+            const auto &model = session->getModel(modelId);
+            const uint picked = picks.first().getElementID();
+            QCOMPARE(model.getElementPhysicalId(picked), elementPhysicalId);
+            QCOMPARE(model.getElement(picked).getType(), R_ELEMENT_QUAD1);
+            const uint variableId = model.findVariable(R_VARIABLE_STRESS_Z);
+            QVERIFY(variableId != RConstants::eod);
+            const auto &stress = model.getVariable(variableId);
+            QCOMPARE(stress.getApplyType(), R_VARIABLE_APPLY_ELEMENT);
+            QCOMPARE(stress.getValue(0, picked), probe.value("value").toDouble());
+            const auto pickedValues = model.getPickedResultsValues(picks.first()).values(R_VARIABLE_STRESS_Z);
+            QCOMPARE(pickedValues.size(), 1);
+            QCOMPARE(pickedValues.first().getColorBarValue(), probe.value("value").toDouble());
+            QCOMPARE(picks.first().getEntityID().getType(), R_ENTITY_GROUP_SURFACE);
+            const auto *group = &model.getSurface(picks.first().getEntityID().getEid());
+            QCOMPARE(group->getPhysicalId(), uint(probe.value("elementGroupPhysicalId").toDouble()));
+            QCOMPARE(group->getData().findVariableByDisplayType(R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR), R_VARIABLE_STRESS_Z);
+
+            QString error;
+            const QString csvPath = directory.filePath(QString("thermal-%1.csv").arg(index));
+            widget.setHeld(true);
+            QVERIFY2(widget.exportCsv(csvPath, &error), qPrintable(error));
+            widget.setHeld(false);
+            QFile csv(csvPath);
+            QVERIFY(csv.open(QIODevice::ReadOnly));
+            const auto rows = csv.readAll().split('\n');
+            QCOMPARE(rows.size(), 3);
+            QStringList cells;
+            QString cell;
+            bool quoted = false;
+            const QString line = QString::fromUtf8(rows[1]);
+            for (int position = 0; position < line.size(); ++position)
+            {
+                const QChar character = line[position];
+                if (character == '"')
+                {
+                    if (quoted && position + 1 < line.size() && line[position + 1] == '"') { cell += '"'; ++position; }
+                    else quoted = !quoted;
+                }
+                else if (character == ',' && !quoted) { cells.append(cell); cell.clear(); }
+                else cell += character;
+            }
+            QVERIFY(!quoted);
+            cells.append(cell);
+            QCOMPARE(cells.size(), 15);
+            QCOMPARE(cells[0], jobs[index]);
+            QCOMPARE(cells[1], artifacts[index]);
+            QCOMPARE(cells[3], QString("element:1:var-stress_z"));
+            QCOMPARE(cells[4], QString("Pa"));
+            QCOMPARE(cells[9].toInt(), probe.value("recordNo").toInt());
+            QCOMPARE(cells[10].toDouble(), probe.value("timeS").toDouble());
+            QCOMPARE(cells[11].toDouble(), stress.getValue(0, picked));
+            QCOMPARE(QJsonDocument::fromJson(cells[6].toUtf8()).object(), provenance);
+            QCOMPARE(QJsonDocument::fromJson(cells[6].toUtf8()).object().value("elementProbe"), QJsonValue(probe));
+
+            const auto selectedBefore = session->getSelectedModelIDs();
+            const uint documentsBefore = session->getNModels();
+            for (const auto &change : {QJsonObject{{"elementPhysicalId", 999999}},
+                                       QJsonObject{{"artifactId", artifacts[(index + 1) % 3]}},
+                                       QJsonObject{{"variableId", "var-stress_xz"}}})
+            {
+                auto invalid = parameters;
+                for (auto it = change.begin(); it != change.end(); ++it) invalid.insert(it.key(), it.value());
+                const auto rejected = host->handle(hostRequest("native.result.element.query", invalid));
+                QVERIFY2(rejected.value("status") == QJsonValue("rejected"), qPrintable(QJsonDocument(rejected).toJson()));
+                QCOMPARE(session->getSelectedModelIDs(), selectedBefore);
+                QCOMPARE(session->getNModels(), documentsBefore);
+                QCOMPARE(session->getPickList().getItems(modelId).first().getElementID(), picked);
+            }
+            auto stale = displayArguments;
+            stale.insert("expectedModelSha256", QString(64, '0'));
+            QCOMPARE(host->handle(hostRequest("native.result.display", stale)).value("status"), QJsonValue("rejected"));
+            QCOMPARE(session->getSelectedModelIDs(), selectedBefore);
+            QCOMPARE(session->getNModels(), documentsBefore);
+            // A user-edited ID must invalidate the old signed field before lookup.
+            element->selectAll();
+            QTest::keyClicks(element, "999999");
+            QVERIFY(!fieldButton->isEnabled());
+            probeButton->click();
+            QVERIFY(!fieldButton->isEnabled());
+            QCOMPARE(session->getSelectedModelIDs(), selectedBefore);
+            QCOMPARE(session->getNModels(), documentsBefore);
+        }
+        QVERIFY(snapshots[0].value("probe").toObject().value("value").toDouble() < 0.0);
+        QVERIFY(snapshots[2].value("probe").toObject().value("value").toDouble() > 0.0);
+
+        widget.setArtifact(jobs[quadraticCase], artifacts[quadraticCase], "thermal QUAD9");
+        QTRY_VERIFY(probeButton->isEnabled());
+        quantity->setCurrentIndex(quantity->findData("var-stress_z"));
+        element->setText(QString::number(elementPhysicalId));
+        probeButton->click();
+        QTRY_COMPARE(widget.displaySnapshot().value("snapshotKind"), QJsonValue("element-stress"));
+        const auto unrendered = widget.displaySnapshot().value("probe").toObject();
+        QCOMPARE(unrendered.value("fieldDisplayAvailable"), QJsonValue(false));
+        QVERIFY(std::abs(unrendered.value("value").toDouble() - expected[0]) < 160.0);
+        QVERIFY(!fieldButton->isEnabled());
+        QVERIFY(widget.exportCsv(directory.filePath("thermal-quad9.csv")));
+        const auto selectedBefore = session->getSelectedModelIDs();
+        const uint documentsBefore = session->getNModels();
+        const auto unsupported = host->handle(hostRequest("native.result.display",
+            {{"jobId", jobs[quadraticCase]}, {"artifactId", artifacts[quadraticCase]},
+             {"channelId", "element:1:var-stress_z"}, {"recordNo", 0}}));
+        QCOMPARE(unsupported.value("code"), QJsonValue("FIELD_NOT_DISPLAYABLE"));
+        QCOMPARE(session->getSelectedModelIDs(), selectedBefore);
+        QCOMPARE(session->getNModels(), documentsBefore);
     }
 
     void verifiedNativeResultOpensAsIndependentReusableDocument()

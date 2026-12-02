@@ -41,15 +41,15 @@ private:
     QPointer<WorkflowProcess> workflow;
     bool workflowSource = false;
     bool followLive = false;
-    bool nodalMode = false;
+    bool probeMode = false;
     QString jobId, artifactId, fixedArtifactId, sourceLabel, mode, selectedChannel;
     QString pendingId, pendingOperation;
     quint64 generation = 0;
     int channelOffset = 0;
     QJsonArray channels, stagedChannels, samples;
-    QJsonObject provenance, summary, heldSnapshot, nodalSnapshot;
-    QComboBox *channelBox, *rangeBox, *frameBox;
-    QLineEdit *nodeEdit;
+    QJsonObject provenance, summary, heldSnapshot, probeSnapshot;
+    QComboBox *channelBox, *rangeBox, *frameBox, *quantityBox;
+    QLineEdit *physicalIdEdit;
     QPushButton *holdButton, *exportButton, *fieldButton, *probeButton;
     QLabel *statusLabel, *sourceInfo;
     QTableWidget *table;
@@ -60,7 +60,7 @@ private:
     void receive(const QString &operation, const QJsonObject &response);
     void fail(const QString &message, bool retryPending = false);
     void loadChannel();
-    void loadNodalProbe(bool useSelection);
+    void loadProbe(bool useSelection);
     void refreshView();
     QJsonObject currentSnapshot() const;
     void chooseExport();

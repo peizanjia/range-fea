@@ -1,4 +1,5 @@
 #include "native_results_widget.h"
+#include <rml_variable.h>
 
 #include <QComboBox>
 #include <QFile>
@@ -28,6 +29,10 @@ struct ResultStore
     bool unavailable = false;
     bool staticResult = false;
     int catalogQueries = 0;
+    int elementQueries = 0;
+    uint elementId = 42;
+    uint elementGroupId = 9;
+    double stressValue = -12.5;
     QJsonObject read(const QString &operation, const QJsonObject &args)
     {
         // The UI may select registered identities, never ask this owner for paths.
@@ -67,6 +72,22 @@ struct ResultStore
                 {"sourceSnapshotRef", QJsonObject{{"sourceRevision", "7"}, {"modelSha256", QString(64, 'c')}}},
                 {"manifestSha256", QString(64, 'd')},
                 {"terminalModel", QJsonObject{{"sha256", QString(64, 'b')}}}, {"nodalProbe", probe}});
+        }
+        else if (kind == "element")
+        {
+            ++elementQueries;
+            if (!staticResult || args.value("elementPhysicalId").toDouble() != elementId)
+                return {{"valid", false}, {"message", "Physical element is absent"}};
+            const QString variable = args.value("variableId").toString();
+            const QJsonObject probe{{"recordNo", 0}, {"timeS", 0.0}, {"elementPhysicalId", double(elementId)},
+                {"elementGroupPhysicalId", double(elementGroupId)}, {"variableId", variable}, {"component", "zz"},
+                {"coordinateSystem", "element-local"}, {"value", stressValue}, {"unit", "Pa"}, {"fieldDisplayAvailable", true},
+                {"modelSha256", QString(64, 'b')}, {"originKind", "terminal"},
+                {"origin", QJsonObject{{"jobId", job}}}};
+            response.insert("probe", probe);
+            response.insert("frames", QJsonArray{QJsonObject{{"recordNo", 0}, {"timeS", 0.0}}});
+            response.insert("provenance", QJsonObject{{"completed", true}, {"frameCount", 1},
+                {"manifestSha256", QString(64, 'd')}, {"elementProbe", probe}});
         }
         else if (kind == "channels")
         {
@@ -141,7 +162,122 @@ private slots:
     void staticProbeExportsExactNodeFrameAndProvenance();
     void transientProbeSelectsOnlyPersistedFramesAndRejectsMissingNode();
     void lateNodalReplyCannotCrossSourceSwitch();
+    void elementStressPreservesSignedValueAndFrozenIdentity();
+    void elementProbeRequiresExplicitPositiveId();
+    void lateElementReplyCannotCrossQuantityOrSourceSwitch();
 };
+
+void TestNativeResultsWidget::elementStressPreservesSignedValueAndFrozenIdentity()
+{
+    ResultStore store; store.staticResult = true; store.frameCount = 0;
+    store.elementId = 2147483648u;
+    store.elementGroupId = 4294967294u;
+    NativeResultsWidget widget; QJsonObject displayed;
+    widget.setQueryHandler([&](const auto &operation, const auto &args) {
+        if (operation == "native.result.display")
+        {
+            displayed = args;
+            return QJsonObject{{"valid", true}, {"fieldDisplayScope", "signed-element-scalar"},
+                {"elementPhysicalId", double(store.elementId)}, {"unit", "Pa"}, {"recordNo", 0},
+                {"variableId", RVariable::getId(R_VARIABLE_STRESS_Z)},
+                {"coordinateSystem", "element-local"}, {"component", "zz"}};
+        }
+        return store.read(operation, args);
+    });
+    widget.setArtifact("static", "artifact-static", "Static element stress");
+    QTRY_COMPARE(widget.displaySnapshot().value("snapshotKind").toString(), QString("nodal-displacement"));
+    auto *quantities = widget.findChild<QComboBox *>("nativeResultProbeQuantity");
+    QVERIFY(quantities); QCOMPARE(quantities->count(), 8); QVERIFY(quantities->currentData().toString().isEmpty());
+    for (const auto type : {R_VARIABLE_STRESS_X, R_VARIABLE_STRESS_Y, R_VARIABLE_STRESS_Z,
+                           R_VARIABLE_STRESS_XY, R_VARIABLE_STRESS_XZ, R_VARIABLE_STRESS_YZ,
+                           R_VARIABLE_STRESS_VON_MISES})
+        QVERIFY(quantities->findData(RVariable::getId(type)) > 0);
+    quantities->setCurrentIndex(quantities->findData(RVariable::getId(R_VARIABLE_STRESS_Z)));
+    auto *target = widget.findChild<QLineEdit *>("nativeResultProbeNode");
+    QVERIFY(target->text().isEmpty()); QVERIFY(target->placeholderText().contains("element"));
+    QVERIFY(target->accessibleName().contains("element"));
+    target->setText(QString::number(store.elementId)); widget.findChild<QPushButton *>("nativeResultProbe")->click();
+    QTRY_COMPARE(widget.displaySnapshot().value("snapshotKind").toString(), QString("element-stress"));
+    const auto frozen = widget.displaySnapshot();
+    QCOMPARE(frozen.value("channelId").toString(), QString("element:%1:%2").arg(store.elementId).arg(RVariable::getId(R_VARIABLE_STRESS_Z)));
+    QCOMPARE(frozen.value("probe").toObject().value("elementGroupPhysicalId").toDouble(), double(store.elementGroupId));
+    QCOMPARE(frozen.value("samples").toArray().first().toObject().value("value").toDouble(), -12.5);
+    QCOMPARE(frozen.value("provenance").toObject().value("elementProbe"), frozen.value("probe"));
+    QVERIFY(!frozen.value("probe").toObject().contains("magnitude"));
+    QVERIFY(widget.findChild<QLabel *>("nativeResultSource")->text().contains("signed value -12.5 Pa"));
+    widget.setHeld(true); store.stressValue = 0; widget.refreshResults();
+    QTRY_COMPARE(store.elementQueries, 2); QCOMPARE(widget.displaySnapshot(), frozen);
+    auto *field = widget.findChild<QPushButton *>("nativeResultDisplayField");
+    QVERIFY(field->isEnabled()); field->click();
+    for (const auto key : {"jobId", "artifactId", "channelId"}) QCOMPARE(displayed.value(key), frozen.value(key));
+    QCOMPARE(displayed.value("recordNo"), frozen.value("probe").toObject().value("recordNo"));
+    QCOMPARE(displayed.value("expectedModelSha256"), frozen.value("probe").toObject().value("modelSha256"));
+    QCOMPARE(displayed.value("expectedManifestSha256"), frozen.value("provenance").toObject().value("manifestSha256"));
+    QVERIFY(widget.findChild<QLabel *>("nativeResultStatus")->text().contains("physical element 2147483648"));
+    QVERIFY(widget.findChild<QLabel *>("nativeResultStatus")->text().contains("zz"));
+    QTemporaryDir directory; QVERIFY(directory.isValid());
+    const QString path = directory.filePath("stress.csv"); QString error;
+    QVERIFY2(widget.exportCsv(path, &error), qPrintable(error));
+    QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto row = csvRow(file.readAll().split('\n')[1]);
+    QCOMPARE(row[3], frozen.value("channelId").toString()); QCOMPARE(row[4], QString("Pa"));
+    QCOMPARE(row[11], QString("-12.5"));
+    QCOMPARE(QJsonDocument::fromJson(row[6].toUtf8()).object().value("elementProbe"), frozen.value("probe"));
+    widget.setHeld(false);
+    QCOMPARE(widget.displaySnapshot().value("samples").toArray().first().toObject().value("value").toDouble(), 0.0);
+    QCOMPARE(widget.findChild<QTableWidget *>("nativeResultTable")->item(0, 2)->text(), QString("0"));
+}
+
+void TestNativeResultsWidget::elementProbeRequiresExplicitPositiveId()
+{
+    ResultStore store; store.staticResult = true; store.frameCount = 0;
+    NativeResultsWidget widget;
+    widget.setQueryHandler([&](const auto &operation, const auto &args) { return store.read(operation, args); });
+    widget.setArtifact("static", "artifact-static", "Static");
+    QTRY_COMPARE(widget.displaySnapshot().value("snapshotKind").toString(), QString("nodal-displacement"));
+    widget.findChild<QComboBox *>("nativeResultProbeQuantity")->setCurrentIndex(1);
+    QSignalSpy failures(&widget, &NativeResultsWidget::queryFailed);
+    for (const auto &id : {QString(), QString("0"), QString("-1"), QString("1.5"), QString("4294967295")})
+    {
+        widget.findChild<QLineEdit *>("nativeResultProbeNode")->setText(id);
+        widget.findChild<QPushButton *>("nativeResultProbe")->click();
+        QVERIFY(widget.displaySnapshot().value("samples").toArray().isEmpty());
+        QVERIFY(!widget.findChild<QPushButton *>("nativeResultExport")->isEnabled());
+        QVERIFY(!widget.findChild<QPushButton *>("nativeResultDisplayField")->isEnabled());
+    }
+    QCOMPARE(failures.count(), 5); QCOMPARE(store.elementQueries, 0);
+}
+
+void TestNativeResultsWidget::lateElementReplyCannotCrossQuantityOrSourceSwitch()
+{
+    ResultStore store; store.staticResult = true; store.frameCount = 0;
+    NativeResultsWidget widget; bool switchQuantity = true, switchSource = false;
+    widget.setQueryHandler([&](const auto &operation, const auto &args) {
+        const auto response = store.read(operation, args);
+        if (operation == "native.result.element.query")
+        {
+            if (switchQuantity)
+            { switchQuantity = false; widget.findChild<QComboBox *>("nativeResultProbeQuantity")->setCurrentIndex(0); }
+            else if (switchSource)
+            { switchSource = false; widget.setArtifact("second", "artifact-second", "Second"); }
+        }
+        return response;
+    });
+    widget.setArtifact("first", "artifact-first", "First");
+    QTRY_COMPARE(widget.displaySnapshot().value("snapshotKind").toString(), QString("nodal-displacement"));
+    auto *quantities = widget.findChild<QComboBox *>("nativeResultProbeQuantity");
+    auto *target = widget.findChild<QLineEdit *>("nativeResultProbeNode");
+    auto *probe = widget.findChild<QPushButton *>("nativeResultProbe");
+    quantities->setCurrentIndex(3); target->setText("42"); probe->click();
+    QTRY_COMPARE(store.elementQueries, 1);
+    QTRY_COMPARE(widget.displaySnapshot().value("snapshotKind").toString(), QString("nodal-displacement"));
+    QCOMPARE(widget.displaySnapshot().value("channelId").toString(), QString("node:7:displacement:magnitude"));
+    switchSource = true;
+    quantities->setCurrentIndex(3); target->setText("42"); probe->click();
+    QTRY_COMPARE(widget.displaySnapshot().value("snapshotKind").toString(), QString("nodal-displacement"));
+    QCOMPARE(widget.displaySnapshot().value("artifactId").toString(), QString("artifact-second"));
+    QCOMPARE(quantities->currentIndex(), 0);
+}
 
 void TestNativeResultsWidget::staticProbeExportsExactNodeFrameAndProvenance()
 {

@@ -2514,7 +2514,12 @@ void Model::glDraw(GLWidget *glWidget, const QVector<PickItem> &pickedItems) con
                 groupData.setDrawElementNumbers(false);
                 groupData.setDrawNodeNumbers(false);
                 groupData.setDrawNodes(false);
-                groupData.setDrawWire(false);
+                const auto scalarPosition = this->findVariablePositionByDisplayType(
+                    pEntity->getData(),R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR);
+                const bool hasElementScalar = scalarPosition != RConstants::eod
+                    && this->getVariable(scalarPosition).getApplyType() == R_VARIABLE_APPLY_ELEMENT;
+                // Pick outlines leave the scalar color of the selected element visible.
+                groupData.setDrawWire(hasElementScalar);
 
 
                 if (REntityGroup::typeIsElementGroup(entityType))

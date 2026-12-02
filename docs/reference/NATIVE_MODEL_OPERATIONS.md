@@ -62,8 +62,10 @@ Page 字段由 Core `targets/context` schema 校验：`limit` 为 1–200，`off
 | `operation.query` | `{operationId}`；只查询当前 Host 内存中的操作 |
 | `native.jobs.query` | `{offset:nonnegative integer,limit:1..200}` |
 | `native.job.query` | `{jobId}` |
+| `native.result.nodal.query` | `{jobId,artifactId}`，可加 `nodePhysicalId` 和 `recordNo`。返回原生位移分量、模长和所选记录的来源。 |
+| `native.result.element.query` | `{jobId,artifactId,elementPhysicalId,variableId}`，可加 `recordNo`。已完成结构静力作业的单元应力，返回应力值、应力坐标系和所选记录的来源。[变量与坐标系](NATIVE_RESULTS.md) |
 | `native.result.open` | `{jobId,expectedSHA}`。可加 `frame:{artifactId,recordNo,catalogOffset,modelSha256,manifestSha256}` 打开已完成作业的指定记录。所有摘要为小写 64 字符 SHA-256，`expectedSHA` 仍为登记 logical 工件的摘要。 |
-| `native.result.display` | `{jobId,artifactId,channelId}`，可加已持久化的 `recordNo`。同时提供 `expectedModelSha256` 和 `expectedManifestSha256` 时会校验结果面板读到的确切帧。 |
+| `native.result.display` | `{jobId,artifactId,channelId}`，可加已持久化的 `recordNo`。同时提供 `expectedModelSha256` 和 `expectedManifestSha256` 时会校验结果面板读到的确切帧。单元应力使用 `element:<elementPhysicalId>:<variableId>` 并返回 `fieldDisplayScope: signed-element-scalar`。 |
 
 GUI Agent 通过窄工具适配器访问 host：`host_capabilities`、`context_query`、`document_inputs`、`document_targets`、`document_propose`、`native_jobs`、`native_job`、`native_result_open`。`knowledge_query` 只检索固定 allowlist 文件章节，返回最多 5 条有文件 SHA256 的短片段；它不会增加能力或授权。模型拿不到任意 Qt 方法、shell、文件读取或通用 RPC。工具目录没有 `host_approve`。GUI 的预览批准在可信 host/UI 中完成；显式任务授权也由 runner 在初始文档范围内检查，模型的文字或工具回复不能自行批准。
 

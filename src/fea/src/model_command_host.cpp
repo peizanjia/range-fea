@@ -404,6 +404,132 @@ bool validNativeResultSha(const QJsonValue &value)
     return grammar.match(value.toString()).hasMatch();
 }
 
+QString elementStressComponent(RVariableType type)
+{
+    switch (type)
+    {
+        case R_VARIABLE_STRESS_X: return QStringLiteral("xx");
+        case R_VARIABLE_STRESS_Y: return QStringLiteral("yy");
+        case R_VARIABLE_STRESS_Z: return QStringLiteral("zz");
+        case R_VARIABLE_STRESS_XY: return QStringLiteral("xy");
+        case R_VARIABLE_STRESS_XZ: return QStringLiteral("xz");
+        case R_VARIABLE_STRESS_YZ: return QStringLiteral("yz");
+        case R_VARIABLE_STRESS_VON_MISES: return QStringLiteral("von-mises");
+        default: return {};
+    }
+}
+
+struct ElementStressSample
+{
+    uint element = RConstants::eod;
+    uint group = RConstants::eod;
+    uint position = RConstants::eod;
+    QJsonObject values;
+    QString code;
+    QString message;
+};
+
+ElementStressSample sampleElementStress(const RModel &model, uint physicalId, RVariableType type)
+{
+    ElementStressSample sample;
+    const auto fail = [&](const QString &code, const QString &message) {
+        sample.code = code;
+        sample.message = message;
+        return sample;
+    };
+    sample.element = model.findElementPositionByPhysicalId(physicalId);
+    if (sample.element == RConstants::eod)
+        return fail("ELEMENT_NOT_FOUND", QObject::tr("The physical element is absent from the verified frame."));
+    const auto &element = model.getElement(sample.element);
+    const bool surface = R_ELEMENT_TYPE_IS_SURFACE(element.getType());
+    if (!(model.getProblemTaskTree().getProblemTypeMask() & R_PROBLEM_STRESS)
+        || (!surface && !R_ELEMENT_TYPE_IS_VOLUME(element.getType())))
+        return fail("FIELD_UNAVAILABLE", QObject::tr("Element stress probes require a structural surface or solid."));
+    if (surface && (type == R_VARIABLE_STRESS_XZ || type == R_VARIABLE_STRESS_YZ))
+        return fail("FIELD_UNAVAILABLE", QObject::tr("The structural surface has no out-of-plane shear stress output."));
+
+    const auto groupType = surface ? R_ENTITY_GROUP_SURFACE : R_ENTITY_GROUP_VOLUME;
+    for (uint group = 0; group < model.getNEntityGroups(true); ++group)
+    {
+        if (model.getEntityGroupType(group,true) != groupType) continue;
+        const auto *candidate = static_cast<const RElementGroup *>(model.getEntityGroupPtr(group,true));
+        uint position = 0;
+        if (!candidate->findPosition(sample.element,&position)) continue;
+        if (sample.group != RConstants::eod)
+            return fail("ELEMENT_GROUP_AMBIGUOUS", QObject::tr("The element belongs to more than one structural group."));
+        sample.group = group;
+        sample.position = position;
+    }
+    if (sample.group == RConstants::eod)
+        return fail("FIELD_UNAVAILABLE", QObject::tr("The element has no structural group in the verified frame."));
+    const auto *group = static_cast<const RElementGroup *>(model.getEntityGroupPtr(sample.group,true));
+    if (!group->getMaterial().validForProblemType(R_PROBLEM_STRESS))
+        return fail("FIELD_UNAVAILABLE", QObject::tr("The element has no complete structural material for stress recovery."));
+
+    bool axisymmetric = false;
+    if (surface)
+    {
+        const auto &surfaceGroup = model.getSurface(model.getEntityGroupPosition(sample.group,true));
+        const auto formulation = surfaceGroup.getStructuralFormulation();
+        axisymmetric = formulation == RElementFormulation::Axisymmetric;
+        if (!axisymmetric && ((formulation != RElementFormulation::PlaneStress
+                              && formulation != RElementFormulation::PlaneStrain)
+                             || !std::isfinite(surfaceGroup.getThickness()) || surfaceGroup.getThickness() <= 0.0))
+            return fail("FIELD_UNAVAILABLE", QObject::tr("The surface has no supported structural stress formulation."));
+    }
+
+    const uint variableID = model.findVariable(type);
+    if (variableID == RConstants::eod)
+        return fail("FIELD_UNAVAILABLE", QObject::tr("The verified frame has no stored stress component for this element."));
+    const auto &variable = model.getVariable(variableID);
+    if (variable.getApplyType() != R_VARIABLE_APPLY_ELEMENT || variable.getNVectors() != 1
+        || variable.getNValues() != model.getNElements() || variable.getUnits() != QStringLiteral("Pa"))
+        return fail("FIELD_UNAVAILABLE", QObject::tr("The stored stress has unsupported dimensions or units."));
+    const double value = variable.getValue(0,sample.element);
+    if (!std::isfinite(value))
+        return fail("NONFINITE_RESULT_FIELD", QObject::tr("The stored element stress is not finite."));
+
+    const bool invariant = type == R_VARIABLE_STRESS_VON_MISES;
+    const QString coordinateSystem = invariant ? QStringLiteral("invariant") : axisymmetric ? QStringLiteral("axisymmetric")
+        : surface ? QStringLiteral("element-local") : QStringLiteral("global");
+    const auto elementType = element.getType();
+    // The current surface/volume draw paths only paint these three shapes.
+    const bool fieldDisplayAvailable = elementType == R_ELEMENT_TRI1 || elementType == R_ELEMENT_QUAD1
+                                    || elementType == R_ELEMENT_TETRA1;
+    double x = 0, y = 0, z = 0;
+    element.findCenter(model.getNodes(),x,y,z);
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+        return fail("NONFINITE_RESULT_FIELD", QObject::tr("The stored element position is not finite."));
+    sample.values = {{"elementPhysicalId", double(physicalId)}, {"elementGroupPhysicalId", double(group->getPhysicalId())},
+        {"variableId", RVariable::getId(type)}, {"component", elementStressComponent(type)},
+        {"coordinateSystem", coordinateSystem}, {"elementCenterXYZm", QJsonArray{x,y,z}}, {"unit", "Pa"},
+        {"value", value}, {"fieldDisplayAvailable", fieldDisplayAvailable}};
+    if (axisymmetric && !invariant)
+        sample.values.insert("axes", QJsonArray{"radial","axial","hoop"});
+    if (surface && !axisymmetric && !invariant)
+    {
+        try
+        {
+            RRMatrix rotation;
+            RRVector translation;
+            element.findTransformationMatrix(model.getNodes(),rotation,translation);
+            QJsonArray axes;
+            for (uint axis = 0; axis < 3; ++axis)
+            {
+                if (!std::isfinite(rotation[0][axis]) || !std::isfinite(rotation[1][axis]) || !std::isfinite(rotation[2][axis]))
+                    return fail("NONFINITE_RESULT_FIELD", QObject::tr("The stored surface basis is not finite."));
+                axes.append(QJsonArray{rotation[0][axis],rotation[1][axis],rotation[2][axis]});
+            }
+            sample.values.insert("localAxesXYZ", axes);
+        }
+        catch (const RError &)
+        {
+            return fail("FIELD_UNAVAILABLE", QObject::tr("The surface local stress basis could not be resolved."));
+        }
+    }
+    return sample;
+}
+
 QJsonObject hostResponse(const QJsonValue &requestId, const QString &status, const QString &code,
                          const QJsonObject &result = {})
 {
@@ -2560,7 +2686,7 @@ QJsonObject ModelCommandHost::handleReadOnly(const QJsonObject &request, const Q
         QStringLiteral("native.job.query"), QStringLiteral("native.job.recovery.query"),
         QStringLiteral("native.result.catalog.query"), QStringLiteral("native.result.channels.query"),
         QStringLiteral("native.result.series.query"), QStringLiteral("native.result.summary.query"),
-        QStringLiteral("native.result.nodal.query"),
+        QStringLiteral("native.result.nodal.query"), QStringLiteral("native.result.element.query"),
         QStringLiteral("operation.query"), QStringLiteral("operations.query"), QStringLiteral("mesh.job.query"),
         QStringLiteral("experiment.query"), QStringLiteral("analysis.inspect"), QStringLiteral("analysis.diagnose")};
     const QString operation = request.value(QStringLiteral("operation")).toString();
@@ -3247,18 +3373,24 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         return ok(result);
     }
 
-    if (operation == QStringLiteral("native.result.nodal.query"))
+    if (operation == QStringLiteral("native.result.nodal.query") || operation == QStringLiteral("native.result.element.query"))
     {
+        const bool elementProbe = operation == QLatin1String("native.result.element.query");
+        const QString targetKey = elementProbe ? QStringLiteral("elementPhysicalId") : QStringLiteral("nodePhysicalId");
         QJsonObject required = parameters;
-        quint64 requestedNode = 0, requestedRecord = 0;
-        const bool hasNode = required.contains("nodePhysicalId"), hasRecord = required.contains("recordNo");
-        if ((hasNode && (!unsignedInteger(required.take("nodePhysicalId"), &requestedNode)
-                         || requestedNode == 0 || requestedNode >= RConstants::eod))
+        quint64 physicalId = 0, requestedRecord = 0;
+        const bool hasTarget = required.contains(targetKey), hasRecord = required.contains("recordNo");
+        const auto stressType = elementProbe ? RVariable::getTypeFromId(required.take("variableId").toString()) : R_VARIABLE_NONE;
+        if ((hasTarget && (!unsignedInteger(required.take(targetKey), &physicalId)
+                           || physicalId == 0 || physicalId >= RConstants::eod))
+            || (elementProbe && (!hasTarget || elementStressComponent(stressType).isEmpty()))
             || (hasRecord && (!unsignedInteger(required.take("recordNo"), &requestedRecord)
                              || requestedRecord > quint64(std::numeric_limits<int>::max())))
             || !exactKeys(required, {"jobId", "artifactId"})
             || !validToken(required.value("jobId")) || !validToken(required.value("artifactId")))
-            return invalid("INVALID_PARAMETERS", tr("A nodal probe requires a registered job/artifact and optional physical node and stored record numbers."));
+            return invalid("INVALID_PARAMETERS", elementProbe
+                ? tr("An element probe requires a registered job and artifact, a physical element ID, and a stress variable.")
+                : tr("A nodal probe requires a registered job/artifact and optional physical node and stored record numbers."));
         const QString jobId = required.value("jobId").toString(), artifactId = required.value("artifactId").toString();
         SolverManager &manager = SolverManager::getInstance();
         // The registry/catalog boundary revalidates the registered source chain;
@@ -3268,7 +3400,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         const auto job = nativeJob(jobId);
         if (job.value("state") != QJsonValue("succeeded") || !job.value("resultManifestVerified").toBool()
             || !job.value("resultArtifactVerified").toBool() || job.value("resultArtifactId") != QJsonValue(artifactId))
-            return invalid("RESULT_UNAVAILABLE", tr("Nodal probes require the verified terminal artifact of a completed job."));
+            return invalid("RESULT_UNAVAILABLE", tr("A probe requires a verified artifact of a completed job."));
         const auto verified = RNativeResultBroker::readVerifiedModels(job.value("resultManifestRef").toString(),
             job.value("resultManifestSha256").toString());
         if (!verified.valid) return invalid(verified.code, verified.message);
@@ -3278,8 +3410,10 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             || verified.sourceSnapshotRef != catalog.value("sourceSnapshotRef").toObject())
             return invalid("RESULT_SOURCE_MISMATCH", tr("The verified MODEL differs from the registered solve source."));
         if (verified.records.isEmpty() || (verified.analysisType != "static"
-                                           && verified.analysisType != "structural-dynamics"))
-            return invalid("UNSUPPORTED_ANALYSIS_MODE", tr("Nodal displacement probes support static and structural dynamics results."));
+                                           && (elementProbe || verified.analysisType != "structural-dynamics")))
+            return invalid("UNSUPPORTED_ANALYSIS_MODE", elementProbe
+                ? tr("Element stress probes require a verified static structural result.")
+                : tr("Nodal displacement probes support static and structural dynamics results."));
         const RNativeResultBroker::VerifiedRecord *selected = &verified.records.last();
         QJsonArray frames;
         bool foundRecord = !hasRecord;
@@ -3308,26 +3442,39 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             if (metadata.value("historyProof").isObject()) frameProof = metadata.value("historyProof");
         }
         const RModel &model = *selected->model;
-        uint node = RConstants::eod;
-        if (!hasNode && model.getNNodes()) requestedNode = model.getNodePhysicalId(0);
-        for (uint i = 0; i < model.getNNodes(); ++i)
-            if (model.getNodePhysicalId(i) == requestedNode) { node = i; break; }
-        if (node == RConstants::eod) return invalid("NODE_NOT_FOUND", tr("The physical node is absent from the verified frame."));
-        const uint variableID = model.findVariable(R_VARIABLE_DISPLACEMENT);
-        if (variableID == RConstants::eod) return invalid("FIELD_UNAVAILABLE", tr("This frame has no native displacement field."));
-        const auto &variable = model.getVariable(variableID);
-        if (variable.getApplyType() != R_VARIABLE_APPLY_NODE || variable.getNVectors() != 3
-            || variable.getNValues() != model.getNNodes() || variable.getUnits() != "m")
-            return invalid("FIELD_UNAVAILABLE", tr("The displacement field has unsupported dimensions or units."));
-        QJsonArray components;
-        double magnitude = 0;
-        for (uint axis = 0; axis < 3; ++axis)
+        QJsonObject probe;
+        if (elementProbe)
         {
-            const double value = variable.getValue(axis, node);
-            if (!std::isfinite(value)) return invalid("NONFINITE_RESULT_FIELD", tr("The node displacement is not finite."));
-            components.append(value); magnitude = std::hypot(magnitude, value);
+            const auto stress = sampleElementStress(model,uint(physicalId),stressType);
+            if (!stress.code.isEmpty()) return invalid(stress.code,stress.message);
+            probe = stress.values;
         }
-        if (!std::isfinite(magnitude)) return invalid("NONFINITE_RESULT_FIELD", tr("The node displacement magnitude is not finite."));
+        else
+        {
+            if (!hasTarget && model.getNNodes()) physicalId = model.getNodePhysicalId(0);
+            const uint node = model.findNodePositionByPhysicalId(uint(physicalId));
+            if (node == RConstants::eod)
+                return invalid("NODE_NOT_FOUND", tr("The physical node is absent from the verified frame."));
+            const uint variableID = model.findVariable(R_VARIABLE_DISPLACEMENT);
+            if (variableID == RConstants::eod) return invalid("FIELD_UNAVAILABLE", tr("This frame has no native displacement field."));
+            const auto &variable = model.getVariable(variableID);
+            if (variable.getApplyType() != R_VARIABLE_APPLY_NODE || variable.getNVectors() != 3
+                || variable.getNValues() != model.getNNodes() || variable.getUnits() != "m")
+                return invalid("FIELD_UNAVAILABLE", tr("The displacement field has unsupported dimensions or units."));
+            QJsonArray components;
+            double magnitude = 0;
+            for (uint axis = 0; axis < 3; ++axis)
+            {
+                const double value = variable.getValue(axis,node);
+                if (!std::isfinite(value)) return invalid("NONFINITE_RESULT_FIELD", tr("The node displacement is not finite."));
+                components.append(value);
+                magnitude = std::hypot(magnitude,value);
+            }
+            if (!std::isfinite(magnitude))
+                return invalid("NONFINITE_RESULT_FIELD", tr("The node displacement magnitude is not finite."));
+            probe = {{"nodePhysicalId",double(physicalId)}, {"coordinateSystem","global"},
+                     {"componentsXYZ",components}, {"magnitude",magnitude}, {"unit","m"}};
+        }
         const auto after = nativeJob(jobId);
         if (after.value("state") != QJsonValue("succeeded") || !after.value("resultArtifactVerified").toBool()
             || !after.value("resultManifestVerified").toBool())
@@ -3341,13 +3488,16 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         provenance.insert("manifestSha256", verified.manifestSha256);
         provenance.insert("inputSnapshotSha256", verified.inputSnapshotSha256);
         provenance.insert("inputPackageSha256", verified.inputPackageSha256);
-        const QJsonObject probe{{"recordNo", selected->recordNo}, {"timeS", selected->timeS},
-            {"catalogOffset", int(selected - verified.records.constData())},
-            {"modelSha256", selected->modelSha256}, {"nodePhysicalId", double(requestedNode)},
-            {"coordinateSystem", "global"}, {"componentsXYZ", components}, {"magnitude", magnitude},
-            {"unit", "m"}, {"originKind", selected->originKind}, {"origin", frameSource}, {"historyProof", frameProof}};
-        provenance.insert("nodalProbe", probe);
-        return ok({{"valid", true}, {"operation", "nodal"}, {"jobId", jobId}, {"artifactId", artifactId},
+        probe.insert("recordNo",selected->recordNo);
+        probe.insert("timeS",selected->timeS);
+        probe.insert("catalogOffset",int(selected - verified.records.constData()));
+        probe.insert("modelSha256",selected->modelSha256);
+        probe.insert("originKind",selected->originKind);
+        probe.insert("origin",frameSource);
+        probe.insert("historyProof",frameProof);
+        provenance.insert(elementProbe ? QStringLiteral("elementProbe") : QStringLiteral("nodalProbe"),probe);
+        return ok({{"valid", true}, {"operation", elementProbe ? QStringLiteral("element") : QStringLiteral("nodal")},
+            {"jobId", jobId}, {"artifactId", artifactId},
             {"frames", frames}, {"probe", probe}, {"provenance", provenance}});
     }
 
@@ -3400,20 +3550,35 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             return invalid("ARTIFACT_IDENTITY_MISMATCH", tr("The catalog does not match the requested job and artifact."));
         if (job.value("resultArtifactId").toString() != artifactId)
             return invalid("ARTIFACT_IDENTITY_MISMATCH", tr("Field display requires the registered terminal artifact, not an earlier live snapshot."));
+        const auto channel = parameters.value("channelId").toString().split(QLatin1Char(':'));
+        const bool elementChannel = channel.value(0) == QLatin1String("element");
         QJsonObject summary, selectedProbe, openFrame;
-        if (hasRecord || catalog.value("analysis").toObject().value("type") == QJsonValue("static"))
+        if (elementChannel || hasRecord || catalog.value("analysis").toObject().value("type") == QJsonValue("static"))
         {
-            const auto channel = parameters.value("channelId").toString().split(QLatin1Char(':'));
-            bool nodeNumber = false;
-            const auto node = channel.value(1).toUInt(&nodeNumber);
+            bool number = false;
+            const auto physicalId = channel.value(1).toUInt(&number);
+            if (!number || physicalId == 0 || physicalId == RConstants::eod
+                || channel.value(1) != QString::number(physicalId))
+                return invalid("UNSUPPORTED_CHANNEL", tr("The result channel requires a valid physical object ID."));
             const auto axis = channel.value(3);
-            if (channel.size() != 4 || channel[0] != "node" || !nodeNumber || node == 0 || node == RConstants::eod
-                || channel[1] != QString::number(node) || channel[2] != "displacement"
-                || (axis != "X" && axis != "Y" && axis != "Z" && axis != "magnitude"))
-                return invalid("UNSUPPORTED_CHANNEL", tr("A selected-frame field display requires a physical nodal displacement channel."));
+            QJsonObject probeParameters{{"jobId", jobId}, {"artifactId", artifactId}};
             QJsonObject probeRequest = request;
-            probeRequest.insert("operation", "native.result.nodal.query");
-            QJsonObject probeParameters{{"jobId", jobId}, {"artifactId", artifactId}, {"nodePhysicalId", double(node)}};
+            if (elementChannel)
+            {
+                if (channel.size() != 3 || elementStressComponent(RVariable::getTypeFromId(channel[2])).isEmpty())
+                    return invalid("UNSUPPORTED_CHANNEL", tr("An element result channel requires a stored stress variable."));
+                probeParameters.insert("elementPhysicalId",double(physicalId));
+                probeParameters.insert("variableId",channel[2]);
+                probeRequest.insert("operation","native.result.element.query");
+            }
+            else
+            {
+                if (channel.size() != 4 || channel[0] != "node" || channel[2] != "displacement"
+                    || (axis != "X" && axis != "Y" && axis != "Z" && axis != "magnitude"))
+                    return invalid("UNSUPPORTED_CHANNEL", tr("A selected-frame nodal field requires a displacement channel."));
+                probeParameters.insert("nodePhysicalId",double(physicalId));
+                probeRequest.insert("operation","native.result.nodal.query");
+            }
             if (hasRecord) probeParameters.insert("recordNo", double(requestedRecord));
             probeRequest.insert("parameters", probeParameters);
             const auto checked = handle(probeRequest);
@@ -3424,11 +3589,13 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             const auto manifestSha = checkedResult.value("provenance").toObject().value("manifestSha256");
             if (pinsFrame && (probe.value("modelSha256") != expectedModelSha || manifestSha != expectedManifestSha))
                 return invalid("RESULT_FRAME_IDENTITY_MISMATCH", tr("The stored frame differs from the source displayed in the result panel."));
+            if (elementChannel && !probe.value("fieldDisplayAvailable").toBool())
+                return invalid("FIELD_NOT_DISPLAYABLE", tr("The current viewport cannot render this element shape. The stored stress is available in the probe and CSV."));
             openFrame = {{"artifactId", artifactId}, {"recordNo", probe.value("recordNo")},
                          {"catalogOffset", probe.value("catalogOffset")}, {"modelSha256", probe.value("modelSha256")},
                          {"manifestSha256", manifestSha}};
-            summary = {{"nodePhysicalId", probe.value("nodePhysicalId")}, {"unit", probe.value("unit")},
-                       {"variableId", "var-displacement"}, {"axis", axis}};
+            summary = elementChannel ? probe : QJsonObject{{"nodePhysicalId", probe.value("nodePhysicalId")},
+                {"unit", probe.value("unit")}, {"variableId", "var-displacement"}, {"axis", axis}};
         }
         else
         {
@@ -3441,7 +3608,9 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             {"var-displacement", R_VARIABLE_DISPLACEMENT}, {"var-velocity", R_VARIABLE_VELOCITY},
             {"var-acceleration", R_VARIABLE_ACCELERATION}, {"var-rotation", R_VARIABLE_ROTATION},
             {"var-angular_velocity", R_VARIABLE_ANGULAR_VELOCITY}, {"var-angular_acceleration", R_VARIABLE_ANGULAR_ACCELERATION}};
-        const RVariableType variableType = supported.value(summary.value("variableId").toString(), R_VARIABLE_NONE);
+        const auto variableId = summary.value("variableId").toString();
+        const RVariableType variableType = elementChannel ? RVariable::getTypeFromId(variableId)
+                                                         : supported.value(variableId,R_VARIABLE_NONE);
         if (variableType == R_VARIABLE_NONE) return invalid("UNSUPPORTED_CHANNEL", tr("This physical channel has no supported native field display."));
         QJsonObject openRequest = request;
         openRequest.insert("operation", "native.result.open");
@@ -3476,37 +3645,51 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         session->setModelSelected(modelID, true);
         modelID = currentModel();
         if (modelID == RConstants::eod) return invalid("RESULT_DOCUMENT_CHANGED", tr("The result document changed during selection."));
-        uint nodeID = RConstants::eod;
         uint groupID = RConstants::eod;
+        QJsonObject displayedStress;
         PickItem picked;
         {
             Model &model = session->getModel(modelID);
-            const uint physicalId = uint(summary.value("nodePhysicalId").toDouble());
-            for (uint i = 0; i < model.getNNodes(); ++i)
-                if (model.getNodePhysicalId(i) == physicalId) { nodeID = i; break; }
-            if (nodeID == RConstants::eod) return invalid("NODE_NOT_FOUND", tr("The physical node is absent from the verified result document."));
-            if (model.findVariable(variableType) == RConstants::eod)
-                return invalid("FIELD_UNAVAILABLE", tr("The terminal result document has no requested field."));
-            for (uint i = 0; i < model.getNEntityGroups(true) && groupID == RConstants::eod; ++i)
+            if (elementChannel)
             {
-                const auto *group = static_cast<const RElementGroup *>(model.getEntityGroupPtr(i, true));
-                for (uint j = 0; j < group->size() && groupID == RConstants::eod; ++j)
-                {
-                    const uint elementID = group->get(j);
-                    const RElement &element = model.getElement(elementID);
-                    for (uint k = 0; k < element.size(); ++k)
-                        if (element.getNodeId(k) == nodeID)
-                        {
-                            groupID = i;
-                            picked = PickItem(SessionEntityID(modelID, model.getEntityGroupType(i, true),
-                                model.getEntityGroupPosition(i, true)), elementID, j, nodeID, k);
-                            break;
-                        }
-                }
+                const auto stress = sampleElementStress(model,uint(summary.value("elementPhysicalId").toDouble()),variableType);
+                if (!stress.code.isEmpty()) return invalid(stress.code,stress.message);
+                for (auto entry = stress.values.constBegin(); entry != stress.values.constEnd(); ++entry)
+                    if (summary.value(entry.key()) != entry.value())
+                        return invalid("RESULT_FRAME_IDENTITY_MISMATCH", tr("The result document's element stress differs from the verified probe."));
+                displayedStress = stress.values;
+                groupID = stress.group;
+                picked = PickItem(SessionEntityID(modelID,model.getEntityGroupType(groupID,true),
+                    model.getEntityGroupPosition(groupID,true)),stress.element,stress.position);
             }
-            if (groupID == RConstants::eod) return invalid("NODE_NOT_DISPLAYABLE", tr("The physical node has no incident native entity group."));
+            else
+            {
+                const uint nodeID = model.findNodePositionByPhysicalId(uint(summary.value("nodePhysicalId").toDouble()));
+                if (nodeID == RConstants::eod) return invalid("NODE_NOT_FOUND", tr("The physical node is absent from the verified result document."));
+                if (model.findVariable(variableType) == RConstants::eod)
+                    return invalid("FIELD_UNAVAILABLE", tr("The verified result document has no requested field."));
+                for (uint i = 0; i < model.getNEntityGroups(true) && groupID == RConstants::eod; ++i)
+                {
+                    const auto *group = static_cast<const RElementGroup *>(model.getEntityGroupPtr(i,true));
+                    for (uint j = 0; j < group->size() && groupID == RConstants::eod; ++j)
+                    {
+                        const uint elementID = group->get(j);
+                        const auto &element = model.getElement(elementID);
+                        for (uint k = 0; k < element.size(); ++k)
+                            if (element.getNodeId(k) == nodeID)
+                            {
+                                groupID = i;
+                                picked = PickItem(SessionEntityID(modelID, model.getEntityGroupType(i,true),
+                                    model.getEntityGroupPosition(i,true)),elementID,j,nodeID,k);
+                                break;
+                            }
+                    }
+                }
+                if (groupID == RConstants::eod) return invalid("NODE_NOT_DISPLAYABLE", tr("The physical node has no incident native entity group."));
+            }
             auto &data = model.getEntityGroupPtr(groupID, true)->getData();
             data.setVisible(true);
+            if (elementChannel) data.setDrawWire(false);
             data.clearVariableDisplayType(R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR);
             data.clearVariableDisplayType(R_ENTITY_GROUP_VARIABLE_DISPLAY_DISPLACEMENT);
             data.getVariableData()[variableType] |= R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR;
@@ -3518,7 +3701,8 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         if (modelID == RConstants::eod) return invalid("RESULT_DOCUMENT_CHANGED", tr("The result document changed during highlighting."));
         // PickList signals can also reorder Session storage.
         const SessionEntityID entityID(modelID, picked.getEntityID().getType(), picked.getEntityID().getEid());
-        session->getPickList().addItem(PickItem(entityID, picked.getElementID(), picked.getElementPosition(), nodeID, picked.getNodePosition()));
+        session->getPickList().addItem(PickItem(entityID,picked.getElementID(),picked.getElementPosition(),
+            picked.getNodeID(),picked.getNodePosition()));
         modelID = currentModel();
         if (modelID == RConstants::eod) return invalid("RESULT_DOCUMENT_CHANGED", tr("The result document changed during highlighting."));
         // Only display masks changed. variableDataChanged invalidates the
@@ -3533,15 +3717,26 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         }
         result.insert("artifactId", artifactId);
         result.insert("channelId", parameters.value("channelId"));
-        result.insert("nodePhysicalId", summary.value("nodePhysicalId"));
-        result.insert("variableId", summary.value("variableId"));
-        result.insert("unit", summary.value("unit"));
-        result.insert("coordinateSystem", "global");
-        result.insert("selectedChannelAxis", summary.value("axis"));
-        result.insert("fieldDisplayScope", "full-variable-magnitude");
-        result.insert("fieldDisplayEntityScope", "incident-entity-group");
         result.insert("displacementGeometry", variableType == R_VARIABLE_DISPLACEMENT);
-        result.insert("message", tr("Displayed the full native field magnitude and highlighted the physical node; the selected channel component remains a separate series."));
+        if (elementChannel)
+        {
+            for (auto entry = displayedStress.constBegin(); entry != displayedStress.constEnd(); ++entry)
+                result.insert(entry.key(),entry.value());
+            result.insert("fieldDisplayScope","signed-element-scalar");
+            result.insert("fieldDisplayEntityScope","element-group");
+            result.insert("message",tr("Displayed the stored stress component and highlighted its physical element."));
+        }
+        else
+        {
+            result.insert("nodePhysicalId",summary.value("nodePhysicalId"));
+            result.insert("variableId",summary.value("variableId"));
+            result.insert("unit",summary.value("unit"));
+            result.insert("coordinateSystem","global");
+            result.insert("selectedChannelAxis",summary.value("axis"));
+            result.insert("fieldDisplayScope","full-variable-magnitude");
+            result.insert("fieldDisplayEntityScope","incident-entity-group");
+            result.insert("message",tr("Displayed the native field magnitude and highlighted the physical node. The selected component remains in the series."));
+        }
         return ok(result, "accepted");
     }
 
@@ -4120,7 +4315,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             {"readOnly", true}, {"identity", "registered-terminal-job-and-artifact"},
             {"scope", "axial-accepted-endpoints"}});
         for (const QString &quantity : {QStringLiteral("catalog"), QStringLiteral("channels"),
-                                       QStringLiteral("series"), QStringLiteral("summary"), QStringLiteral("nodal")})
+                                       QStringLiteral("series"), QStringLiteral("summary"), QStringLiteral("nodal"), QStringLiteral("element")})
             operations.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("native.result.") + quantity + QStringLiteral(".query")},
                 {QStringLiteral("version"), 1}, {QStringLiteral("readOnly"), true},
                 {QStringLiteral("identity"), QStringLiteral("registered-job-and-artifact")}});

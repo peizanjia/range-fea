@@ -53,9 +53,15 @@ Workflow FE output 展示实际 active/passive 幀；Document FE output 展示�
 
 在 **Document FE output** 选择已完成作业和物理节点，点击 **Probe displacement**，再从已持久化的记录中选择一帧。**Show frame** 将该帧打开为独立结果文档并定位同一个节点。结果面板、冻结 CSV 的 `nodalProbe` 和文档描述符的 `verifiedFrame` 都保留记录号、MODEL SHA-256 和来源。显示场是相邻实体组的位移模长，探针还保留带符号的全局 XYZ 分量，单位为 m。
 
+对于已完成且通过校验的结构静力作业，在探针量下拉框选择应力分量或 von Mises，输入正整数物理单元 ID，再点 **Probe stress**。**Show frame** 在该记录上显示单元所属结构组的标量场并定位单元。**Hold snapshot** 冻结显示与导出。结果面板、色标拾取和 CSV 保留同一存储值及其符号，单位为 Pa。CSV 来源的 `elementProbe` 还包含物理单元和组 ID、全局坐标中的单元中心及应力坐标系。
+
+单元探针读取求解器存储的单元标量。普通平面单元应力用单元局部轴，`localAxesXYZ` 按局部 X、Y、Z 排列各轴的全局方向向量。轴对称分量依次使用径向、轴向和环向，体单元分量用全局轴，von Mises 为不变量。平面应力的 σzz 是本构零值，表面单元的 XZ、YZ 剪应力分量不可查询。积分点场、杆梁应力和瞬态应力各有独立的支持范围。
+
+当前 **Show frame** 绘制 TRI3、QUAD4、TETRA4。四面体使用已有外表面可见性规则。QUAD9 等其他单元仍可读出和导出存储的应力，视口按钮禁用。所选表面单元使用轮廓高亮，保留单元填色。
+
 求解器的 `.range-runs` 目录保留作业输入和结果证据。编辑打开的结果文档后，保存时请选择该目录之外的位置。
 
-Host `native.result.display` 接收 `jobId`、`artifactId`、`channelId` 以及可选的持久化 `recordNo`。指定记录时还可一并传入 `expectedModelSha256` 和 `expectedManifestSha256`，结果面板会使用冻结快照的这两个值。Host 校验失败会报告原因。按终帧显示的 **Show terminal result field**、Agent `native_result_display` 及 `native.result.open(jobId, expectedSHA)` 适用于现有终帧入口。
+Host `native.result.element.query` 接收 `jobId`、`artifactId`、`elementPhysicalId`、`variableId` 及可选 `recordNo`。`native.result.display` 接收 `jobId`、`artifactId`、`channelId` 以及可选的持久化 `recordNo`，单元通道格式为 `element:<物理单元ID>:<变量ID>`，例如 `element:1:var-stress_z`。指定记录时还可一并传入 `expectedModelSha256` 和 `expectedManifestSha256`，结果面板会使用冻结快照的这两个值。Host 校验失败会报告原因。按终帧显示的 **Show terminal result field**、Agent `native_result_display` 及 `native.result.open(jobId, expectedSHA)` 适用于现有终帧入口。
 
 ```python
 catalog = client.native_result(job_id, mode="passive", limit=1)
