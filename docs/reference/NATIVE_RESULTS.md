@@ -61,7 +61,9 @@ Workflow FE output 展示实际 active/passive 幀；Document FE output 展示�
 
 求解器的 `.range-runs` 目录保留作业输入和结果证据。编辑打开的结果文档后，保存时请选择该目录之外的位置。
 
-Host `native.result.element.query` 接收 `jobId`、`artifactId`、`elementPhysicalId`、`variableId` 及可选 `recordNo`。`native.result.display` 接收 `jobId`、`artifactId`、`channelId` 以及可选的持久化 `recordNo`，单元通道格式为 `element:<物理单元ID>:<变量ID>`，例如 `element:1:var-stress_z`。指定记录时还可一并传入 `expectedModelSha256` 和 `expectedManifestSha256`，结果面板会使用冻结快照的这两个值。Host 校验失败会报告原因。按终帧显示的 **Show terminal result field**、Agent `native_result_display` 及 `native.result.open(jobId, expectedSHA)` 适用于现有终帧入口。
+Host `native.result.element.query` 接收 `jobId`、`artifactId`、`elementPhysicalId`、`variableId` 及可选 `recordNo`。`native.result.display` 接收 `jobId`、`artifactId`、`channelId` 以及可选的持久化 `recordNo`，单元通道格式为 `element:<物理单元ID>:<变量ID>`，例如 `element:1:var-stress_z`。指定记录时还可一并传入 `expectedModelSha256` 和 `expectedManifestSha256`，结果面板会使用冻结快照的这两个值。Host 校验失败会报告原因。终帧入口包括 **Show terminal result field**、只传作业／工件／通道的 `native_result_display` 和 `native.result.open(jobId, expectedSHA)`。
+
+Agent 可先用 `native_result_query` 的 `catalog` 分页找到 `recordNo`，再用 `nodal` 或 `element` 查询该帧。两种探针均要求登记的 `jobId` 和 `artifactId`，省略 `recordNo` 时读终帧。`nodal` 可提供 `nodePhysicalId`，`element` 必须提供 `elementPhysicalId` 和应力 `variableId`。要定位到指定帧的独立视口文档，使用探针返回的 `displayArguments` 调用 `native_result_display`，整体传入记录号和两个摘要。未知作业或工件、缺失帧及不匹配的摘要返回明确拒绝。只读 Agent 的探针仍受任务开始时固定的作业范围约束，显示字段需要具备打开结果的任务模式。
 
 ```python
 catalog = client.native_result(job_id, mode="passive", limit=1)

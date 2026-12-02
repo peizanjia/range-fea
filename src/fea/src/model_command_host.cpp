@@ -404,6 +404,30 @@ bool validNativeResultSha(const QJsonValue &value)
     return grammar.match(value.toString()).hasMatch();
 }
 
+struct NodeIncident
+{
+    uint group = RConstants::eod;
+    uint element = RConstants::eod;
+    uint elementPosition = RConstants::eod;
+    uint nodePosition = RConstants::eod;
+};
+
+NodeIncident findNodeIncident(const RModel &model, uint node)
+{
+    for (uint group = 0; group < model.getNEntityGroups(true); ++group)
+    {
+        const auto *elements = static_cast<const RElementGroup *>(model.getEntityGroupPtr(group,true));
+        for (uint elementPosition = 0; elementPosition < elements->size(); ++elementPosition)
+        {
+            const uint index = elements->get(elementPosition);
+            const auto &element = model.getElement(index);
+            for (uint nodePosition = 0; nodePosition < element.size(); ++nodePosition)
+                if (element.getNodeId(nodePosition) == node) return {group,index,elementPosition,nodePosition};
+        }
+    }
+    return {};
+}
+
 QString elementStressComponent(RVariableType type)
 {
     switch (type)
@@ -3443,11 +3467,13 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         }
         const RModel &model = *selected->model;
         QJsonObject probe;
+        bool fieldDisplayAvailable = false;
         if (elementProbe)
         {
             const auto stress = sampleElementStress(model,uint(physicalId),stressType);
             if (!stress.code.isEmpty()) return invalid(stress.code,stress.message);
             probe = stress.values;
+            fieldDisplayAvailable = probe.value("fieldDisplayAvailable").toBool();
         }
         else
         {
@@ -3474,6 +3500,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
                 return invalid("NONFINITE_RESULT_FIELD", tr("The node displacement magnitude is not finite."));
             probe = {{"nodePhysicalId",double(physicalId)}, {"coordinateSystem","global"},
                      {"componentsXYZ",components}, {"magnitude",magnitude}, {"unit","m"}};
+            fieldDisplayAvailable = findNodeIncident(model,node).group != RConstants::eod;
         }
         const auto after = nativeJob(jobId);
         if (after.value("state") != QJsonValue("succeeded") || !after.value("resultArtifactVerified").toBool()
@@ -3496,9 +3523,19 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         probe.insert("origin",frameSource);
         probe.insert("historyProof",frameProof);
         provenance.insert(elementProbe ? QStringLiteral("elementProbe") : QStringLiteral("nodalProbe"),probe);
-        return ok({{"valid", true}, {"operation", elementProbe ? QStringLiteral("element") : QStringLiteral("nodal")},
+        QJsonObject result{{"valid", true}, {"operation", elementProbe ? QStringLiteral("element") : QStringLiteral("nodal")},
             {"jobId", jobId}, {"artifactId", artifactId},
-            {"frames", frames}, {"probe", probe}, {"provenance", provenance}});
+            {"frames", frames}, {"probe", probe}, {"provenance", provenance}};
+        if (fieldDisplayAvailable)
+        {
+            const QString channel = elementProbe
+                ? QStringLiteral("element:%1:%2").arg(physicalId).arg(probe.value("variableId").toString())
+                : QStringLiteral("node:%1:displacement:magnitude").arg(physicalId);
+            result.insert("displayArguments", QJsonObject{{"jobId",jobId}, {"artifactId",artifactId},
+                {"channelId",channel}, {"recordNo",selected->recordNo}, {"expectedModelSha256",selected->modelSha256},
+                {"expectedManifestSha256",verified.manifestSha256}});
+        }
+        return ok(result);
     }
 
     if (operation == QStringLiteral("native.result.catalog.query")
@@ -3591,6 +3628,8 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
                 return invalid("RESULT_FRAME_IDENTITY_MISMATCH", tr("The stored frame differs from the source displayed in the result panel."));
             if (elementChannel && !probe.value("fieldDisplayAvailable").toBool())
                 return invalid("FIELD_NOT_DISPLAYABLE", tr("The current viewport cannot render this element shape. The stored stress is available in the probe and CSV."));
+            if (!elementChannel && !checkedResult.contains("displayArguments"))
+                return invalid("NODE_NOT_DISPLAYABLE", tr("The physical node has no incident native entity group."));
             openFrame = {{"artifactId", artifactId}, {"recordNo", probe.value("recordNo")},
                          {"catalogOffset", probe.value("catalogOffset")}, {"modelSha256", probe.value("modelSha256")},
                          {"manifestSha256", manifestSha}};
@@ -3668,24 +3707,11 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
                 if (nodeID == RConstants::eod) return invalid("NODE_NOT_FOUND", tr("The physical node is absent from the verified result document."));
                 if (model.findVariable(variableType) == RConstants::eod)
                     return invalid("FIELD_UNAVAILABLE", tr("The verified result document has no requested field."));
-                for (uint i = 0; i < model.getNEntityGroups(true) && groupID == RConstants::eod; ++i)
-                {
-                    const auto *group = static_cast<const RElementGroup *>(model.getEntityGroupPtr(i,true));
-                    for (uint j = 0; j < group->size() && groupID == RConstants::eod; ++j)
-                    {
-                        const uint elementID = group->get(j);
-                        const auto &element = model.getElement(elementID);
-                        for (uint k = 0; k < element.size(); ++k)
-                            if (element.getNodeId(k) == nodeID)
-                            {
-                                groupID = i;
-                                picked = PickItem(SessionEntityID(modelID, model.getEntityGroupType(i,true),
-                                    model.getEntityGroupPosition(i,true)),elementID,j,nodeID,k);
-                                break;
-                            }
-                    }
-                }
+                const auto incident = findNodeIncident(model,nodeID);
+                groupID = incident.group;
                 if (groupID == RConstants::eod) return invalid("NODE_NOT_DISPLAYABLE", tr("The physical node has no incident native entity group."));
+                picked = PickItem(SessionEntityID(modelID,model.getEntityGroupType(groupID,true),
+                    model.getEntityGroupPosition(groupID,true)),incident.element,incident.elementPosition,nodeID,incident.nodePosition);
             }
             auto &data = model.getEntityGroupPtr(groupID, true)->getData();
             data.setVisible(true);

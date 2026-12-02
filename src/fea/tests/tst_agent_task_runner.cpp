@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonDocument>
+#include <QProcess>
 #include <QSaveFile>
 #include <QSet>
 #include <QStringList>
@@ -2147,6 +2148,9 @@ private slots:
 
     void meshGenerationAndAcceptanceAlwaysNeedFreshManualApprovalInAuto()
     {
+#ifndef Q_OS_WIN
+        QSKIP("The contained mesh worker requires Windows Job-list process creation.");
+#endif
         static QTemporaryDir workspace;
         QVERIFY(workspace.isValid());
         auto *session = Application::instance()->getSession();
@@ -2541,6 +2545,24 @@ private slots:
         QJsonObject wrongMode = native;
         wrongMode.insert(QStringLiteral("mode"), QStringLiteral("active"));
         reject(QStringLiteral("native_result_query"), wrongMode);
+        const QJsonObject nodal{{"jobId", "opaque-job"}, {"operation", "nodal"},
+            {"artifactId", "opaque-artifact"}, {"recordNo", 12}, {"nodePhysicalId", 117}};
+        QJsonObject invalidNodal = nodal;
+        invalidNodal.insert("modelPath", "C:/private/model.rbm");
+        reject("native_result_query", invalidNodal);
+        invalidNodal = nodal;
+        invalidNodal.remove("artifactId");
+        reject("native_result_query", invalidNodal);
+        reject("workflow_native_result", nodal);
+        const QJsonObject partialDisplay{{"jobId", "opaque-job"}, {"artifactId", "opaque-artifact"},
+            {"channelId", "node:117:displacement:magnitude"}, {"recordNo", 12}, {"expectedModelSha256", QString(64, 'a')}};
+        reject("native_result_display", partialDisplay);
+        auto invalidDisplay = partialDisplay;
+        invalidDisplay.insert("expectedManifestSha256", QString(64, 'A'));
+        reject("native_result_display", invalidDisplay);
+        invalidDisplay.insert("expectedManifestSha256", QString(64, 'a'));
+        invalidDisplay.insert("manifestPath", "C:/private/manifest.json");
+        reject("native_result_display", invalidDisplay);
         reject(QStringLiteral("workflow_sources"), {{QStringLiteral("operation"), QStringLiteral("model.source.register")}});
         reject(QStringLiteral("workflow_sources"), {{QStringLiteral("path"), QStringLiteral("C:/private/source.ram")}});
         // A legal provider function name reaches the agent's tool allowlist.
@@ -2622,6 +2644,228 @@ private slots:
         const QJsonObject wrong = QJsonDocument::fromJson(toolResultContent(messages, QStringLiteral("wrong-artifact")).toUtf8()).object();
         QCOMPARE(wrong.value(QStringLiteral("code")).toString(), QStringLiteral("ARTIFACT_ID_MISMATCH"));
         runner.cancel();
+    }
+
+    void nativeResultToolPinsAnEarlierFrameAcrossSameNameJobs()
+    {
+#ifndef RANGE_M11_RESULT_FIXTURE
+        QSKIP("Native result fixture was not configured for this build.");
+#else
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto *session = Application::instance()->getSession();
+        auto *host = session->getModelCommandHost();
+        auto &manager = SolverManager::getInstance();
+        QTRY_VERIFY_WITH_TIMEOUT(manager.getNRunning() == 0 && manager.getNWaiting() == 0, 15000);
+        QStringList originallySelected;
+        for (uint id : session->getSelectedModelIDs()) originallySelected.append(session->modelCommandStamp(id).first);
+        QStringList ownedDocuments;
+        const auto cleanup = qScopeGuard([&] {
+            for (const QString &document : ownedDocuments)
+            {
+                const uint id = session->findModelByCommandIdentity(document);
+                if (id != RConstants::eod) session->removeModel(id);
+            }
+            for (const QString &document : originallySelected)
+            {
+                const uint id = session->findModelByCommandIdentity(document);
+                if (id != RConstants::eod) session->setModelSelected(id, true);
+            }
+        });
+
+        constexpr int nodePhysicalId = 117;
+        constexpr int selectedRecord = 12;
+        constexpr int terminalRecord = 120;
+        const double expectedSelectedY[] = {-0.0041642667165860655, 0.0};
+        constexpr double expectedTerminalAY = 0.002292248736639763;
+        QStringList sourceDocuments, jobs, artifacts;
+        QList<QJsonObject> registeredJobs;
+        for (int index = 0; index < 2; ++index)
+        {
+            const QString child = directory.filePath(QStringLiteral("job-%1").arg(index));
+            QVERIFY(QDir().mkpath(child));
+            const QString path = QDir(child).filePath(QStringLiteral("shared.rbm"));
+            QProcess generator;
+            generator.start(QStringLiteral(RANGE_M11_RESULT_FIXTURE),
+                            {index == 0 ? QStringLiteral("beam") : QStringLiteral("beam-zero"), path});
+            QVERIFY(generator.waitForFinished(30000));
+            QCOMPARE(generator.exitStatus(), QProcess::NormalExit);
+            QVERIFY2(generator.exitCode() == 0, generator.readAllStandardError().constData());
+            Model source;
+            ModelIO::open(source, path);
+            source.setName(QStringLiteral("shared"));
+            QVERIFY(source.getNLines() > 0);
+            for (uint point = 0; point < source.getNPoints(); ++point)
+                source.getPoint(point).setMaterial(source.getLine(0).getMaterial());
+            ModelIO::save(source, path, false);
+            session->addModel(source);
+            const auto stamp = session->modelCommandStamp(session->getNModels() - 1);
+            ownedDocuments.append(stamp.first);
+            sourceDocuments.append(stamp.first);
+            const auto preview = host->handle(hostRequest("command.preview", {
+                {"target", QJsonObject{{"documentId", stamp.first}, {"sessionEpoch", host->sessionEpoch()}}},
+                {"expectedDocumentRevision", double(stamp.second)}, {"command", "analysis.run"},
+                {"commandVersion", 1}, {"arguments", QJsonObject{{"warningsAccepted", true}}}}));
+            QVERIFY2(preview.value("status") == QJsonValue("preview"), qPrintable(QJsonDocument(preview).toJson()));
+            const QString previewId = preview.value("result").toObject().value("previewId").toString();
+            QVERIFY(host->approvePreview(previewId));
+            const auto submission = host->handle(hostRequest("command.execute", {{"previewId", previewId},
+                {"idempotencyKey", QStringLiteral("agent-frame-%1").arg(index)}}));
+            QVERIFY2(submission.value("status") == QJsonValue("accepted"), qPrintable(QJsonDocument(submission).toJson()));
+            const QString job = submission.value("result").toObject().value("jobId").toString();
+            QVERIFY(!job.isEmpty());
+            jobs.append(job);
+            QTRY_COMPARE_WITH_TIMEOUT(manager.jobQuery(job).value("state").toString(), QStringLiteral("succeeded"), 120000);
+            QTRY_VERIFY_WITH_TIMEOUT(manager.getNRunning() == 0 && manager.getNWaiting() == 0, 15000);
+            const auto query = host->handle(hostRequest("native.job.query", {{"jobId", job}}));
+            QCOMPARE(query.value("status"), QJsonValue("ok"));
+            const auto registered = query.value("result").toObject().value("job").toObject();
+            QVERIFY(registered.value("resultArtifactVerified").toBool());
+            artifacts.append(registered.value("resultArtifactId").toString());
+            QVERIFY(!artifacts.last().isEmpty());
+            registeredJobs.append(registered);
+        }
+        QVERIFY(sourceDocuments[0] != sourceDocuments[1] && jobs[0] != jobs[1] && artifacts[0] != artifacts[1]);
+        QCOMPARE(session->getModel(session->findModelByCommandIdentity(sourceDocuments[0])).getName(),
+                 session->getModel(session->findModelByCommandIdentity(sourceDocuments[1])).getName());
+        QList<QPair<QString, quint64>> sources;
+        for (const auto &document : sourceDocuments)
+            sources.append(session->modelCommandStamp(session->findModelByCommandIdentity(document)));
+
+        WorkflowProcess workflow;
+        AgentTaskRunner runner(host, &workflow);
+        QSignalSpy requested(&runner, &AgentTaskRunner::turnRequested);
+        runner.startTask(QStringLiteral("Read and display the verified persisted frames for both same-name beam jobs."));
+        QCOMPARE(requested.size(), 1);
+        const auto replay = [&](const QJsonArray &calls) {
+            const auto next = requested.size() + 1;
+            runner.receiveTurn(requested.last().at(0).toString(), parseProviderBody(providerBody({}, calls)));
+            QTRY_COMPARE_WITH_TIMEOUT(requested.size(), next, 10000);
+        };
+        const auto reply = [&](const QString &callId) {
+            return QJsonDocument::fromJson(toolResultContent(requested.last().at(1).toJsonArray(), callId).toUtf8()).object();
+        };
+        const auto nodal = [&](int index, int record) -> QJsonObject {
+            return {{"operation", "nodal"}, {"jobId", jobs[index]}, {"artifactId", artifacts[index]},
+                    {"recordNo", record}, {"nodePhysicalId", nodePhysicalId}};
+        };
+        const uint documentsBeforeProbe = session->getNModels();
+        const auto selectedBeforeProbe = session->getSelectedModelIDs();
+        replay({providerCall("a-early", "native_result_query", nodal(0, selectedRecord)),
+                providerCall("b-early", "native_result_query", nodal(1, selectedRecord)),
+                providerCall("a-terminal", "native_result_query", nodal(0, terminalRecord))});
+        QVERIFY(!QTest::currentTestFailed());
+        QCOMPARE(session->getNModels(), documentsBeforeProbe);
+        QCOMPARE(session->getSelectedModelIDs(), selectedBeforeProbe);
+
+        QList<QJsonObject> probes, pinned;
+        const QStringList readCalls{"a-early", "b-early", "a-terminal"};
+        for (int read = 0; read < readCalls.size(); ++read)
+        {
+            const int index = read == 1 ? 1 : 0;
+            const bool terminal = read == 2;
+            const int record = terminal ? terminalRecord : selectedRecord;
+            const auto response = reply(readCalls[read]);
+            QVERIFY2(response.value("status") == QJsonValue("ok"), qPrintable(QJsonDocument(response).toJson()));
+            const auto result = response.value("result").toObject();
+            const auto probe = result.value("probe").toObject();
+            const auto provenance = result.value("provenance").toObject();
+            QVERIFY(!result.contains("frames"));
+            QVERIFY(!provenance.contains("translationNodePhysicalIds"));
+            QVERIFY(!provenance.contains("rotationNodePhysicalIds"));
+            QCOMPARE(provenance.value("frameCount"), QJsonValue(10));
+            QCOMPARE(result.value("jobId"), QJsonValue(jobs[index]));
+            QCOMPARE(result.value("artifactId"), QJsonValue(artifacts[index]));
+            QCOMPARE(provenance.value("manifestSha256"), registeredJobs[index].value("resultManifestSha256"));
+            QCOMPARE(provenance.value("nodalProbe"), QJsonValue(probe));
+            QCOMPARE(probe.value("recordNo"), QJsonValue(record));
+            QCOMPARE(probe.value("nodePhysicalId"), QJsonValue(nodePhysicalId));
+            QCOMPARE(probe.value("unit"), QJsonValue("m"));
+            QCOMPARE(probe.value("coordinateSystem"), QJsonValue("global"));
+            QVERIFY(std::abs(probe.value("timeS").toDouble() - (terminal ? 1.5 : 0.15)) < 1e-12);
+            const auto xyz = probe.value("componentsXYZ").toArray();
+            QCOMPARE(xyz.size(), 3);
+            QVERIFY(xyz[1].isDouble());
+            QVERIFY(std::abs(xyz[1].toDouble() - (terminal ? expectedTerminalAY : expectedSelectedY[index])) < 1e-12);
+            QCOMPARE(probe.value("modelSha256").toString().size(), 64);
+            const auto display = result.value("displayArguments").toObject();
+            const QJsonObject expectedDisplay{{"jobId", jobs[index]}, {"artifactId", artifacts[index]},
+                {"channelId", "node:117:displacement:magnitude"}, {"recordNo", record},
+                {"expectedModelSha256", probe.value("modelSha256")}, {"expectedManifestSha256", provenance.value("manifestSha256")}};
+            QCOMPARE(display, expectedDisplay);
+            probes.append(probe);
+            pinned.append(display);
+        }
+        QVERIFY(probes[0].value("modelSha256") != probes[1].value("modelSha256"));
+        QVERIFY(probes[0].value("modelSha256") != probes[2].value("modelSha256"));
+
+        const auto showFrame = [&](const QString &callId, const QJsonObject &arguments, int probeIndex, bool hasPin) {
+            replay({providerCall(callId, "native_result_display", arguments)});
+            QVERIFY(!QTest::currentTestFailed());
+            const auto response = reply(callId);
+            QVERIFY2(response.value("status") == QJsonValue("accepted"), qPrintable(QJsonDocument(response).toJson()));
+            const auto observed = response.value("result").toObject();
+            const auto &probe = probes[probeIndex];
+            const QString document = observed.value("documentId").toString();
+            QVERIFY(!document.isEmpty() && !ownedDocuments.contains(document));
+            ownedDocuments.append(document);
+            QCOMPARE(observed.value("artifactId"), arguments.value("artifactId"));
+            QCOMPARE(observed.value("nodePhysicalId"), QJsonValue(nodePhysicalId));
+            QCOMPARE(observed.value("fieldDisplayScope"), QJsonValue("full-variable-magnitude"));
+            if (hasPin)
+            {
+                for (const auto &key : {"recordNo", "timeS", "modelSha256", "originKind", "origin"})
+                    QCOMPARE(observed.value(key), probe.value(key));
+                const auto verified = observed.value("displayDescriptor").toObject().value("verifiedFrame").toObject();
+                for (const auto &key : {"jobId", "artifactId", "recordNo"})
+                    QCOMPARE(verified.value(key), arguments.value(key));
+                QCOMPARE(verified.value("modelSha256"), arguments.value("expectedModelSha256"));
+                QCOMPARE(verified.value("manifestSha256"), arguments.value("expectedManifestSha256"));
+            }
+            const uint id = session->findModelByCommandIdentity(document);
+            QVERIFY(id != RConstants::eod);
+            QVERIFY(session->getSelectedModelIDs().contains(id));
+            const auto picks = session->getPickList().getItems(id);
+            QCOMPARE(picks.size(), 1);
+            const auto &model = session->getModel(id);
+            const uint node = picks.first().getNodeID();
+            QVERIFY(node < model.getNNodes());
+            QCOMPARE(model.getNodePhysicalId(node), uint(nodePhysicalId));
+            const auto xyz = probe.value("componentsXYZ").toArray();
+            const uint displacement = model.findVariable(R_VARIABLE_DISPLACEMENT);
+            QVERIFY(displacement != RConstants::eod);
+            for (uint axis = 0; axis < 3; ++axis)
+                QCOMPARE(model.getVariable(displacement).getValue(axis, node), xyz[axis].toDouble());
+        };
+        showFrame("display-a-early", pinned[0], 0, true);
+        QVERIFY(!QTest::currentTestFailed());
+        showFrame("display-b-early", pinned[1], 1, true);
+        QVERIFY(!QTest::currentTestFailed());
+        showFrame("display-a-terminal", {{"jobId", jobs[0]}, {"artifactId", artifacts[0]},
+                  {"channelId", "node:117:displacement:Y"}}, 2, false);
+        QVERIFY(!QTest::currentTestFailed());
+
+        const auto with = [](QJsonObject parameters, const QString &key, const QJsonValue &value) {
+            parameters.insert(key, value);
+            return parameters;
+        };
+        const uint documentsBeforeReject = session->getNModels();
+        const auto selectedBeforeReject = session->getSelectedModelIDs();
+        replay({providerCall("cross-artifact", "native_result_display", with(pinned[0], "artifactId", artifacts[1])),
+                providerCall("missing-record", "native_result_display", with(pinned[0], "recordNo", 999999)),
+                providerCall("wrong-model", "native_result_display", with(pinned[0], "expectedModelSha256", probes[2].value("modelSha256"))),
+                providerCall("wrong-manifest", "native_result_display", with(pinned[0], "expectedManifestSha256", pinned[1].value("expectedManifestSha256")))});
+        QVERIFY(!QTest::currentTestFailed());
+        QCOMPARE(reply("cross-artifact").value("code"), QJsonValue("ARTIFACT_ID_MISMATCH"));
+        QCOMPARE(reply("missing-record").value("code"), QJsonValue("FRAME_NOT_FOUND"));
+        QCOMPARE(reply("wrong-model").value("code"), QJsonValue("RESULT_FRAME_IDENTITY_MISMATCH"));
+        QCOMPARE(reply("wrong-manifest").value("code"), QJsonValue("RESULT_FRAME_IDENTITY_MISMATCH"));
+        QCOMPARE(session->getNModels(), documentsBeforeReject);
+        QCOMPARE(session->getSelectedModelIDs(), selectedBeforeReject);
+        for (const auto &source : sources)
+            QCOMPARE(session->modelCommandStamp(session->findModelByCommandIdentity(source.first)), source);
+        runner.cancel();
+#endif
     }
 
     void nativeWaitClassifiesTerminalPendingAndUnknownWithoutInference()

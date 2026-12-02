@@ -165,7 +165,7 @@ Native GUI job 目前报告 `queued`、`running`、`cancelling`、`succeeded`、
 
 `succeeded` 要求进程已启动并退出、退出码为 0、result readback 完整、报告路径匹配登记路径、SHA256 有效且与 manager 读回值相符。任一证据缺失时不能报 succeeded。Agent 可用 `native.result.open({jobId,expectedSHA})` 打开登记的成功结果。Host 重新核对 job 状态、哈希和 native source binding，再建立独立 GUI 文档及 `sourceJob` 来源描述。指定 `frame` 时，`catalogOffset` 是查询位置提示，Host 还会核对记录号、工件与文件哈希。指定帧的描述在 `displayDescriptor.verifiedFrame`，结果文档独立编辑后，Host 会标注 modified-since-open。
 
-普通 GUI 求解结果可通过 `native.result.catalog.query`、`native.result.channels.query`、`native.result.series.query` 和 `native.result.summary.query` 读取。Agent 使用 `native_result_query`，按登记的 job、artifact 和 channel ID 请求有界数据，返回通道单位和原生来源。时程样本来自实际发布的输出帧，采样间隔受运行输出策略限制。进度事件和独立工作区的 `telemetry.query` 各有独立来源。CSV 和跨界面数据契约见 [原生结果](NATIVE_RESULTS.md)。
+普通 GUI 求解结果可通过 `native.result.catalog.query`、`native.result.channels.query`、`native.result.series.query` 和 `native.result.summary.query` 读取。Agent 使用 `native_result_query`，按登记的 job、artifact 和 channel ID 请求有界数据，返回通道单位和原生来源。`nodal` 和 `element` 还可查询持久化的指定记录，支持时给出可直接传至 `native_result_display` 的 `displayArguments`。Agent 按 `catalog` 分页列出帧。时程样本来自实际发布的输出帧，采样间隔受运行输出策略限制。进度事件和独立工作区的 `telemetry.query` 各有独立来源。CSV 和跨界面数据契约见[原生结果](NATIVE_RESULTS.md)。
 
 ## 6. 明确拒绝范围与后续边界
 

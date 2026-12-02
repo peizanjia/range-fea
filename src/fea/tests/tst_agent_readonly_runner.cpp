@@ -1,10 +1,13 @@
 #include <QtTest>
 
 #include <QJsonDocument>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QUuid>
+#include <cmath>
+#include <utility>
 
 #include <rai_agent.h>
 #include <rml_model.h>
@@ -12,7 +15,9 @@
 #include "agent_task_runner.h"
 #include "application.h"
 #include "model_command_host.h"
+#include "model_io.h"
 #include "session.h"
+#include "solver_manager.h"
 #include "workflow_process.h"
 
 namespace
@@ -34,6 +39,64 @@ Model modalFixture()
     modal.setMethod(R_MODAL_MULTIPLE_MODES);
     modal.setNIterations(12);
     modal.setNModesToExtract(2);
+    return model;
+}
+
+Model thermalProbeFixture(double deltaTemperature)
+{
+    Model model;
+    model.setName(QStringLiteral("Read-only thermal probe"));
+    model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+    model.setNNodes(5);
+    model.setNode(0, RNode(0.0, 0.0, 0.0));
+    model.setNode(1, RNode(2.0, 0.0, 0.0));
+    model.setNode(2, RNode(2.0, 0.1, 0.0));
+    model.setNode(3, RNode(0.0, 0.1, 0.0));
+    model.setNode(4, RNode(3.0, 0.05, 0.0));
+    model.setNodePhysicalId(1, 23);
+    model.setNodePhysicalId(4, 37);
+    RElement surfaceElement(R_ELEMENT_QUAD1);
+    for (uint node = 0; node < 4; ++node) surfaceElement.setNodeId(node, node);
+    model.addElement(surfaceElement, true, 0);
+    model.setElementPhysicalId(0, 11);
+
+    RMaterial material(RMaterial::Solid);
+    for (const auto &[type, value] : {std::pair{RMaterialProperty::ModulusOfElasiticity, 2.0e11},
+         std::pair{RMaterialProperty::PoissonRatio, 0.25}, std::pair{RMaterialProperty::Density, 8000.0},
+         std::pair{RMaterialProperty::ThermalExpansionCoefficient, 1.2e-5}})
+    {
+        RMaterialProperty property(type);
+        property.add(293.15, value);
+        material.add(property);
+    }
+    auto &surface = model.getSurface(0);
+    surface.setThickness(0.02);
+    surface.setMaterial(material);
+    surface.setStructuralFormulation(RElementFormulation::PlaneStrain);
+    REnvironmentCondition temperature(R_ENVIRONMENT_CONDITION_TEMPERATURE);
+    temperature.getComponent(temperature.findComponentPosition(R_VARIABLE_TEMPERATURE))
+        .add(0.0, 293.15 - deltaTemperature);
+    surface.addEnvironmentCondition(temperature);
+    RBoundaryCondition transverse(R_BOUNDARY_CONDITION_DISPLACEMENT);
+    transverse.getComponent(transverse.findComponentPosition(R_VARIABLE_DISPLACEMENT_X)).setEnabled(false);
+    for (const auto axis : {R_VARIABLE_DISPLACEMENT_Y, R_VARIABLE_DISPLACEMENT_Z})
+        transverse.getComponent(transverse.findComponentPosition(axis)).add(0.0, 0.0);
+    surface.addBoundaryCondition(transverse);
+
+    for (const uint node : {0u, 3u})
+    {
+        RElement support(R_ELEMENT_POINT);
+        support.setNodeId(0, node);
+        model.addElement(support, true, 0);
+    }
+    model.getPoint(0).setMaterial(material);
+    RBoundaryCondition fixed(R_BOUNDARY_CONDITION_DISPLACEMENT);
+    for (const auto axis : {R_VARIABLE_DISPLACEMENT_X, R_VARIABLE_DISPLACEMENT_Y, R_VARIABLE_DISPLACEMENT_Z})
+        fixed.getComponent(fixed.findComponentPosition(axis)).add(0.0, 0.0);
+    model.getPoint(0).addBoundaryCondition(fixed);
+    model.getTimeSolver().setEnabled(false);
+    model.getProblemSetup().getStructuralDynamicsSetup().setEnabled(false);
+    model.getMatrixSolverConf(RMatrixSolverConf::CG).setSolverCvgValue(1.0e-14);
     return model;
 }
 
@@ -224,6 +287,155 @@ private slots:
         QCOMPARE(host->query(modelId), before);
         QCOMPARE(proposals.size(), 0);
         session->clear();
+    }
+
+    void readOnlyPreciseNativeProbesStayWithTheInitiallyPinnedJob()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        auto *session = Application::instance()->getSession();
+        auto *host = session->getModelCommandHost();
+        auto &manager = SolverManager::getInstance();
+        QTRY_VERIFY_WITH_TIMEOUT(manager.getNRunning() == 0 && manager.getNWaiting() == 0, 15000);
+        QStringList documentIds, jobs, artifacts;
+        const auto cleanup = qScopeGuard([&] {
+            for (const auto &documentId : documentIds)
+            {
+                const uint modelId = session->findModelByCommandIdentity(documentId);
+                if (modelId != RConstants::eod) session->removeModel(modelId);
+            }
+        });
+        for (int index = 0; index < 2; ++index)
+        {
+            Model model = thermalProbeFixture(index == 0 ? 50.0 : -50.0);
+            ModelIO::save(model, directory.filePath(QStringLiteral("thermal-%1.rbm").arg(index)), false);
+            session->addModel(model);
+            const auto stamp = session->modelCommandStamp(session->getNModels() - 1);
+            documentIds.append(stamp.first);
+            const auto preview = host->handle(hostRequest(QStringLiteral("command.preview"),
+                {{"target", QJsonObject{{"documentId", stamp.first}, {"sessionEpoch", host->sessionEpoch()}}},
+                 {"expectedDocumentRevision", double(stamp.second)}, {"command", "analysis.run"}, {"commandVersion", 1},
+                 {"arguments", QJsonObject{{"warningsAccepted", true}}}}));
+            QVERIFY2(preview.value("status") == QJsonValue("preview"), qPrintable(QJsonDocument(preview).toJson()));
+            const QString previewId = preview.value("result").toObject().value("previewId").toString();
+            QVERIFY(host->approvePreview(previewId));
+            const auto submitted = host->handle(hostRequest(QStringLiteral("command.execute"),
+                {{"previewId", previewId}, {"idempotencyKey", QUuid::createUuid().toString(QUuid::WithoutBraces)}}));
+            QVERIFY2(submitted.value("status") == QJsonValue("accepted"), qPrintable(QJsonDocument(submitted).toJson()));
+            const QString jobId = submitted.value("result").toObject().value("jobId").toString();
+            QVERIFY(!jobId.isEmpty());
+            QTRY_COMPARE_WITH_TIMEOUT(manager.jobQuery(jobId).value("state").toString(), QStringLiteral("succeeded"), 20000);
+            QTRY_VERIFY_WITH_TIMEOUT(manager.getNRunning() == 0 && manager.getNWaiting() == 0, 15000);
+            const auto job = manager.jobQuery(jobId);
+            QVERIFY(job.value("resultArtifactVerified").toBool());
+            QVERIFY(!job.value("resultArtifactId").toString().isEmpty());
+            jobs.append(jobId);
+            artifacts.append(job.value("resultArtifactId").toString());
+        }
+        QVERIFY(jobs[0] != jobs[1]);
+        QVERIFY(artifacts[0] != artifacts[1]);
+        const uint pinnedModel = session->findModelByCommandIdentity(documentIds[0]);
+        const uint foreignModel = session->findModelByCommandIdentity(documentIds[1]);
+        for (const uint selected : session->getSelectedModelIDs()) session->setModelSelected(selected, false);
+        session->setModelSelected(pinnedModel, true);
+        const auto pinnedStamp = session->modelCommandStamp(pinnedModel);
+
+        WorkflowProcess workflow;
+        AgentTaskRunner runner(host, &workflow, nullptr, AgentTaskRunner::AccessPolicy::ReadOnly);
+        QSignalSpy requested(&runner, &AgentTaskRunner::turnRequested);
+        QSignalSpy finished(&runner, &AgentTaskRunner::finished);
+        runner.startTask(QStringLiteral("Read the result of the selected thermal specimen."));
+        QCOMPARE(requested.size(), 1);
+        QVERIFY(functionNames(requested.first().at(2).toJsonArray()).contains(QStringLiteral("native_result_query")));
+
+        session->setModelSelected(pinnedModel, false);
+        session->setModelSelected(foreignModel, true);
+        const auto selectedBefore = session->getSelectedModelIDs();
+        QCOMPARE(selectedBefore, QList<uint>{foreignModel});
+        const auto documentsBefore = session->getNModels();
+        const auto probeArgs = [&](const QString &kind, int jobIndex) {
+            QJsonObject arguments{{"operation", kind}, {"jobId", jobs[jobIndex]}, {"artifactId", artifacts[jobIndex]}, {"recordNo", 0}};
+            if (kind == QStringLiteral("nodal")) arguments.insert("nodePhysicalId", 23);
+            else
+            {
+                arguments.insert("elementPhysicalId", 11);
+                arguments.insert("variableId", "var-stress_z");
+            }
+            return arguments;
+        };
+        auto isolatedArgs = probeArgs("nodal", 0);
+        isolatedArgs.insert("nodePhysicalId", 37);
+        runner.receiveTurn(requested.last().at(0).toString(), providerTurn(QString(), QJsonArray{
+            providerCall("own-node", "native_result_query", probeArgs("nodal", 0)),
+            providerCall("own-element", "native_result_query", probeArgs("element", 0)),
+            providerCall("foreign-node", "native_result_query", probeArgs("nodal", 1)),
+            providerCall("foreign-element", "native_result_query", probeArgs("element", 1)),
+            providerCall("own-isolated-node", "native_result_query", isolatedArgs)}));
+        QTRY_COMPARE(requested.size(), 2);
+        const auto response = [&](const QString &id) {
+            return QJsonDocument::fromJson(toolResult(requested.last().at(1).toJsonArray(), id).toUtf8()).object();
+        };
+        for (const auto &id : {QStringLiteral("own-node"), QStringLiteral("own-element")})
+        {
+            const auto read = response(id);
+            QVERIFY2(read.value("status") == QJsonValue("ok"), qPrintable(QJsonDocument(read).toJson()));
+            QCOMPARE(read.value("accessPolicy"), QJsonValue("read-only"));
+            QCOMPARE(read.value("result").toObject().value("jobId"), QJsonValue(jobs[0]));
+            QCOMPARE(read.value("result").toObject().value("artifactId"), QJsonValue(artifacts[0]));
+            QCOMPARE(read.value("result").toObject().value("probe").toObject().value("recordNo"), QJsonValue(0));
+        }
+        for (const auto &id : {QStringLiteral("foreign-node"), QStringLiteral("foreign-element")})
+        {
+            QCOMPARE(response(id).value("code"), QJsonValue("READ_ONLY_JOB_DENIED"));
+            QVERIFY(!response(id).contains("result"));
+        }
+        const auto nodal = response("own-node").value("result").toObject().value("probe").toObject();
+        QCOMPARE(nodal.value("nodePhysicalId"), QJsonValue(23));
+        QCOMPARE(nodal.value("unit"), QJsonValue("m"));
+        const auto displacement = nodal.value("componentsXYZ").toArray();
+        QCOMPARE(displacement.size(), 3);
+        QVERIFY(std::abs(displacement[0].toDouble() - 0.002) < 1.0e-10);
+        const auto element = response("own-element").value("result").toObject();
+        const auto stress = element.value("probe").toObject();
+        QCOMPARE(stress.value("elementPhysicalId"), QJsonValue(11));
+        QCOMPARE(stress.value("unit"), QJsonValue("Pa"));
+        QVERIFY(std::abs(stress.value("value").toDouble() + 160.0e6) < 160.0);
+        QCOMPARE(stress.value("modelSha256"), nodal.value("modelSha256"));
+        const auto manifest = element.value("provenance").toObject().value("manifestSha256");
+        QCOMPARE(manifest.toString().size(), 64);
+        QCOMPARE(stress.value("modelSha256").toString().size(), 64);
+
+        const QJsonObject expectedDisplay{{"jobId", jobs[0]}, {"artifactId", artifacts[0]}, {"channelId", "element:11:var-stress_z"},
+            {"recordNo", stress.value("recordNo")}, {"expectedModelSha256", stress.value("modelSha256")},
+            {"expectedManifestSha256", manifest}};
+        const auto display = element.value("displayArguments").toObject();
+        QCOMPARE(display, expectedDisplay);
+        const auto isolatedResponse = response("own-isolated-node");
+        QVERIFY2(isolatedResponse.value("status") == QJsonValue("ok"), qPrintable(QJsonDocument(isolatedResponse).toJson()));
+        const auto isolated = isolatedResponse.value("result").toObject();
+        QCOMPARE(isolated.value("probe").toObject().value("nodePhysicalId"), QJsonValue(37));
+        QVERIFY(!isolated.contains("displayArguments"));
+        auto invalidField = display;
+        invalidField.insert("channelId", "node:37:displacement:magnitude");
+        QCOMPARE(host->handle(hostRequest("native.result.display", invalidField)).value("code"), QJsonValue("NODE_NOT_DISPLAYABLE"));
+        QCOMPARE(session->getNModels(), documentsBefore);
+        QCOMPARE(session->getSelectedModelIDs(), selectedBefore);
+        runner.receiveTurn(requested.last().at(0).toString(), providerTurn(QString(), QJsonArray{
+            providerCall("display-pinned-frame", "native_result_display", display)}));
+        QTRY_COMPARE(requested.size(), 3);
+        QCOMPARE(response("display-pinned-frame").value("code"), QJsonValue("READ_ONLY_TOOL_DENIED"));
+        QCOMPARE(session->getNModels(), documentsBefore);
+        QCOMPARE(session->getSelectedModelIDs(), selectedBefore);
+        QCOMPARE(session->modelCommandStamp(pinnedModel), pinnedStamp);
+
+        session->getModel(pinnedModel).setDescription(QStringLiteral("A revision after the read-only task began."));
+        session->setModelChanged(pinnedModel);
+        runner.receiveTurn(requested.last().at(0).toString(), providerTurn(QString(), QJsonArray{
+            providerCall("stale-element", "native_result_query", probeArgs("element", 0))}));
+        QTRY_COMPARE(finished.size(), 1);
+        QCOMPARE(finished.first().at(0).toString(), QStringLiteral("failed"));
+        QCOMPARE(finished.first().at(1).toString(), QStringLiteral("STALE_SOURCE_SNAPSHOT"));
+        QCOMPARE(requested.size(), 3);
     }
 
     void readOnlyCancelAndLateCallbackLeavePrimaryProposalUntouched()
@@ -719,6 +931,12 @@ private slots:
 
 int runAgentReadOnlyRunnerTests(int argc, char **argv)
 {
+#ifdef RANGE_AGENT_NATIVE_SOLVER
+    auto *settings = Application::instance()->getApplicationSettings();
+    const QString previous = settings->getSolverPath();
+    const auto restore = qScopeGuard([&] { settings->setSolverPath(previous); });
+    settings->setSolverPath(QString::fromUtf8(RANGE_AGENT_NATIVE_SOLVER));
+#endif
     TestAgentReadOnlyRunner test;
     return QTest::qExec(&test, argc, argv);
 }

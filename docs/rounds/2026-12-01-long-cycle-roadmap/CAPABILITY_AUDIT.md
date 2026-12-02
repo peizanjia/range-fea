@@ -59,7 +59,7 @@ M0 启动了独立 Linux Release 构建，CMake 选用 GCC 15.2.0、Qt 6.10.2 �
 
 | 能力 | 当前入口与验证范围 | 路线图应处理的缺口 |
 | --- | --- | --- |
-| Agent 对话与工具 | GUI 可用已配置的 DeepSeek／OpenAI-compatible HTTPS 供应商。工具有 schema、预算、文档身份与操作生命周期。源码附有确定性响应和 runner 测试。 | 分开验收工具重放和真实供应商。网络、供应商质量、脱网无 LLM 的确定性模式以各自收据标记。[Agent 操作](../../reference/AGENT_OPERATIONS.md) · [Runner](../../../src/fea/src/agent_task_runner.cpp) |
+| Agent 对话与工具 | GUI 可用已配置的 DeepSeek／OpenAI-compatible HTTPS 供应商。工具有 schema、预算、文档身份与操作生命周期。原生位移与静力应力探针可绑定选定结果帧。 | 双作业早帧及只读来源栅栏以真实原生求解和离线工具响应验收。供应商运行依实际网络及独立收据。[Agent 操作](../../reference/AGENT_OPERATIONS.md) · [指定帧验收](RESULT_FRAME_IDENTITY.md#agent-指定帧) |
 | 统一命令、审批与结果 | Host 实际接线模型预览、批准、编辑、冻结与提交，结果 broker 查输入快照和接受记录。可信杆／悬臂梁能查模型、诊断、走限定试验。 | 逐步让手动 GUI、CLI、SDK 和 Agent 通过同一受支持的 schema/服务；上下文失效、已关闭文档、双文档同名、旧批注、冲突和取消有负例。[应用服务](../../reference/APPLICATION_SERVICE.md) · [Host 实现](../../../src/fea/src/model_command_host.cpp) |
 | 通用流程规划 | 已有任务 DAG、条件和持久运行管理。现有 Python 任务目录主要绑定工作流配置／运行及几个结果操作，控制文档桥覆盖限定杆／梁拓扑。 | 扩展到同一可靠的几何→网格→材料／边界→研究→求解→结果→报告流程。每类能力绑定物理范围、操作目标和结构化失败。[任务计划](../../reference/TASK_PLANS.md) · [运行目录](../../../src/range-workflow/python/range_workflow/task_runtime.py) |
 | 残差驱动修复 | 有失败诊断、独立核验、守卫授权内的网格修复候选与复算。指定原生压电结果可提出半步长候选。物理差异、授权、预算与发布链已有实现。 | **限定验证。** 每条候选均需对应误差类别、证据、可比结果和停止条件。扩到目标加密、时间误差、间隙或材料模型的候选需分别建立误差模型和授权范围。[受限修复路线](../2026-11-07-residual-repair/README.md) · [受信 Agent 阶段](../2026-10-21-trusted-computation/plans/TRUSTED_COMPUTATION_AGENT_PLAN.md) |

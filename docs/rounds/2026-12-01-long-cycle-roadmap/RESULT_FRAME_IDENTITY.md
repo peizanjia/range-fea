@@ -32,4 +32,12 @@ Linux Release 的模型操作、原生结果部件、Host 上下文、项目会�
 
 错工件、错摘要、缺失物理单元及未存储的面外剪应力会被拒绝。用户编辑物理 ID 后旧视口入口失效，迟到的应力回复不会覆盖新数量或新作业。QUAD9 的真实原生应力仍可查询和导出，当前渲染器无对应绘制路径，视口请求在打开文档前拒绝。选中带单元标量的已绘制单元使用轮廓高亮。[结果操作手册](../../reference/NATIVE_RESULTS.md)
 
-Linux Release 的模型操作、原生结果部件、Host 上下文、项目会话、结果 Broker 和结构求解器共 6 组 CTest 通过。本机证据位于 `artifacts/range-fea-roadmap-20261201/m1-1-element-result-identity/`。`contract.json` 保存实施前冻结的三份独立原生读回和容差，`gui-element-real.log`、`gui-element-widget.log` 和 `desktop-regression.junit.xml` 保存验收。此轮验证了 Linux 离屏的读回、视口状态与色标拾取。真实 OpenGL 窗口仍需检查填色、轮廓和不同视角。Agent 指定帧、压电端口和更广的应力坐标／单元矩阵另行复验。
+Linux Release 的模型操作、原生结果部件、Host 上下文、项目会话、结果 Broker 和结构求解器共 6 组 CTest 通过。本机证据位于 `artifacts/range-fea-roadmap-20261201/m1-1-element-result-identity/`。`contract.json` 保存实施前冻结的三份独立原生读回和容差，`gui-element-real.log`、`gui-element-widget.log` 和 `desktop-regression.junit.xml` 保存验收。此轮验证了 Linux 离屏的读回、视口状态与色标拾取。真实 OpenGL 窗口仍需检查填色、轮廓和不同视角。压电端口和更广的应力坐标／单元矩阵另行复验。
+
+## Agent 指定帧
+
+标准 Agent 的离线工具回放使用两个真实同名梁作业，核对节点 117 的第 12 帧及 A 作业的终帧。第 12 帧位于 0.15 s，A/B 的全局带符号 Uy 分别约为 −4.1643 mm 和 0 mm，A 的终帧位于 1.50 s，Uy 约为 +2.2922 mm。探针读取后保存 `displayArguments`，由 Host 校验两项摘要，打开独立结果文档并选中实际节点。错误工件、缺失记录和任何一个错摘要会拒绝，原有的终帧调用仍可用。[标准 Agent 回归](../../../src/fea/tests/tst_agent_task_runner.cpp)
+
+只读 Agent 使用两个静力热应力作业，任务开始后切换桌面选区。探针继续读到固定作业的 2 mm 位移与 −160 MPa 局部 σzz，其他作业拒绝。只读任务无法打开结果文档，原始文档修订失效时停止返回旧结果。孤立节点保留原生数值，Host 在打开文档前拒绝对应的视口请求。Agent 精确探针回传选中帧及其来源，其他记录按目录分页查询。[只读 Agent 回归](../../../src/fea/tests/tst_agent_readonly_runner.cpp)
+
+Linux Release 的标准 Agent、只读 Agent、观察边界、Host 上下文、桌面模型操作和原生结果部件共 6 组 CTest 通过。单配置构建使用临时链接提供与安装布局一致的原生程序位置。依赖 Windows 容器进程的网格生成及接受用例继续由 Windows 运行。本机验收保存在 `artifacts/range-fea-roadmap-20261201/m1-1-agent-frame/`，包括冻结合同、离线工具回放日志和 CTest 收据。桌面验证覆盖离屏结果文档、模型状态和拾取。真实 OpenGL 窗口与压电端口的空间结果仍需独立验收。

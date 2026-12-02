@@ -72,6 +72,7 @@ Host 外层请求精确为 `{"apiVersion":"range.host/v1","requestId":"...","ope
 - `command.execute` 的参数精确为 `{previewId,idempotencyKey}`。重试同一预览必须复用幂等键；不同 preview 不能复用旧键。预览与操作缓存只在当前 host session 内有效。
 - `operation.query` 查当前 Host 内存中的 `operationId`，不是 job query 或跨重启审计恢复。
 - `native.jobs.query({offset,limit})` 与 `native.job.query({jobId})` 读当前 SolverManager 注册 job；`native.result.open({jobId,expectedSHA})` 只对成功、readback complete 且 SHA 已核验的结果文件创建/复用独立 GUI 文档，不覆盖源文档。
+- 指定结果帧时，先用 `native_result_query` 的 `catalog` 找实际存储的记录，再以 `nodal` 或 `element` 查询。用响应的 `displayArguments` 原样调用 `native_result_display`，它会核对该记录及两项摘要。只读任务可查询任务开始时固定的作业，并由标准任务或桌面用户打开视口。[参数和示例](NATIVE_RESULTS.md)
 - 原生 progress 是 `range.native-progress/v1` 的阶段/比例事件，不是位移/力曲线，也不是求解成功证据。运行进度只读；求解结果需要看最终 job 及已核验 artifact。
 - `events.read({afterEventSeq,limit})` 读取当前 Host 有界内存事件环；`resyncRequired=true` 时重新取上下文。它不是持久审计日志。
 

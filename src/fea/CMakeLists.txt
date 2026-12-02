@@ -751,6 +751,8 @@ if(RANGE_BUILD_TESTS)
         tests/tst_model_commit_recovery.cpp)
     if(RANGE_ENABLE_AGENT)
         set_source_files_properties(tests/tst_agent_task_runner.cpp PROPERTIES COMPILE_DEFINITIONS
+            "RANGE_AGENT_NATIVE_SOLVER=\"$<TARGET_FILE:fea-solver>\";RANGE_M11_RESULT_FIXTURE=\"$<TARGET_FILE:range-workflow-native-import-fixture>\"")
+        set_source_files_properties(tests/tst_agent_readonly_runner.cpp PROPERTIES COMPILE_DEFINITIONS
             "RANGE_AGENT_NATIVE_SOLVER=\"$<TARGET_FILE:fea-solver>\"")
         list(APPEND _fea_lifecycle_test_sources
             tests/tst_agent_task_runner.cpp tests/tst_agent_readonly_runner.cpp
@@ -926,7 +928,7 @@ if(RANGE_BUILD_TESTS)
     endif()
     set(_fea_lifecycle_environment_tests tst_gui_model_lifecycle tst_gui_host_context tst_solver_snapshot tst_extension_widget tst_project_session tst_native_job_registry tst_gui_model_operations)
     if(RANGE_ENABLE_AGENT)
-        list(APPEND _fea_lifecycle_environment_tests tst_agent_task_runner tst_agent_event_view tst_agent_conversation_widget)
+        list(APPEND _fea_lifecycle_environment_tests tst_agent_task_runner tst_agent_readonly_runner tst_agent_event_view tst_agent_conversation_widget)
     endif()
     set_tests_properties(${_fea_lifecycle_environment_tests} PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins;QT_FORCE_STDERR_LOGGING=1"
