@@ -61,6 +61,8 @@ produced 为当前 job 产生；reused-history 保留原 job/source/runtime、�
 
 读取从 `accepted.json` 开始，沿 `previous` 查到序号 0。新点的 MODEL 读回通过后才更新接受指针。续算逐点复核链与摘要，并重建末点和直接前驱的力学状态。路径查询使用无量纲弧长坐标。GUI 结果目录接入前，可单独打开已登记的点 MODEL 查看云图。
 
+应用库 `RNativeResultBroker` 可为到达冻结目标的运行发布 `native-static-continuation.manifest.json`。作业提交方提供预置运行 ID、输入快照摘要和求解器可执行文件摘要。发布前从冻结模型恢复每个检查点，核对上一点、弧长、带符号载荷因子、平衡残差和 MODEL 的机械场。目录分页返回序号、坐标和点／MODEL 摘要，指定点读取同时核对作业、清单和这两份工件。运行回执、检查点和 MODEL 有合计 1 GiB 的读取上限，每页最多 200 点。
+
 ## GUI、SDK、扩展
 
 Workflow FE output 展示实际 active/passive 幀；Document FE output 展示普通文档作业。曲线、表格、summary、冻结 CSV 使用同一 broker。CSV 每行保留身份、单位、范围、来源及逐幀 origin/historyProof，分页后的历史不丢来源。

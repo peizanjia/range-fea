@@ -284,7 +284,7 @@ endif()
 qt_add_executable(tst_static_continuation_cli tst_static_continuation_cli.cpp)
 target_include_directories(tst_static_continuation_cli PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../range-solver-lib/tests")
-target_link_libraries(tst_static_continuation_cli PRIVATE range-solver-lib Qt6::Test)
+target_link_libraries(tst_static_continuation_cli PRIVATE range-application-lib range-solver-lib Qt6::Test)
 target_compile_definitions(tst_static_continuation_cli PRIVATE
     RANGE_FEA_SOLVER_EXECUTABLE="$<TARGET_FILE:fea-solver>"
     RANGE_MODEL_COMMAND_EXECUTABLE="$<TARGET_FILE:range-model-command>")

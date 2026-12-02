@@ -54,6 +54,7 @@ void MainTask::run()
         validOptions.append(RArgumentOption("linear-model-output",RArgumentOption::Path,QVariant(),"Export Stage-9 SI working-point M/C/K and force/sensor matrices to JSON",RArgumentOption::Optional,false));
         validOptions.append(RArgumentOption("continuation-output",RArgumentOption::Path,QVariant(),"Run native static continuation and publish accepted states in this directory",RArgumentOption::Optional,false));
         validOptions.append(RArgumentOption("continuation-resume",RArgumentOption::Switch,QVariant(),"Resume native static continuation from --continuation-output",RArgumentOption::Optional,false));
+        validOptions.append(RArgumentOption("continuation-run-id",RArgumentOption::String,QVariant(),"Bind static continuation to an expected 32-digit lowercase hexadecimal run ID",RArgumentOption::Optional,false));
         validOptions.append(RArgumentOption("continuation-stop-after",RArgumentOption::String,QVariant(),"Stop after 0..10000 accepted static continuation steps",RArgumentOption::Optional,false));
         validOptions.append(RArgumentOption("continuation-max-corrections",RArgumentOption::String,QVariant(),"Override native static continuation correction limit with 1..1000",RArgumentOption::Optional,false));
         validOptions.append(RArgumentOption("typed-steps",RArgumentOption::Integer,QVariant(),"Run 1..1000 quasistatic typed cable/piezo control steps from a .sfec bundle",RArgumentOption::Optional,false));
@@ -132,7 +133,7 @@ void MainTask::run()
             }
         }
         const bool continuationRequested = argumentsParser.isSet("continuation-output");
-        for (const auto *option : {"continuation-resume","continuation-stop-after","continuation-max-corrections"})
+        for (const auto *option : {"continuation-resume","continuation-stop-after","continuation-max-corrections","continuation-run-id"})
             if (argumentsParser.isSet(option) && !continuationRequested)
                 throw RError(RError::Type::InvalidInput,R_ERROR_REF,
                              "Static continuation options require --continuation-output.");
@@ -183,12 +184,15 @@ void MainTask::run()
             };
             const auto stopAfter = boundedOption("continuation-stop-after",0,10000);
             const auto correctionLimit = boundedOption("continuation-max-corrections",1,1000);
+            std::optional<QString> expectedRunId;
+            if (argumentsParser.isSet("continuation-run-id"))
+                expectedRunId = argumentsParser.getValue("continuation-run-id").toString();
             RParallelExecutionConfig policy;
             policy.setMode(RParallelExecutionMode::SerialDeterministic);
             RParallelExecutionContext execution(policy);
             runStaticContinuation(argumentsParser.getValue("file").toString(),
                                   argumentsParser.getValue("continuation-output").toString(),
-                                  stopAfter,correctionLimit,argumentsParser.isSet("continuation-resume"));
+                                  stopAfter,correctionLimit,argumentsParser.isSet("continuation-resume"),expectedRunId);
             application->exit(0);
             return;
         }

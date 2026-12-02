@@ -137,21 +137,7 @@ void verifyModel(const QString &path, const QString &sha, const RStructuralStati
     const auto saved = readModel(path,sha);
     require(settingsRecord(saved.getProblemSetup().getStructuralStaticContinuationSetup()) == settingsRecord(settings),
             QStringLiteral("Accepted continuation MODEL has different study settings"));
-    const auto expected = run.resultModel(saved);
-    const auto mismatch = QStringLiteral("Accepted continuation MODEL fields differ from its checkpoint");
-    require(saved.getNVariables() == expected.getNVariables(),mismatch);
-    for (uint index = 0; index < expected.getNVariables(); ++index)
-    {
-        const auto &want = expected.getVariable(index);
-        const uint position = saved.findVariable(want.getType());
-        require(position != RConstants::eod,mismatch);
-        const auto &got = saved.getVariable(position);
-        require(got.getApplyType() == want.getApplyType() && got.getUnits() == want.getUnits()
-                && got.getNVectors() == want.getNVectors() && got.getNValues() == want.getNValues(),mismatch);
-        for (uint component = 0; component < want.getNVectors(); ++component)
-            for (uint row = 0; row < want.getNValues(); ++row)
-                require(got.getValue(component,row) == want.getValue(component,row),mismatch);
-    }
+    run.verifyResultModel(saved);
 }
 
 QJsonObject publishPoint(const QDir &output, const QDir &points, const QJsonObject &context,
@@ -243,8 +229,12 @@ void restorePoint(const SavedPoint &point, const QJsonObject &context,
 }
 
 void runStaticContinuation(const QString &modelPath, const QString &outputDirectory,
-                           std::optional<uint> stopAfter, std::optional<uint> correctionLimit, bool resume)
+                           std::optional<uint> stopAfter, std::optional<uint> correctionLimit, bool resume,
+                           const std::optional<QString> &expectedRunId)
 {
+    static const QRegularExpression idPattern(QStringLiteral("\\A[0-9a-f]{32}\\z"));
+    require(!expectedRunId || idPattern.match(*expectedRunId).hasMatch(),
+            QStringLiteral("Expected continuation run ID must contain 32 lowercase hexadecimal digits"));
     const QFileInfo input(modelPath);
     const QString sourcePath = input.canonicalFilePath();
     require(!sourcePath.isEmpty() && input.isFile()
@@ -304,13 +294,16 @@ void runStaticContinuation(const QString &modelPath, const QString &outputDirect
     const QString contextPath = output.filePath(QStringLiteral("run.json"));
     const QDir points(output.filePath(QStringLiteral("points")));
     const auto oldContext = resume ? readRecord(contextPath) : QJsonObject{};
-    const QString runId = resume ? oldContext.value("runId").toString() : uniqueId();
+    QString runId = oldContext.value("runId").toString();
+    if (!resume)
+        runId = expectedRunId ? *expectedRunId : uniqueId();
+    require(!expectedRunId || runId == *expectedRunId,
+            QStringLiteral("Continuation run ID differs from the expected job identity"));
     const QJsonObject context{{"schema",runSchema}, {"runId",runId}, {"sourceFile",sourceFile},
                               {"sourceSha256",sourceSha}, {"runtimeSha256",runtimeSha}, {"settings",settingsRecord(settings)}};
     QJsonObject pointer;
     if (resume)
     {
-        static const QRegularExpression idPattern(QStringLiteral("\\A[0-9a-f]{32}\\z"));
         const QFileInfo pointsInfo(points.absolutePath());
         require(idPattern.match(runId).hasMatch() && oldContext == context && pointsInfo.isDir() && !pointsInfo.isSymLink(),
                 QStringLiteral("Continuation run source, runtime, or settings differ from the frozen identity"));

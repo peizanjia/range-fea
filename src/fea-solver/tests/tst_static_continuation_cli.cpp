@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -12,6 +13,7 @@
 
 #include <rbl_error.h>
 #include <rml_model.h>
+#include "rnative_result_broker.h"
 #include "rsolver.h"
 #include "rstructural_truss_arc_length.h"
 #include "stage9_test_models.h"
@@ -31,6 +33,13 @@ QByteArray bytes(const QString &path)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return {};
     return file.readAll();
+}
+
+bool writeBytes(const QString &path, const QByteArray &contents)
+{
+    QFile file(path);
+    return !contents.isEmpty() && file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+           file.write(contents) == contents.size();
 }
 
 QString digest(const QByteArray &data)
@@ -83,6 +92,16 @@ QJsonObject settings(int increments)
     return {{"enabled",true},{"unitSI",true},{"displacementScaleM",rise},
             {"arcIncrement",.02},{"normalizedTolerance",5e-13},
             {"acceptedIncrements",increments},{"maximumCorrections",12}};
+}
+
+QJsonObject jobProvenance(const QString &jobId, const QString &sourceHash)
+{
+    return {{"jobId",jobId}, {"proofScope","solver-and-declared-controller-runtime/v1"},
+        {"sourceRuntimeStamp",QJsonObject{{"documentId","source-document"},{"revision","1"}}},
+        {"sourceSnapshotRef",QJsonObject{{"projectId","same-project"},{"sourceRevision","1"}}},
+        {"inputSnapshotSha256",sourceHash}, {"inputPackageSha256",digest("same-package")},
+        {"runtime",QJsonObject{{"scope","native-solver-build/v1"},{"fingerprintSha256",digest("runtime-description")}}},
+        {"control",QJsonObject{{"enabled",false},{"controllerId",""},{"controllerVersionSha256",""}}}};
 }
 
 struct ProcessResult
@@ -314,8 +333,13 @@ void TestStaticContinuationCli::continuation()
     QCOMPARE(digest(bytes(seed)),seedHash);
     QVERIFY(!bytes(source).isEmpty());
     const auto sourceHash = digest(bytes(source));
+    const auto solverHash = digest(bytes(QStringLiteral(RANGE_FEA_SOLVER_EXECUTABLE)));
     const QString full = directory.filePath("full");
     const QString split = directory.filePath("split");
+    const QString fullId = QStringLiteral("1045c0454c1a483299a9eec3a86f9908");
+    const QString splitId = QStringLiteral("dc54a4bc392042f58253eb45166dd1fc");
+    const QString fullJob = QStringLiteral("same-model-full-job");
+    const QString splitJob = QStringLiteral("same-model-split-job");
     QVERIFY(QDir().mkdir(full));
     auto result = solve(seed,full,directory.path());
     QVERIFY2(result.completed && !result.success,qPrintable(result.diagnostic));
@@ -324,8 +348,13 @@ void TestStaticContinuationCli::continuation()
     QVERIFY2(result.completed && !result.success,qPrintable(result.diagnostic));
     QVERIFY2(result.diagnostic.contains("--continuation-output"),qPrintable(result.diagnostic));
     QCOMPARE(digest(bytes(source)),sourceHash);
-    result = solve(source,full,directory.path());
+    result = solve(source,full,directory.path(),{"--continuation-run-id=invalid"});
+    QVERIFY2(result.completed && !result.success,qPrintable(result.diagnostic));
+    QVERIFY2(result.diagnostic.contains("32 lowercase hexadecimal digits"),qPrintable(result.diagnostic));
+    QVERIFY(QDir(full).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot));
+    result = solve(source,full,directory.path(),{"--continuation-run-id="+fullId});
     QVERIFY2(result.success,qPrintable(result.diagnostic));
+    QCOMPARE(object(QDir(full).filePath("run.json")).value("runId").toString(),fullId);
     Trace uninterrupted;
     verifyTrace(full,source,target,rightEA,uninterrupted);
     QCOMPARE(uninterrupted.points.size(),std::size_t(target+1));
@@ -335,14 +364,24 @@ void TestStaticContinuationCli::continuation()
     QCOMPARE(folds,2);
     QVERIFY(-rise*uninterrupted.points.back().coordinates[1] >= 2.*rise);
 
-    result = solve(source,split,directory.path(),{"--continuation-stop-after="+QString::number(beforeFold)});
+    result = solve(source,split,directory.path(),{"--continuation-stop-after="+QString::number(beforeFold),
+        "--continuation-run-id="+splitId});
     QVERIFY2(result.success,qPrintable(result.diagnostic));
+    QCOMPARE(object(QDir(split).filePath("run.json")).value("runId").toString(),splitId);
     Trace prefix;
     verifyTrace(split,source,beforeFold,rightEA,prefix);
     QCOMPARE(prefix.checkpoints.size(),std::size_t(beforeFold+1));
     const QString latest = QDir(split).filePath("accepted.json");
     const auto retained = bytes(latest);
     const auto retainedRun = bytes(QDir(split).filePath("run.json"));
+    const auto incomplete = RNativeResultBroker::publishStaticContinuation(
+        split,jobProvenance(splitJob,sourceHash),splitId,solverHash);
+    QVERIFY(!incomplete.valid);
+    QCOMPARE(incomplete.code,QString("STATIC_CONTINUATION_INCOMPLETE"));
+    result = solve(source,split,directory.path(),{"--continuation-resume","--continuation-run-id="+fullId});
+    QVERIFY2(result.completed && !result.success,qPrintable(result.diagnostic));
+    QVERIFY2(result.diagnostic.contains("differs from the expected job identity"),qPrintable(result.diagnostic));
+    QCOMPARE(bytes(latest),retained);
     result = solve(source,split,directory.path(),{"--continuation-resume",
         "--continuation-stop-after="+QString::number(beforeFold+1),"--continuation-max-corrections=1"});
     QVERIFY2(result.completed && !result.success,qPrintable(result.diagnostic));
@@ -353,7 +392,7 @@ void TestStaticContinuationCli::continuation()
     verifyTrace(split,source,beforeFold,rightEA,afterFailure);
     QCOMPARE(afterFailure.checkpoints,prefix.checkpoints);
 
-    result = solve(source,split,directory.path(),{"--continuation-resume"});
+    result = solve(source,split,directory.path(),{"--continuation-resume","--continuation-run-id="+splitId});
     QVERIFY2(result.success,qPrintable(result.diagnostic));
     Trace resumed;
     verifyTrace(split,source,target,rightEA,resumed);
@@ -361,6 +400,120 @@ void TestStaticContinuationCli::continuation()
     QCOMPARE(digest(bytes(source)),sourceHash);
     QCOMPARE(digest(bytes(seed)),seedHash);
     QCOMPARE(bytes(parameters),parameterBytes);
+
+    const auto switched = RNativeResultBroker::publishStaticContinuation(
+        split,jobProvenance(fullJob,sourceHash),fullId,solverHash);
+    QVERIFY(!switched.valid);
+    QCOMPARE(switched.code,QString("STATIC_CONTINUATION_JOB_MISMATCH"));
+    const auto wrongRuntime = RNativeResultBroker::publishStaticContinuation(
+        full,jobProvenance(fullJob,sourceHash),fullId,digest("other-executable"));
+    QVERIFY(!wrongRuntime.valid);
+    QCOMPARE(wrongRuntime.code,QString("STATIC_CONTINUATION_JOB_MISMATCH"));
+
+    const QString fullCursorPath = QDir(full).filePath("accepted.json");
+    const auto fullCursorBytes = bytes(fullCursorPath);
+    const auto fullCursor = object(fullCursorPath);
+    const QDir fullPoints(QDir(full).filePath("points"));
+    const QDir terminalDir(fullPoints.filePath(fullCursor.value("pointDirectory").toString()));
+    const QString terminalReceiptPath = terminalDir.filePath("point.json");
+    const auto terminalReceiptBytes = bytes(terminalReceiptPath);
+    const auto terminalReceipt = object(terminalReceiptPath);
+    auto installRehashedReceipt = [&](const QJsonObject &replacement)
+    {
+        const auto replacementBytes = QJsonDocument(replacement).toJson(QJsonDocument::Compact);
+        auto replacementCursor = fullCursor;
+        replacementCursor["pointSha256"] = digest(replacementBytes);
+        return writeBytes(terminalReceiptPath,replacementBytes) &&
+               writeBytes(fullCursorPath,QJsonDocument(replacementCursor).toJson(QJsonDocument::Compact));
+    };
+    auto alteredReceipt = terminalReceipt;
+    alteredReceipt["loadFactor"] = terminalReceipt.value("loadFactor").toDouble()+1.0;
+    QVERIFY(installRehashedReceipt(alteredReceipt));
+    const auto alteredLoad = RNativeResultBroker::publishStaticContinuation(
+        full,jobProvenance(fullJob,sourceHash),fullId,solverHash);
+    QVERIFY(!alteredLoad.valid);
+    QCOMPARE(alteredLoad.code,QString("STATIC_CONTINUATION_CERTIFICATION_FAILED"));
+
+    const QString terminalModelPath = terminalDir.filePath("model.rbm");
+    const auto terminalModelBytes = bytes(terminalModelPath);
+    const auto previousDir = terminalReceipt.value("previous").toObject().value("pointDirectory").toString();
+    const auto previousModelBytes = bytes(fullPoints.filePath(previousDir+"/model.rbm"));
+    QVERIFY(writeBytes(terminalModelPath,previousModelBytes));
+    alteredReceipt = terminalReceipt;
+    alteredReceipt["modelSha256"] = digest(previousModelBytes);
+    QVERIFY(installRehashedReceipt(alteredReceipt));
+    const auto alteredModel = RNativeResultBroker::publishStaticContinuation(
+        full,jobProvenance(fullJob,sourceHash),fullId,solverHash);
+    QVERIFY(!alteredModel.valid);
+    QCOMPARE(alteredModel.code,QString("STATIC_CONTINUATION_CERTIFICATION_FAILED"));
+    QVERIFY(writeBytes(terminalModelPath,terminalModelBytes));
+    QVERIFY(writeBytes(terminalReceiptPath,terminalReceiptBytes));
+    QVERIFY(writeBytes(fullCursorPath,fullCursorBytes));
+
+    const auto fullManifest = RNativeResultBroker::publishStaticContinuation(
+        full,jobProvenance(fullJob,sourceHash),fullId,solverHash);
+    QVERIFY2(fullManifest.valid,qPrintable(fullManifest.code+" "+fullManifest.message));
+    const auto splitManifest = RNativeResultBroker::publishStaticContinuation(
+        split,jobProvenance(splitJob,sourceHash),splitId,solverHash);
+    QVERIFY2(splitManifest.valid,qPrintable(splitManifest.code+" "+splitManifest.message));
+    QVERIFY(fullManifest.artifactId != splitManifest.artifactId);
+    QCOMPARE(fullManifest.manifest.value("sourceSnapshotRef"),splitManifest.manifest.value("sourceSnapshotRef"));
+    QCOMPARE(fullManifest.manifest.value("jobId").toString(),fullJob);
+    QCOMPARE(fullManifest.manifest.value("targetSequence").toInt(),target);
+    const auto repeated = RNativeResultBroker::publishStaticContinuation(
+        full,jobProvenance(fullJob,sourceHash),fullId,solverHash);
+    QVERIFY(!repeated.valid);
+    QCOMPARE(repeated.code,QString("MANIFEST_ALREADY_PUBLISHED"));
+
+    const auto page = RNativeResultBroker::queryStaticContinuation(
+        fullManifest.manifestPath,fullManifest.manifestSha256,fullJob,0,target+1);
+    QVERIFY2(page.value("valid").toBool(),qPrintable(QString::fromUtf8(QJsonDocument(page).toJson())));
+    QCOMPARE(page.value("coordinate").toObject().value("unit").toString(),QString("1"));
+    QCOMPARE(page.value("analysisType").toString(),QString("static-continuation"));
+    QCOMPARE(page.value("artifactId").toString(),fullManifest.artifactId);
+    QVERIFY(!page.contains("timeS") && !page.contains("sourcePath"));
+    QCOMPARE(page.value("total").toInt(),target+1);
+    const auto entries = page.value("points").toArray();
+    QCOMPARE(entries.size(),target+1);
+    for (int index=0;index<=target;++index)
+    {
+        const auto point = entries[index].toObject();
+        const auto &baseline = uninterrupted.points[index];
+        QCOMPARE(point.value("sequence").toInt(-1),index);
+        QCOMPARE(point.value("arcLength").toDouble(-1),baseline.arcLength);
+        QCOMPARE(point.value("loadFactor").toDouble(),baseline.coordinates.back());
+        QVERIFY(!point.contains("timeS") && !point.contains("modelPath"));
+    }
+    const auto middlePage = RNativeResultBroker::queryStaticContinuation(
+        fullManifest.manifestPath,fullManifest.manifestSha256,fullJob,beforeFold,1);
+    QVERIFY(middlePage.value("hasMore").toBool());
+    QCOMPARE(middlePage.value("points").toArray(),QJsonArray{entries[beforeFold]});
+    const auto wrongJob = RNativeResultBroker::queryStaticContinuation(
+        fullManifest.manifestPath,fullManifest.manifestSha256,splitJob,0,1);
+    QVERIFY(!wrongJob.value("valid").toBool());
+    QCOMPARE(wrongJob.value("code").toString(),QString("STATIC_CONTINUATION_JOB_MISMATCH"));
+    const auto wrongManifest = RNativeResultBroker::queryStaticContinuation(
+        fullManifest.manifestPath,splitManifest.manifestSha256,fullJob,0,1);
+    QVERIFY(!wrongManifest.value("valid").toBool());
+    QCOMPARE(wrongManifest.value("code").toString(),QString("STATIC_CONTINUATION_DIGEST_MISMATCH"));
+
+    const auto pointRef = entries[beforeFold].toObject();
+    const auto pointSha = pointRef.value("pointSha256").toString();
+    const auto modelSha = pointRef.value("modelSha256").toString();
+    const auto point = RNativeResultBroker::readStaticContinuationPoint(
+        fullManifest.manifestPath,fullManifest.manifestSha256,fullJob,beforeFold,pointSha,modelSha);
+    QVERIFY2(point.valid,qPrintable(point.code+" "+point.message));
+    QVERIFY(point.model);
+    QCOMPARE(point.point,pointRef);
+    QCOMPARE(point.artifactId,fullManifest.artifactId);
+    const uint displacement = point.model->findVariable(R_VARIABLE_DISPLACEMENT);
+    QVERIFY(displacement != RConstants::eod);
+    QCOMPARE(point.model->getVariable(displacement).getValue(1,2),
+             rise*uninterrupted.points[beforeFold].coordinates[1]);
+    const auto wrongPoint = RNativeResultBroker::readStaticContinuationPoint(
+        splitManifest.manifestPath,splitManifest.manifestSha256,splitJob,beforeFold,pointSha,modelSha);
+    QVERIFY(!wrongPoint.valid && !wrongPoint.model);
+    QCOMPARE(wrongPoint.code,QString("STATIC_CONTINUATION_POINT_MISMATCH"));
 
     const auto finalPointer = bytes(latest);
     RModel changedModel;
@@ -377,15 +530,20 @@ void TestStaticContinuationCli::continuation()
     const QString sealedPoint = points.filePath(oldest.front());
     const QString removed = directory.filePath("removed-accepted-point");
     QVERIFY(QDir().rename(sealedPoint,removed));
+    const QString orphan = QStringLiteral("00001-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+    QVERIFY(points.mkdir(orphan));
     result = solve(source,split,directory.path(),{"--continuation-resume"});
     QVERIFY2(result.completed && !result.success,qPrintable(result.diagnostic));
     QVERIFY2(result.diagnostic.contains("Invalid accepted continuation directory"),qPrintable(result.diagnostic));
     QCOMPARE(bytes(latest),finalPointer);
+    const auto incompleteHistory = RNativeResultBroker::queryStaticContinuation(
+        splitManifest.manifestPath,splitManifest.manifestSha256,splitJob,beforeFold,1);
+    QVERIFY(!incompleteHistory.value("valid").toBool());
     QVERIFY(QDir().rename(removed,sealedPoint));
 
     // A corrupted accepted checkpoint must be denied before a new publication.
-    const auto point = object(latest);
-    const QString checkpoint = QDir(split).filePath("points/"+point.value("pointDirectory").toString()+"/accepted.arc");
+    const auto finalReceipt = object(latest);
+    const QString checkpoint = QDir(split).filePath("points/"+finalReceipt.value("pointDirectory").toString()+"/accepted.arc");
     QFile corrupt(checkpoint);
     QVERIFY(corrupt.open(QIODevice::ReadWrite));
     const qint64 corruptOffset = corrupt.size()/2;
@@ -400,6 +558,10 @@ void TestStaticContinuationCli::continuation()
     QVERIFY2(result.completed && !result.success,qPrintable(result.diagnostic));
     QCOMPARE(bytes(latest),finalPointer);
     QCOMPARE(digest(bytes(source)),sourceHash);
+    const auto corruptHistory = RNativeResultBroker::queryStaticContinuation(
+        splitManifest.manifestPath,splitManifest.manifestSha256,splitJob,0,1);
+    QVERIFY(!corruptHistory.value("valid").toBool());
+    QCOMPARE(corruptHistory.value("code").toString(),QString("STATIC_CONTINUATION_DIGEST_MISMATCH"));
 }
 
 QTEST_GUILESS_MAIN(TestStaticContinuationCli)

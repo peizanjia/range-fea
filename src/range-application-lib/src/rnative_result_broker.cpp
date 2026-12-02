@@ -1,6 +1,7 @@
 #include "rnative_result_broker.h"
 #include "piezo_result_series.h"
 #include "piezo_runtime_identity.h"
+#include <rstructural_truss_arc_length.h>
 #include <rstructural_truss_native_run.h>
 #include <map>
 #include <memory>
@@ -742,12 +743,7 @@ struct ModelInfo
     bool nativeMixed=false;
 };
 
-ModelInfo inspectModel(const QString &path,
-                       int expectedRecordNo,
-                       const Provenance &provenance,
-                       bool verifyPersistedFrame,
-                       RModel *parsedModel = nullptr,
-                       const QString &expectedFileSha = QString())
+QString readNativeModelSnapshot(const QString &path, const QString &expectedFileSha, RModel &model)
 {
     QFile sourceFile(path);
     if (!sourceFile.open(QIODevice::ReadOnly))
@@ -811,8 +807,6 @@ ModelInfo inspectModel(const QString &path,
         fail(QStringLiteral("NUMBERED_RECORD_NOT_MODEL"),
              QStringLiteral("Every numbered result record must be a raw MODEL, never a LINK."));
 
-    RModel temporaryModel;
-    RModel &model = parsedModel ? *parsedModel : temporaryModel;
     try
     {
         ProfileTimer timing(ProfileModelRead);
@@ -832,7 +826,22 @@ ModelInfo inspectModel(const QString &path,
     if (hashFile(path, MaxFrameBytes, QStringLiteral("INVALID_NATIVE_FILE")) != beforeSha)
         fail(QStringLiteral("RESULT_CHANGED_DURING_READ"),
              QStringLiteral("A native MODEL changed while the broker was reading it."));
+    return beforeSha;
+}
 
+ModelInfo inspectModel(const QString &path,
+                       int expectedRecordNo,
+                       const Provenance &provenance,
+                       bool verifyPersistedFrame,
+                       RModel *parsedModel = nullptr,
+                       const QString &expectedFileSha = QString())
+{
+    RModel temporaryModel;
+    RModel &model = parsedModel ? *parsedModel : temporaryModel;
+    const QString beforeSha = readNativeModelSnapshot(path, expectedFileSha, model);
+    if (model.getProblemSetup().getStructuralStaticContinuationSetup().enabled)
+        fail(QStringLiteral("UNSUPPORTED_ANALYSIS_MODE"),
+             QStringLiteral("Static continuation requires its dedicated result manifest."));
     const RProblemTypeMask taskTypes = model.getProblemTaskTree().getProblemTypeMask();
     const RStructuralDynamicsSetup &dynamics = model.getProblemSetup().getStructuralDynamicsSetup();
     const RStructuralControlSetup &control = model.getProblemSetup().getStructuralControlSetup();
@@ -2120,6 +2129,261 @@ QJsonObject failureJson(const QString &code, const QString &message)
                        {QStringLiteral("message"), message}};
 }
 
+const QString continuationManifestName = QStringLiteral("native-static-continuation.manifest.json");
+const QString continuationManifestSchema = QStringLiteral("range.native-static-continuation/v1");
+const QString continuationInvalid = QStringLiteral("INVALID_STATIC_CONTINUATION");
+const QString continuationDigestMismatch = QStringLiteral("STATIC_CONTINUATION_DIGEST_MISMATCH");
+constexpr qint64 maxContinuationReceiptBytes = 65536;
+constexpr qint64 maxContinuationCheckpointBytes = 8192;
+constexpr qint64 maxContinuationVerifiedBytes = 1024LL * 1024 * 1024;
+constexpr int maxContinuationIncrements = 10000;
+
+bool isContinuationId(const QString &id)
+{
+    static const QRegularExpression pattern(QStringLiteral("\\A[0-9a-f]{32}\\z"));
+    return pattern.match(id).hasMatch();
+}
+
+QString continuationArtifactId(const QString &jobId, const QString &runId, const QString &packageSha256)
+{
+    const QByteArray seed = continuationManifestSchema.toUtf8() + '\n' + jobId.toUtf8() + '\n' +
+                           runId.toLatin1() + '\n' + packageSha256.toLatin1();
+    return QStringLiteral("artifact-") + digestBytes(seed).left(32);
+}
+
+struct ContinuationReceipt
+{
+    QJsonObject json;
+    QString sha256;
+    qint64 bytes = 0;
+};
+
+ContinuationReceipt readContinuationReceipt(const QString &path, qint64 maximumBytes,
+                                              const QString &expectedSha256)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.size() <= 0 || file.size() > maximumBytes)
+        fail(continuationInvalid, QStringLiteral("A static continuation receipt is unreadable or exceeds its byte limit."));
+    const QByteArray bytes = file.read(maximumBytes + 1);
+    if (bytes.isEmpty() || bytes.size() > maximumBytes || !file.atEnd() || file.error() != QFile::NoError)
+        fail(continuationInvalid, QStringLiteral("A static continuation receipt changed size while being read."));
+    const QString sha256 = digestBytes(bytes);
+    if (!expectedSha256.isEmpty() && sha256 != expectedSha256)
+        fail(continuationDigestMismatch, QStringLiteral("A static continuation receipt differs from its registered digest."));
+    recordValidatedHash(path, sha256, maximumBytes);
+    const auto document = QJsonDocument::fromJson(bytes);
+    if (!document.isObject())
+        fail(continuationInvalid, QStringLiteral("A static continuation receipt must be a JSON object."));
+    return {document.object(), sha256, bytes.size()};
+}
+
+struct ContinuationPointFile
+{
+    QJsonObject point;
+    QString modelPath;
+    QString checkpointPath;
+    QString checkpointSha256;
+};
+
+struct ContinuationFiles
+{
+    QString contextSha256;
+    QString cursorSha256;
+    QString sourcePath;
+    QJsonObject settings;
+    QVector<ContinuationPointFile> points;
+};
+
+ContinuationFiles readContinuationFiles(const QString &root, const QString &runId,
+                                        const QString &sourceSha256, const QString &solverSha256,
+                                        const QString &expectedContextSha256 = {},
+                                        const QString &expectedCursorSha256 = {})
+{
+    const QDir directory(root);
+    const auto context = readContinuationReceipt(safeChildPath(root, directory.filePath("run.json"), continuationInvalid),
+                                                  maxContinuationReceiptBytes, expectedContextSha256);
+    const auto settings = context.json.value("settings").toObject();
+    const int finalSequence = settings.value("acceptedIncrements").toInt(-1);
+    const double increment = settings.value("arcIncrement").toDouble(-1.0);
+    const QString sourceName = context.json.value("sourceFile").toString();
+    if (context.json.size() != 6 || context.json.value("schema") != QJsonValue("range.static-continuation-run/v1") ||
+        context.json.value("runId") != QJsonValue(runId) || context.json.value("sourceSha256") != QJsonValue(sourceSha256) ||
+        context.json.value("runtimeSha256") != QJsonValue(solverSha256))
+        fail(QStringLiteral("STATIC_CONTINUATION_JOB_MISMATCH"),
+             QStringLiteral("The static run differs from the registered job, input or solver executable."));
+    if (settings.size() != 6 || settings.value("enabled") != QJsonValue(true) ||
+        finalSequence <= 0 || finalSequence > maxContinuationIncrements || !std::isfinite(increment) || increment <= 0.0 ||
+        (sourceName != QLatin1String("source.ram") && sourceName != QLatin1String("source.rbm")))
+        fail(continuationInvalid, QStringLiteral("The static run settings or frozen source file name are invalid."));
+
+    qint64 remainingBytes = maxContinuationVerifiedBytes - context.bytes;
+    const auto verifyFile = [&remainingBytes](const QString &path, qint64 maximum, const QString &expected)
+    {
+        const qint64 limit = std::min(remainingBytes, maximum);
+        const QFileInfo info(path);
+        if (info.size() <= 0)
+            fail(continuationInvalid, QStringLiteral("A static continuation file is empty."));
+        if (!isSha256(expected) || hashFile(path, limit, continuationInvalid) != expected)
+            fail(continuationDigestMismatch, QStringLiteral("A static continuation file differs from its registered digest."));
+        remainingBytes -= info.size();
+    };
+    const QString sourcePath = safeChildPath(root, directory.filePath(sourceName), continuationInvalid);
+    verifyFile(sourcePath, MaxFrameBytes, sourceSha256);
+    const QString pointsRoot = canonicalDirectory(directory.filePath("points"));
+    if (QFileInfo(pointsRoot).absolutePath() != root)
+        fail(continuationInvalid, QStringLiteral("The static points directory must be a direct child of the run."));
+    const auto cursor = readContinuationReceipt(safeChildPath(root, directory.filePath("accepted.json"), continuationInvalid),
+                                                 std::min(remainingBytes, maxContinuationReceiptBytes), expectedCursorSha256);
+    remainingBytes -= cursor.bytes;
+    if (cursor.json.value("sequence").toInt(-1) != finalSequence)
+        fail(QStringLiteral("STATIC_CONTINUATION_INCOMPLETE"), QStringLiteral("The accepted path did not reach the frozen target."));
+
+    ContinuationFiles result{context.sha256, cursor.sha256, sourcePath, settings,
+                             QVector<ContinuationPointFile>(finalSequence + 1)};
+    QJsonObject pointer = cursor.json;
+    double nextArcLength = 0.0;
+    for (int sequence = finalSequence; sequence >= 0; --sequence)
+    {
+        const QString receiptSha256 = pointer.value("pointSha256").toString();
+        const QString pointName = pointer.value("pointDirectory").toString();
+        const QString prefix = QStringLiteral("%1-").arg(sequence,5,10,QLatin1Char('0'));
+        if (pointer.size() != 5 || pointer.value("schema") != QJsonValue("range.static-continuation-latest/v1") ||
+            pointer.value("runId") != QJsonValue(runId) || pointer.value("sequence").toInt(-1) != sequence ||
+            !isSha256(receiptSha256) || !pointName.startsWith(prefix) || !isContinuationId(pointName.mid(prefix.size())))
+            fail(continuationInvalid, QStringLiteral("An accepted static pointer has invalid identity or sequence."));
+        const QString pointRoot = canonicalDirectory(QDir(pointsRoot).filePath(pointName));
+        if (QFileInfo(pointRoot).absolutePath() != pointsRoot)
+            fail(continuationInvalid, QStringLiteral("An accepted static directory must be a direct child of points."));
+        const QDir pointDirectory(pointRoot);
+        const auto receipt = readContinuationReceipt(safeChildPath(pointRoot, pointDirectory.filePath("point.json"), continuationInvalid),
+                                                      std::min(remainingBytes, maxContinuationReceiptBytes), receiptSha256);
+        remainingBytes -= receipt.bytes;
+        const auto &record = receipt.json;
+        const auto previous = record.value("previous");
+        const double arcLength = record.value("arcLength").toDouble(-1.0);
+        const double residual = record.value("equilibriumResidualN").toDouble(-1.0);
+        const int corrections = record.value("correctionIterations").toInt(-1);
+        if (record.size() != 13 || record.value("schema") != QJsonValue("range.static-continuation-point/v1") ||
+            record.value("sequence").toInt(-1) != sequence || record.value("runId") != QJsonValue(runId) ||
+            record.value("sourceSha256") != QJsonValue(sourceSha256) || record.value("runtimeSha256") != QJsonValue(solverSha256) ||
+            record.value("increment") != QJsonValue(sequence == 0 ? 0.0 : increment) ||
+            !std::isfinite(arcLength) || arcLength < 0.0 || !std::isfinite(residual) || residual < 0.0 ||
+            !record.value("loadFactor").isDouble() || !std::isfinite(record.value("loadFactor").toDouble()) ||
+            corrections < 0 || corrections > 1000 ||
+            (sequence == 0 ? (arcLength != 0.0 || record.value("loadFactor").toDouble() != 0.0 ||
+                              corrections != 0 || !previous.isNull())
+                           : (arcLength == 0.0 || !previous.isObject())) ||
+            (sequence < finalSequence && (arcLength >= nextArcLength || arcLength + increment != nextArcLength)))
+            fail(continuationInvalid, QStringLiteral("An accepted static point is inconsistent with the frozen run or its predecessor."));
+        const QString modelSha256 = record.value("modelSha256").toString();
+        const QString modelPath = safeChildPath(pointRoot, pointDirectory.filePath("model.rbm"), continuationInvalid);
+        const QString checkpointPath = safeChildPath(pointRoot, pointDirectory.filePath("accepted.arc"), continuationInvalid);
+        const QString checkpointSha256 = record.value("checkpointSha256").toString();
+        verifyFile(modelPath, MaxFrameBytes, modelSha256);
+        verifyFile(checkpointPath, maxContinuationCheckpointBytes, checkpointSha256);
+        result.points[sequence] = {{{"sequence", sequence}, {"arcLength", arcLength},
+            {"increment", record.value("increment")}, {"loadFactor", record.value("loadFactor")},
+            {"equilibriumResidualN", residual}, {"correctionIterations", corrections},
+            {"pointSha256", receiptSha256}, {"modelSha256", modelSha256}}, modelPath, checkpointPath, checkpointSha256};
+        nextArcLength = arcLength;
+        pointer = previous.toObject();
+    }
+    return result;
+}
+
+QJsonObject continuationSettings(const RStructuralStaticContinuationSetup &setup)
+{
+    return {{"enabled", setup.enabled}, {"displacementScaleM", setup.displacementScaleM},
+        {"arcIncrement", setup.arcIncrement}, {"normalizedTolerance", setup.normalizedTolerance},
+        {"acceptedIncrements", double(setup.acceptedIncrements)}, {"maximumCorrections", double(setup.maximumCorrections)}};
+}
+
+void readContinuationPointModel(const ContinuationPointFile &entry, const QJsonObject &settings, RModel &model)
+{
+    readNativeModelSnapshot(entry.modelPath, entry.point.value("modelSha256").toString(), model);
+    if (continuationSettings(model.getProblemSetup().getStructuralStaticContinuationSetup()) != settings ||
+        model.getProblemTaskTree().getProblemTypeMask() != R_PROBLEM_STRESS || model.getTimeSolver().getEnabled() ||
+        model.findVariable(R_VARIABLE_DISPLACEMENT) == RConstants::eod)
+        fail(continuationInvalid, QStringLiteral("The point MODEL lacks its static displacement field or frozen continuation setup."));
+}
+
+void certifyContinuationMechanics(const ContinuationFiles &files, const RModel &source)
+{
+    const QString errorCode = QStringLiteral("STATIC_CONTINUATION_CERTIFICATION_FAILED");
+    const auto &setup = source.getProblemSetup().getStructuralStaticContinuationSetup();
+    try
+    {
+        RStructuralTrussArcLength run(source, {setup.displacementScaleM, setup.normalizedTolerance});
+        for (const auto &entry : files.points)
+        {
+            QFile checkpoint(entry.checkpointPath);
+            if (!checkpoint.open(QIODevice::ReadOnly))
+                fail(errorCode, QStringLiteral("An accepted checkpoint could not be read for mechanical certification."));
+            const auto bytes = checkpoint.read(maxContinuationCheckpointBytes + 1);
+            if (bytes.isEmpty() || bytes.size() > maxContinuationCheckpointBytes || !checkpoint.atEnd() ||
+                checkpoint.error() != QFile::NoError || digestBytes(bytes) != entry.checkpointSha256)
+                fail(continuationDigestMismatch, QStringLiteral("An accepted checkpoint changed during mechanical certification."));
+            const auto before = run.accepted();
+            run.restore(bytes);
+            const auto &point = run.accepted();
+            if (entry.point.value("sequence") != QJsonValue(double(point.sequence)) ||
+                entry.point.value("arcLength") != QJsonValue(point.arcLength) ||
+                entry.point.value("increment") != QJsonValue(point.lastIncrement) ||
+                entry.point.value("loadFactor") != QJsonValue(point.coordinates.back()) ||
+                entry.point.value("equilibriumResidualN") != QJsonValue(point.equilibriumResidualN) ||
+                entry.point.value("correctionIterations") != QJsonValue(double(point.correctionIterations)) ||
+                (point.sequence > 0 && (before.sequence + 1 != point.sequence ||
+                    before.coordinates != point.previousCoordinates || before.tangent != point.previousTangent ||
+                    before.arcLength + point.lastIncrement != point.arcLength)))
+                fail(errorCode, QStringLiteral("An accepted path receipt differs from its mechanical checkpoint or predecessor."));
+            RModel model;
+            readContinuationPointModel(entry, files.settings, model);
+            run.verifyResultModel(model);
+        }
+    }
+    catch (const BrokerFailure &) { throw; }
+    catch (...)
+    {
+        fail(errorCode, QStringLiteral("An accepted static checkpoint or MODEL failed mechanical certification."));
+    }
+}
+
+struct LoadedContinuation
+{
+    QJsonObject manifest;
+    ContinuationFiles files;
+};
+
+LoadedContinuation loadContinuation(const QString &manifestPath, const QString &expectedSha256, const QString &jobId)
+{
+    if (!isSha256(expectedSha256))
+        fail(QStringLiteral("INVALID_EXPECTED_SHA256"), QStringLiteral("A static path requires its published manifest digest."));
+    const QFileInfo info(manifestPath);
+    const QString root = canonicalDirectory(info.absolutePath());
+    if (info.fileName() != continuationManifestName)
+        fail(continuationInvalid, QStringLiteral("A static path requires the registered manifest file name."));
+    const auto receipt = readContinuationReceipt(safeChildPath(root, manifestPath, continuationInvalid),
+                                                  maxContinuationReceiptBytes, expectedSha256);
+    const auto &manifest = receipt.json;
+    const QString runId = manifest.value("runId").toString();
+    const QString inputSha256 = manifest.value("inputSnapshotSha256").toString();
+    const QString solverSha256 = manifest.value("solverExecutableSha256").toString();
+    const QString contextSha256 = manifest.value("runSha256").toString();
+    const QString cursorSha256 = manifest.value("acceptedSha256").toString();
+    const QString packageSha256 = manifest.value("inputPackageSha256").toString();
+    if (manifest.value("jobId") != QJsonValue(jobId) || jobId.isEmpty())
+        fail(QStringLiteral("STATIC_CONTINUATION_JOB_MISMATCH"), QStringLiteral("The static result was published for a different job."));
+    if (manifest.size() != 11 || manifest.value("schema") != QJsonValue(continuationManifestSchema) ||
+        manifest.value("artifactId") != QJsonValue(continuationArtifactId(jobId, runId, packageSha256)) ||
+        manifest.value("sourceSnapshotRef").toObject().isEmpty() || !isSha256(packageSha256) || !isContinuationId(runId) ||
+        !isSha256(inputSha256) || !isSha256(solverSha256) || !isSha256(contextSha256) || !isSha256(cursorSha256))
+        fail(continuationInvalid, QStringLiteral("The static result manifest lacks its registered identities."));
+    auto files = readContinuationFiles(root, runId, inputSha256, solverSha256, contextSha256, cursorSha256);
+    if (manifest.value("targetSequence").toInt(-1) != files.points.size() - 1)
+        fail(continuationInvalid, QStringLiteral("The static result manifest has a different final sequence."));
+    return {manifest, std::move(files)};
+}
+
 } // namespace
 
 RNativeResultBroker::PublishResult RNativeResultBroker::publishResult(
@@ -2376,6 +2640,141 @@ RNativeResultBroker::PublishResult RNativeResultBroker::publishResult(
     {
         result.code = QStringLiteral("NATIVE_RESULT_ERROR");
         result.message = QStringLiteral("Native result publication failed.");
+    }
+    return result;
+}
+
+RNativeResultBroker::PublishResult RNativeResultBroker::publishStaticContinuation(
+    const QString &resultDirectory, const QJsonObject &provenanceObject,
+    const QString &expectedRunId, const QString &expectedSolverSha256)
+{
+    PublishResult result;
+    NativeReaderScope readerScope;
+    ValidatedHashLedger validatedFiles;
+    SnapshotHashGuard capture(&validatedFiles);
+    try
+    {
+        const auto provenance = validateProvenance(provenanceObject);
+        if (provenance.controlEnabled || !isContinuationId(expectedRunId) || !isSha256(expectedSolverSha256))
+            fail(QStringLiteral("INVALID_PROVENANCE"),
+                 QStringLiteral("A passive static path requires its frozen run ID and solver executable digest."));
+        const QString inputSha256 = provenance.json.value("inputSnapshotSha256").toString();
+        const QString root = canonicalDirectory(resultDirectory);
+        const QString manifestPath = safeChildPath(root, QDir(root).filePath(continuationManifestName),
+                                                   continuationInvalid, false);
+        const QString lockPath = manifestPath + QStringLiteral(".lock");
+        if (QFileInfo(lockPath).isSymLink())
+            fail(continuationInvalid, QStringLiteral("The static result manifest lock cannot be a symbolic link."));
+        QLockFile lock(lockPath);
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock(0))
+            fail(QStringLiteral("MANIFEST_PUBLICATION_BUSY"), QStringLiteral("Another publisher is using this static run."));
+        const QFileInfo manifestInfo(manifestPath);
+        if (manifestInfo.exists() || manifestInfo.isSymLink())
+            fail(QStringLiteral("MANIFEST_ALREADY_PUBLISHED"), QStringLiteral("The static result manifest is immutable."));
+
+        const auto files = readContinuationFiles(root, expectedRunId, inputSha256, expectedSolverSha256);
+        RModel sourceModel;
+        readNativeModelSnapshot(files.sourcePath, inputSha256, sourceModel);
+        const auto &sourceSetup = sourceModel.getProblemSetup().getStructuralStaticContinuationSetup();
+        sourceSetup.validate();
+        if (continuationSettings(sourceSetup) != files.settings ||
+            sourceModel.getProblemTaskTree().getProblemTypeMask() != R_PROBLEM_STRESS || sourceModel.getTimeSolver().getEnabled())
+            fail(continuationInvalid, QStringLiteral("The run settings differ from its frozen static MODEL."));
+        certifyContinuationMechanics(files, sourceModel);
+        const QString artifactId = continuationArtifactId(provenance.jobId, expectedRunId, provenance.inputPackageSha256);
+        const QJsonObject manifest{{"schema", continuationManifestSchema}, {"artifactId", artifactId},
+            {"jobId", provenance.jobId}, {"runId", expectedRunId},
+            {"inputSnapshotSha256", inputSha256}, {"inputPackageSha256", provenance.inputPackageSha256},
+            {"sourceSnapshotRef", provenance.json.value("sourceSnapshotRef")}, {"solverExecutableSha256", expectedSolverSha256},
+            {"runSha256", files.contextSha256}, {"acceptedSha256", files.cursorSha256},
+            {"targetSequence", int(files.points.size() - 1)}};
+        const QByteArray bytes = QJsonDocument(manifest).toJson(QJsonDocument::Compact);
+        if (bytes.size() > maxContinuationReceiptBytes)
+            fail(continuationInvalid, QStringLiteral("The static result manifest exceeds its byte limit."));
+        recheckValidatedFiles(validatedFiles);
+        QSaveFile output(manifestPath);
+        output.setDirectWriteFallback(false);
+        if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit())
+            fail(QStringLiteral("MANIFEST_PUBLISH_FAILED"), QStringLiteral("Could not atomically publish the static result manifest."));
+        result = {true, QStringLiteral("PUBLISHED"), QStringLiteral("The hash-bound static result manifest was published."),
+                  manifestPath, digestBytes(bytes), artifactId, manifest};
+    }
+    catch (const BrokerFailure &failure)
+    {
+        result.code = failure.code;
+        result.message = failure.message;
+    }
+    catch (...)
+    {
+        result.code = QStringLiteral("NATIVE_RESULT_ERROR");
+        result.message = QStringLiteral("Static continuation publication failed.");
+    }
+    return result;
+}
+
+QJsonObject RNativeResultBroker::queryStaticContinuation(
+    const QString &manifestPath, const QString &expectedManifestSha256,
+    const QString &expectedJobId, int offset, int limit)
+{
+    ValidatedHashLedger validatedFiles;
+    SnapshotHashGuard capture(&validatedFiles);
+    try
+    {
+        if (offset < 0 || limit < 1 || limit > MaxPageSize)
+            fail(QStringLiteral("INVALID_PAGE"), QStringLiteral("Static path pages require a nonnegative offset and a limit of 1 through 200."));
+        const auto loaded = loadContinuation(manifestPath, expectedManifestSha256, expectedJobId);
+        const int total = int(loaded.files.points.size());
+        if (offset > total)
+            fail(QStringLiteral("INVALID_PAGE"), QStringLiteral("The static path page starts after the end of the path."));
+        QJsonArray points;
+        const int end = std::min(total, offset + limit);
+        for (int index = offset; index < end; ++index)
+            points.append(loaded.files.points[index].point);
+        recheckValidatedFiles(validatedFiles);
+        return {{"valid", true}, {"jobId", expectedJobId}, {"manifestSha256", expectedManifestSha256},
+            {"artifactId", loaded.manifest.value("artifactId")}, {"analysisType", "static-continuation"},
+            {"coordinate", QJsonObject{{"id", "arcLength"}, {"unit", "1"}}}, {"completed", true},
+            {"offset", offset}, {"total", total}, {"hasMore", end < total}, {"points", points}};
+    }
+    catch (const BrokerFailure &failure) { return failureJson(failure.code, failure.message); }
+    catch (...) { return failureJson(QStringLiteral("NATIVE_RESULT_ERROR"), QStringLiteral("Static path query failed.")); }
+}
+
+RNativeResultBroker::VerifiedContinuationPoint RNativeResultBroker::readStaticContinuationPoint(
+    const QString &manifestPath, const QString &expectedManifestSha256, const QString &expectedJobId, int sequence,
+    const QString &expectedPointSha256, const QString &expectedModelSha256)
+{
+    VerifiedContinuationPoint result;
+    NativeReaderScope readerScope;
+    ValidatedHashLedger validatedFiles;
+    SnapshotHashGuard capture(&validatedFiles);
+    try
+    {
+        if (sequence < 0 || !isSha256(expectedPointSha256) || !isSha256(expectedModelSha256))
+            fail(QStringLiteral("INVALID_STATIC_POINT"), QStringLiteral("A static point requires its sequence and both published digests."));
+        const auto loaded = loadContinuation(manifestPath, expectedManifestSha256, expectedJobId);
+        if (sequence >= loaded.files.points.size())
+            fail(QStringLiteral("INVALID_STATIC_POINT"), QStringLiteral("The static point is outside the accepted path."));
+        const auto &entry = loaded.files.points[sequence];
+        if (entry.point.value("pointSha256") != QJsonValue(expectedPointSha256) ||
+            entry.point.value("modelSha256") != QJsonValue(expectedModelSha256))
+            fail(QStringLiteral("STATIC_CONTINUATION_POINT_MISMATCH"), QStringLiteral("The static point identity does not match the registered sequence."));
+        auto model = std::make_shared<RModel>();
+        readContinuationPointModel(entry, loaded.files.settings, *model);
+        recheckValidatedFiles(validatedFiles);
+        result = {true, QStringLiteral("OK"), {}, loaded.manifest.value("artifactId").toString(),
+                  expectedJobId, expectedManifestSha256, entry.point, std::move(model)};
+    }
+    catch (const BrokerFailure &failure)
+    {
+        result.code = failure.code;
+        result.message = failure.message;
+    }
+    catch (...)
+    {
+        result.code = QStringLiteral("NATIVE_RESULT_ERROR");
+        result.message = QStringLiteral("Static point MODEL verification failed.");
     }
     return result;
 }

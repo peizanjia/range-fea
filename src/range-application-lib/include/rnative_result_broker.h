@@ -54,11 +54,41 @@ public:
         QVector<VerifiedRecord> records;
     };
 
+    //! An accepted point resolved against a completed static path manifest.
+    struct VerifiedContinuationPoint
+    {
+        bool valid = false;
+        QString code;
+        QString message;
+        QString artifactId;
+        QString jobId;
+        QString manifestSha256;
+        QJsonObject point;
+        std::shared_ptr<RModel> model;
+    };
+
     //! Validate a completed native result directory and atomically publish its
     //! immutable range.native-results/v1 manifest.
     static PublishResult publishResult(const QString &resultDirectory,
                                        const QString &latestArtifactPath,
                                        const QJsonObject &provenance);
+
+    //! Bind a completed CLI path to the caller's frozen job and executable identities.
+    static PublishResult publishStaticContinuation(const QString &resultDirectory,
+                                                   const QJsonObject &provenance,
+                                                   const QString &expectedRunId,
+                                                   const QString &expectedSolverSha256);
+
+    //! List accepted points using the path sequence and dimensionless arc length.
+    static QJsonObject queryStaticContinuation(const QString &manifestPath,
+                                               const QString &expectedManifestSha256,
+                                               const QString &expectedJobId, int offset, int limit);
+
+    static VerifiedContinuationPoint readStaticContinuationPoint(const QString &manifestPath,
+                                                                 const QString &expectedManifestSha256,
+                                                                 const QString &expectedJobId, int sequence,
+                                                                 const QString &expectedPointSha256,
+                                                                 const QString &expectedModelSha256);
 
     //! Read a hash-bound manifest and return one bounded, read-only query.
     //! snapshot accepts only channelIds (1..16 unique existing IDs), reads all

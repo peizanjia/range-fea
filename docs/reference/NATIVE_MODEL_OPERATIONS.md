@@ -196,9 +196,9 @@ fea-solver --file=configured.rbm --continuation-output=run --continuation-stop-a
 fea-solver --file=configured.rbm --continuation-output=run --continuation-resume
 ```
 
-`--continuation-stop-after` 指定绝对接受序号，0 只发布初始平衡点。省略时推进到模型配置的接受增量数。`--continuation-max-corrections` 可临时覆盖本次运行的校正迭代预算。运行采用串行确定性策略，续算要求相同输入字节、求解器二进制和已冻结设置。进程返回失败时，目录中已发布的最后接受点仍可供诊断和续算。点位及载荷因子读取见[静力延拓接受记录](NATIVE_RESULTS.md#静力延拓接受记录)。
+`--continuation-stop-after` 指定绝对接受序号，0 只发布初始平衡点。省略时推进到模型配置的接受增量数。`--continuation-max-corrections` 可临时覆盖本次运行的校正迭代预算。调用方可以通过 `--continuation-run-id` 在启动前指定 32 位小写十六进制身份。运行采用串行确定性策略，续算要求相同输入字节、求解器二进制和已冻结设置。若给出运行 ID，续算也核对该身份。进程返回失败时，目录中已发布的最后接受点仍可供诊断和续算。点位及载荷因子读取见[静力延拓接受记录](NATIVE_RESULTS.md#静力延拓接受记录)。
 
-此入口通过独立求解目录提供。GUI Study、原生作业目录和 Agent 的延拓点选择在后续产品接入阶段验收。
+此入口通过独立求解目录提供。应用库已可为完成的路径发布清单和读取指定点。进程提交、GUI Study 和 Agent 的延拓点选择在后续产品接入阶段验收。
 
 ## 6. 明确拒绝范围与后续边界
 
