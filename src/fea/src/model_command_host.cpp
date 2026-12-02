@@ -380,17 +380,28 @@ QJsonObject nativeSourceBindingJson(const RProjectCatalog::SourceBinding &bindin
             {QStringLiteral("sourceArtifacts"), artifacts}};
 }
 
+bool nativeSourceFileMatches(const QString &path, const QString &sha256)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    return hash.addData(&file) && QString::fromLatin1(hash.result().toHex()) == sha256;
+}
+
 bool nativeSourceFilesMatch(const RProjectCatalog::SourceBinding &binding)
 {
     if (binding.sourceArtifacts.isEmpty()) return false;
     for (const auto &artifact : binding.sourceArtifacts)
     {
-        QFile file(artifact.path);
-        if (!file.open(QIODevice::ReadOnly)) return false;
-        QCryptographicHash hash(QCryptographicHash::Sha256);
-        if (!hash.addData(&file) || QString::fromLatin1(hash.result().toHex())!=artifact.sha256) return false;
+        if (!nativeSourceFileMatches(artifact.path, artifact.sha256)) return false;
     }
     return true;
+}
+
+bool validNativeResultSha(const QJsonValue &value)
+{
+    static const QRegularExpression grammar(QStringLiteral("^[0-9a-f]{64}$"));
+    return grammar.match(value.toString()).hasMatch();
 }
 
 QJsonObject hostResponse(const QJsonValue &requestId, const QString &status, const QString &code,
@@ -1470,8 +1481,6 @@ struct ModelCommandHost::State
     struct ResultDocument
     {
         QString documentId;
-        QString artifactPath;
-        QString artifactSha256;
         quint64 openedAtRevision = 0;
         bool normalizedAtOpen = false;
     };
@@ -2195,9 +2204,14 @@ bool ModelCommandHost::isMutationBlocked()
 
 void ModelCommandHost::pruneClosedModels()
 {
+    const auto closed = [this](const QString &documentId) {
+        return session->findModelByCommandIdentity(documentId) == RConstants::eod;
+    };
+    std::erase_if(state->resultDocuments, [&](const auto &entry) { return closed(entry.second.documentId); });
+    std::erase_if(state->resultDescriptors, [&](const auto &entry) { return closed(entry.first); });
     for (auto it = state->entries.begin(); it != state->entries.end();)
     {
-        if (session->findModelByCommandIdentity(it->first) == RConstants::eod)
+        if (closed(it->first))
         {
             if (it->second.editing && !closeEditingDurably(it->first))
             {
@@ -3328,6 +3342,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         provenance.insert("inputSnapshotSha256", verified.inputSnapshotSha256);
         provenance.insert("inputPackageSha256", verified.inputPackageSha256);
         const QJsonObject probe{{"recordNo", selected->recordNo}, {"timeS", selected->timeS},
+            {"catalogOffset", int(selected - verified.records.constData())},
             {"modelSha256", selected->modelSha256}, {"nodePhysicalId", double(requestedNode)},
             {"coordinateSystem", "global"}, {"componentsXYZ", components}, {"magnitude", magnitude},
             {"unit", "m"}, {"originKind", selected->originKind}, {"origin", frameSource}, {"historyProof", frameProof}};
@@ -3357,12 +3372,17 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         QJsonObject required = parameters;
         quint64 requestedRecord = 0;
         const bool hasRecord = required.contains("recordNo");
+        const bool pinsFrame = required.contains("expectedModelSha256") || required.contains("expectedManifestSha256");
+        const auto expectedModelSha = required.take("expectedModelSha256");
+        const auto expectedManifestSha = required.take("expectedManifestSha256");
         if ((hasRecord && (!unsignedInteger(required.take("recordNo"), &requestedRecord)
                            || requestedRecord > quint64(std::numeric_limits<int>::max())))
+            || (pinsFrame && (!hasRecord || !validNativeResultSha(expectedModelSha)
+                              || !validNativeResultSha(expectedManifestSha)))
             || !exactKeys(required, {"jobId", "artifactId", "channelId"})
             || !validToken(required.value("jobId")) || !validToken(required.value("artifactId"))
             || !validToken(required.value("channelId")))
-            return invalid("INVALID_PARAMETERS", tr("native.result.display requires jobId, artifactId, channelId and an optional stored record number."));
+            return invalid("INVALID_PARAMETERS", tr("Field display requires a job, artifact and channel. A stored record can also pin both result digests."));
         if (activeModalInteraction())
             return invalid("INTERACTION_BLOCKED", tr("Close the active modal interaction before displaying a solver result."));
         if (isMutationBlocked()) return invalid("MODEL_BUSY", tr("Wait for live model tasks before displaying a solver result."));
@@ -3380,7 +3400,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             return invalid("ARTIFACT_IDENTITY_MISMATCH", tr("The catalog does not match the requested job and artifact."));
         if (job.value("resultArtifactId").toString() != artifactId)
             return invalid("ARTIFACT_IDENTITY_MISMATCH", tr("Field display requires the registered terminal artifact, not an earlier live snapshot."));
-        QJsonObject summary, selectedProbe;
+        QJsonObject summary, selectedProbe, openFrame;
         if (hasRecord || catalog.value("analysis").toObject().value("type") == QJsonValue("static"))
         {
             const auto channel = parameters.value("channelId").toString().split(QLatin1Char(':'));
@@ -3389,7 +3409,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             const auto axis = channel.value(3);
             if (channel.size() != 4 || channel[0] != "node" || !nodeNumber || node == 0 || node == RConstants::eod
                 || channel[1] != QString::number(node) || channel[2] != "displacement"
-                || (axis != "X" && axis != "Y" && axis != "Z"))
+                || (axis != "X" && axis != "Y" && axis != "Z" && axis != "magnitude"))
                 return invalid("UNSUPPORTED_CHANNEL", tr("A selected-frame field display requires a physical nodal displacement channel."));
             QJsonObject probeRequest = request;
             probeRequest.insert("operation", "native.result.nodal.query");
@@ -3398,13 +3418,15 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             probeRequest.insert("parameters", probeParameters);
             const auto checked = handle(probeRequest);
             if (checked.value("status") != QJsonValue("ok")) return checked;
-            selectedProbe = checked.value("result").toObject().value("probe").toObject();
-            // The contour loader opens only the registered terminal MODEL. A
-            // persisted earlier frame must never silently display that MODEL.
-            const QString terminalSha = catalog.value("terminalModel").toObject().value("sha256").toString();
-            if (terminalSha.isEmpty() || selectedProbe.value("modelSha256") != QJsonValue(terminalSha))
-                return invalid("FRAME_NOT_TERMINAL", tr("The selected frame is not the verified terminal MODEL; only the terminal frame supports contour display."));
+            const auto checkedResult = checked.value("result").toObject();
+            selectedProbe = checkedResult.value("probe").toObject();
             const auto &probe = selectedProbe;
+            const auto manifestSha = checkedResult.value("provenance").toObject().value("manifestSha256");
+            if (pinsFrame && (probe.value("modelSha256") != expectedModelSha || manifestSha != expectedManifestSha))
+                return invalid("RESULT_FRAME_IDENTITY_MISMATCH", tr("The stored frame differs from the source displayed in the result panel."));
+            openFrame = {{"artifactId", artifactId}, {"recordNo", probe.value("recordNo")},
+                         {"catalogOffset", probe.value("catalogOffset")}, {"modelSha256", probe.value("modelSha256")},
+                         {"manifestSha256", manifestSha}};
             summary = {{"nodePhysicalId", probe.value("nodePhysicalId")}, {"unit", probe.value("unit")},
                        {"variableId", "var-displacement"}, {"axis", axis}};
         }
@@ -3423,7 +3445,9 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         if (variableType == R_VARIABLE_NONE) return invalid("UNSUPPORTED_CHANNEL", tr("This physical channel has no supported native field display."));
         QJsonObject openRequest = request;
         openRequest.insert("operation", "native.result.open");
-        openRequest.insert("parameters", QJsonObject{{"jobId", jobId}, {"expectedSHA", job.value("resultArtifactSha256")}});
+        QJsonObject openParameters{{"jobId", jobId}, {"expectedSHA", job.value("resultArtifactSha256")}};
+        if (!openFrame.isEmpty()) openParameters.insert("frame", openFrame);
+        openRequest.insert("parameters", openParameters);
         const QJsonObject opened = handle(openRequest);
         if (opened.value("status").toString() != "accepted") return opened;
         QJsonObject result = opened.value("result").toObject();
@@ -3502,8 +3526,11 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         session->setDisplayPropertiesChanged(modelID, entityID.getType(), entityID.getEid());
         if (currentModel() == RConstants::eod) return invalid("RESULT_DOCUMENT_CHANGED", tr("The result document changed during field display."));
         if (!selectedProbe.isEmpty())
+        {
             for (const auto &key : {"recordNo", "timeS", "modelSha256", "originKind", "origin", "historyProof"})
                 result.insert(key, selectedProbe.value(key));
+            result.insert("manifestSha256", openFrame.value("manifestSha256"));
+        }
         result.insert("artifactId", artifactId);
         result.insert("channelId", parameters.value("channelId"));
         result.insert("nodePhysicalId", summary.value("nodePhysicalId"));
@@ -3524,15 +3551,20 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             return invalid(QStringLiteral("INTERACTION_BLOCKED"), tr("Close the active modal interaction before opening a solver result document."));
         if (isMutationBlocked())
             return invalid(QStringLiteral("MODEL_BUSY"), tr("A live model task is using Session storage; wait before opening a result document."));
-        if (!exactKeys(parameters, {QStringLiteral("jobId"), QStringLiteral("expectedSHA")})
-            || !validToken(parameters.value(QStringLiteral("jobId")))
-            || !parameters.value(QStringLiteral("expectedSHA")).isString())
-            return invalid(QStringLiteral("INVALID_PARAMETERS"), tr("native.result.open requires jobId and expectedSHA."));
+        QJsonObject required = parameters;
+        const bool hasFrame = required.contains("frame");
+        const auto frame = required.take("frame").toObject();
+        quint64 recordNo = 0, catalogOffset = 0;
+        if (!exactKeys(required, {"jobId", "expectedSHA"})
+            || !validToken(required.value("jobId")) || !validNativeResultSha(required.value("expectedSHA"))
+            || (hasFrame && (!exactKeys(frame, {"artifactId", "recordNo", "catalogOffset", "modelSha256", "manifestSha256"})
+                || !validToken(frame.value("artifactId"))
+                || !unsignedInteger(frame.value("recordNo"), &recordNo) || recordNo > quint64(std::numeric_limits<int>::max())
+                || !unsignedInteger(frame.value("catalogOffset"), &catalogOffset) || catalogOffset >= 10000
+                || !validNativeResultSha(frame.value("modelSha256")) || !validNativeResultSha(frame.value("manifestSha256")))))
+            return invalid("INVALID_PARAMETERS", tr("Result opening requires a registered job and SHA-256, with an optional complete stored-frame identity."));
         const QString jobId = parameters.value(QStringLiteral("jobId")).toString();
         const QString expectedSha = parameters.value(QStringLiteral("expectedSHA")).toString();
-        static const QRegularExpression shaGrammar(QStringLiteral("^[0-9a-f]{64}$"));
-        if (!shaGrammar.match(expectedSha).hasMatch())
-            return invalid(QStringLiteral("INVALID_PARAMETERS"), tr("expectedSHA must be a lowercase SHA-256 digest."));
         QJsonObject job = nativeJob(jobId);
         if (!job.value(QStringLiteral("found")).toBool())
             return invalid(QStringLiteral("JOB_NOT_FOUND"), tr("No native job with this ID is registered."));
@@ -3546,20 +3578,102 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         if (registeredPath.isEmpty() || registeredSha != expectedSha)
             return invalid(QStringLiteral("ARTIFACT_IDENTITY_MISMATCH"), tr("The expected SHA does not match the immutable registered result identity."));
         QString sourceError;
-        const auto beforeBinding = RProjectCatalog::resolveSourceBinding(registeredPath, &sourceError);
+        const auto terminalBinding = RProjectCatalog::resolveSourceBinding(registeredPath, &sourceError);
         const QJsonObject registeredBinding = job.value(QStringLiteral("resultSourceBinding")).toObject();
-        if (!beforeBinding || beforeBinding->sourceArtifacts.isEmpty()
-            || beforeBinding->sourceArtifacts.first().sha256 != expectedSha
-            || nativeSourceBindingJson(*beforeBinding) != registeredBinding
-            || !nativeSourceFilesMatch(*beforeBinding))
+        if (!terminalBinding || terminalBinding->sourceArtifacts.isEmpty()
+            || terminalBinding->sourceArtifacts.first().sha256 != expectedSha
+            || nativeSourceBindingJson(*terminalBinding) != registeredBinding
+            || !nativeSourceFilesMatch(*terminalBinding))
             return invalid(QStringLiteral("ARTIFACT_CHANGED"), sourceError.isEmpty()
                 ? tr("The native result source chain no longer matches its immutable registered identity.") : sourceError);
 
-        const QString publicationKey=beforeBinding->logicalSourcePath+QLatin1Char('\n')+expectedSha;
+        QString viewPath = registeredPath, viewSha = expectedSha;
+        auto beforeBinding = terminalBinding;
+        QJsonObject verifiedFrame, frameCatalog;
+        const QString manifestPath = job.value("resultManifestRef").toString();
+        const QString manifestSha = frame.value("manifestSha256").toString();
+        const auto queryFrameCatalog = [&] {
+            return SolverManager::getInstance().nativeResultQuery(jobId,"catalog",
+                {{"artifactId", frame.value("artifactId")}, {"offset", int(catalogOffset)}, {"limit", 1}});
+        };
+        if (hasFrame)
+        {
+            if (!job.value("resultManifestVerified").toBool()
+                || job.value("resultManifestSha256") != QJsonValue(manifestSha)
+                || job.value("resultArtifactId") != frame.value("artifactId"))
+                return invalid("RESULT_FRAME_IDENTITY_MISMATCH", tr("The job no longer has the requested verified result manifest."));
+            frameCatalog = queryFrameCatalog();
+            const auto &catalog = frameCatalog;
+            if (!catalog.value("valid").toBool())
+                return invalid(catalog.value("code").toString(), catalog.value("message").toString());
+            if (catalog.value("jobId") != QJsonValue(jobId) || catalog.value("artifactId") != frame.value("artifactId")
+                || !catalog.value("completed").toBool())
+                return invalid("RESULT_FRAME_IDENTITY_MISMATCH", tr("The completed catalog does not match the requested job and artifact."));
+
+            const auto terminal = catalog.value("terminalModel").toObject();
+            QJsonObject descriptor = terminal;
+            if (catalog.value("analysis").toObject().value("type") == QJsonValue("structural-dynamics"))
+            {
+                const auto frames = catalog.value("frames").toArray();
+                if (frames.size() != 1)
+                    return invalid("FRAME_NOT_FOUND", tr("The requested stored frame is absent from the verified catalog."));
+                descriptor = frames.first().toObject();
+            }
+            else
+            {
+                descriptor.insert("timeS", 0.0);
+                descriptor.insert("originKind", "terminal");
+                descriptor.insert("origin", catalog.value("sourceSnapshotRef"));
+            }
+            if (descriptor.value("recordNo") != QJsonValue(double(recordNo))
+                || descriptor.value("sha256") != frame.value("modelSha256"))
+                return invalid("RESULT_FRAME_IDENTITY_MISMATCH", tr("The persisted record and MODEL digest do not match the selected frame."));
+
+            const bool isTerminal = descriptor.value("recordNo") == terminal.value("recordNo")
+                && descriptor.value("sha256") == terminal.value("sha256");
+            const QString modelSha = descriptor.value("sha256").toString();
+            if (isTerminal)
+            {
+                if (terminalBinding->savedArtifactHash != modelSha)
+                    return invalid("ARTIFACT_CHANGED", tr("The registered result no longer resolves to the selected terminal MODEL."));
+            }
+            else
+            {
+                // The broker's checked catalog supplies the file name. A
+                // request provides an identity and never a filesystem path.
+                const QString fileName = descriptor.value("relativePath").toString();
+                const QString directory = QFileInfo(manifestPath).absoluteDir().canonicalPath();
+                if (directory.isEmpty() || fileName.isEmpty() || QFileInfo(fileName).fileName() != fileName
+                    || fileName.contains('/') || fileName.contains(QLatin1Char(92)))
+                    return invalid("UNSAFE_RESULT_PATH", tr("The stored frame has no verified native MODEL filename."));
+                viewPath = QDir(directory).filePath(fileName);
+                viewSha = modelSha;
+                beforeBinding = RProjectCatalog::resolveSourceBinding(viewPath, &sourceError);
+                if (!beforeBinding || QFileInfo(viewPath).isSymLink() || beforeBinding->sourceArtifacts.size() != 1
+                    || beforeBinding->logicalSourcePath != viewPath || beforeBinding->resolvedSourcePath != viewPath
+                    || beforeBinding->savedArtifactHash != viewSha || !nativeSourceFilesMatch(*beforeBinding))
+                    return invalid("ARTIFACT_CHANGED", tr("The selected frame no longer matches its verified MODEL bytes."));
+            }
+            verifiedFrame = {{"jobId", jobId}, {"artifactId", frame.value("artifactId")},
+                {"manifestSha256", manifestSha}, {"recordNo", descriptor.value("recordNo")},
+                {"timeS", descriptor.value("timeS")}, {"modelSha256", modelSha},
+                {"originKind", descriptor.value("originKind")}, {"origin", descriptor.value("origin")},
+                {"historyProof", descriptor.value("historyProof")},
+                {"sourceRuntimeStamp", catalog.value("sourceRuntimeStamp")},
+                {"sourceSnapshotRef", catalog.value("sourceSnapshotRef")}};
+        }
+
+        const auto sourceStillVerified = [&] {
+            return nativeSourceFilesMatch(*beforeBinding)
+                && (viewPath == registeredPath || (!QFileInfo(viewPath).isSymLink() && nativeSourceFilesMatch(*terminalBinding)))
+                && (!hasFrame || (!QFileInfo(manifestPath).isSymLink() && nativeSourceFileMatches(manifestPath, manifestSha)));
+        };
+        const QString publicationKey = jobId + QLatin1Char('\n') + beforeBinding->logicalSourcePath
+            + QLatin1Char('\n') + viewSha + QLatin1Char('\n') + (viewPath == registeredPath ? QString() : manifestSha);
         const auto unknownPublication=[&](const QString &documentId,const QString &message) {
             const QJsonObject uncertainty{{QStringLiteral("documentId"),documentId},
-                {QStringLiteral("documentMayExist"),true},{QStringLiteral("artifactRef"),registeredPath},
-                {QStringLiteral("artifactSHA256"),expectedSha},{QStringLiteral("message"),message}};
+                {QStringLiteral("documentMayExist"),true},{QStringLiteral("artifactRef"),viewPath},
+                {QStringLiteral("artifactSHA256"),viewSha},{QStringLiteral("message"),message}};
             state->resultPublicationUnknown.insert(publicationKey,uncertainty);
             // A failed final callback check must also retire any optimistic
             // descriptor prepared before emitting the publication event.
@@ -3592,21 +3706,17 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         }
         // Reuse only a result document whose current Session revision still
         // equals the revision captured when this host opened it.
-        for (const auto &[knownJobId, recorded] : state->resultDocuments)
+        const auto knownResult = state->resultDocuments.find(publicationKey);
+        if (knownResult != state->resultDocuments.end())
         {
-            Q_UNUSED(knownJobId)
-            if (recorded.artifactPath != beforeBinding->logicalSourcePath
-                || recorded.artifactSha256 != expectedSha) continue;
+            const auto &recorded = knownResult->second;
             const uint currentID = session->findModelByCommandIdentity(recorded.documentId);
-            if (currentID == RConstants::eod) continue;
-            const auto currentStamp = session->modelCommandStamp(currentID);
-            if (currentStamp.second == recorded.openedAtRevision)
+            if (currentID != RConstants::eod && session->modelCommandStamp(currentID).second == recorded.openedAtRevision)
             {
                 resultDocumentId = recorded.documentId;
                 openedAtRevision = recorded.openedAtRevision;
                 normalizedAtOpen = recorded.normalizedAtOpen;
                 reused = true;
-                break;
             }
         }
         // An unchanged native document opened outside this host is reusable
@@ -3635,23 +3745,21 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         if (resultDocumentId.isEmpty())
         {
             Model model;
-            RProjectCatalog::SourceBinding loadedBinding;
-            try
-            {
-                ModelIO::open(model, registeredPath, &loadedBinding);
-            }
-            catch (const RError &failure)
-            {
-                return invalid(QStringLiteral("RESULT_OPEN_FAILED"), failure.getMessage());
-            }
+            const auto loadedBinding = *beforeBinding;
+            const QString modelPath = loadedBinding.resolvedSourcePath;
+            QString decodeError;
+            if (!ModelIOPrivate::readVerifiedModel(model,modelPath,QFileInfo(modelPath).absolutePath(),
+                                                   loadedBinding.savedArtifactHash,decodeError))
+                return invalid("RESULT_OPEN_FAILED", decodeError.isEmpty()
+                    ? tr("The verified native MODEL could not be captured and decoded.") : decodeError);
+            model.setFileName(viewPath);
+            model.setLoadedSourceBinding(loadedBinding);
             normalizedAtOpen = model.hasNativeReadNormalization();
             QString afterError;
-            const auto afterBinding = RProjectCatalog::resolveSourceBinding(registeredPath, &afterError);
-            if (!afterBinding || *afterBinding != *beforeBinding || loadedBinding != *beforeBinding
-                || nativeSourceBindingJson(*afterBinding) != registeredBinding
-                || !nativeSourceFilesMatch(*afterBinding))
+            const auto afterBinding = RProjectCatalog::resolveSourceBinding(viewPath, &afterError);
+            if (!afterBinding || *afterBinding != *beforeBinding || !sourceStillVerified())
                 return invalid(QStringLiteral("ARTIFACT_CHANGED"), afterError.isEmpty()
-                    ? tr("The terminal native artifact changed while the result was being loaded.") : afterError);
+                    ? tr("The verified MODEL or result provenance changed while the document was being loaded.") : afterError);
 
             if (!session->trylock(0))
                 return invalid(QStringLiteral("MODEL_BUSY"), tr("The session became busy before the result document could be attached."));
@@ -3687,11 +3795,11 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         const auto publicationBinding=session->getModel(resultModelID).getLoadedSourceBinding();
         const QString publicationState=RModelCommandService::stateFingerprint(session->getModel(resultModelID));
         const QByteArray publicationValues=Session::nativeResultValuesDigest(session->getModel(resultModelID));
-        const QJsonObject displayDescriptor{{QStringLiteral("kind"), QStringLiteral("native_solver_result")},
+        QJsonObject displayDescriptor{{QStringLiteral("kind"), QStringLiteral("native_solver_result")},
             {QStringLiteral("displayLabel"), tr("Solver result %1").arg(jobId.left(8))},
             {QStringLiteral("sourceJobId"), jobId},
-            {QStringLiteral("artifactRef"), registeredPath},
-            {QStringLiteral("artifactSHA256"), expectedSha},
+            {QStringLiteral("artifactRef"), viewPath},
+            {QStringLiteral("artifactSHA256"), viewSha},
             {QStringLiteral("artifactBytesVerifiedAtOpen"), true},
             {QStringLiteral("openedAtRuntimeStamp"), QJsonObject{
                 {QStringLiteral("documentId"), resultDocumentId},
@@ -3705,8 +3813,11 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             {QStringLiteral("dirtyStatus"), normalizedAtOpen
                 ? QStringLiteral("normalized_at_open") : QStringLiteral("unchanged_since_open")},
             {QStringLiteral("modifiedSinceOpen"), false}};
-        state->resultDocuments[jobId] = State::ResultDocument{resultDocumentId,
-            beforeBinding->logicalSourcePath, expectedSha, openedAtRevision, normalizedAtOpen};
+        if (!verifiedFrame.isEmpty()) displayDescriptor.insert("verifiedFrame", verifiedFrame);
+        else if (const auto previous = state->resultDescriptors.find(resultDocumentId);
+                 previous != state->resultDescriptors.end() && previous->second.contains("verifiedFrame"))
+            displayDescriptor.insert("verifiedFrame", previous->second.value("verifiedFrame"));
+        state->resultDocuments[publicationKey] = State::ResultDocument{resultDocumentId, openedAtRevision, normalizedAtOpen};
         state->resultDescriptors[resultDocumentId] = displayDescriptor;
         const QJsonObject project = session->documentProjectContext(resultModelID);
         const QJsonObject source = job.value(QStringLiteral("sourceRuntimeStamp")).toObject();
@@ -3747,10 +3858,14 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         {
             QJsonObject event = state->appendEvent(QStringLiteral("document.result_opened"), resultDocumentId,
                 {{QStringLiteral("sourceJobId"), jobId},
-                 {QStringLiteral("artifactSHA256"), expectedSha},
+                 {QStringLiteral("artifactSHA256"), viewSha},
                  {QStringLiteral("sessionEpoch"), state->sessionEpoch}});
             emit eventPublished(event);
         }
+        // Registration and publication can invoke synchronous observers. The
+        // catalog also revalidates the selected frame's original history.
+        if (hasFrame && queryFrameCatalog() != frameCatalog)
+            return unknownPublication(resultDocumentId,tr("The verified result catalog changed during result publication."));
         if (!session->trylock(0))
             return unknownPublication(resultDocumentId,tr("The result was published but final callback reconciliation is busy."));
         auto publicationUnlock=qScopeGuard([this] { session->unlock(); });
@@ -3761,7 +3876,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             || session->getModel(publishedId).getLoadedSourceBinding()!=publicationBinding
             || RModelCommandService::stateFingerprint(session->getModel(publishedId))!=publicationState
             || Session::nativeResultValuesDigest(session->getModel(publishedId))!=publicationValues
-            || !nativeSourceFilesMatch(*beforeBinding))
+            || !sourceStillVerified())
             return unknownPublication(resultDocumentId,tr("Final result publication callbacks changed the document or verified artifact bytes."));
         return ok(result, QStringLiteral("accepted"));
     }

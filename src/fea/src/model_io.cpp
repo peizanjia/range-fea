@@ -5,6 +5,8 @@
 #include <QScopeGuard>
 #include <QSaveFile>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
+#include <QCryptographicHash>
 #include <QThread>
 
 #include <rml_file_utils.h>
@@ -13,6 +15,7 @@
 #include "model_io.h"
 #include "application.h"
 #include "model_command_host.h"
+#include "trusted_artifact_paths.h"
 
 namespace
 {
@@ -51,6 +54,69 @@ template <typename Function> void onSessionThread(Function function)
     if (QThread::currentThread() == session->thread()) function();
     else QMetaObject::invokeMethod(session, std::move(function), Qt::BlockingQueuedConnection);
 }
+}
+
+bool ModelIOPrivate::readVerifiedModel(Model &model, const QString &path, const QString &root,
+                                       const QString &expectedHash, QString &error)
+{
+    QString openedPath;
+    auto source = TrustedArtifactPaths::openFileUnderRoot(path, root, &openedPath, &error, true);
+#ifdef Q_OS_WIN
+    constexpr auto pathCase = Qt::CaseInsensitive;
+#else
+    constexpr auto pathCase = Qt::CaseSensitive;
+#endif
+    if (!source || path.compare(openedPath,pathCase) != 0) return false;
+
+    QTemporaryFile copy;
+    if (!copy.open())
+    {
+        error = copy.errorString();
+        return false;
+    }
+    const qint64 size = source->size();
+    qint64 remaining = size;
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    while (remaining > 0)
+    {
+        const QByteArray chunk = source->read(qMin(remaining,qint64(1024 * 1024)));
+        if (chunk.isEmpty() || copy.write(chunk) != chunk.size()) return false;
+        hash.addData(chunk);
+        remaining -= chunk.size();
+    }
+    if (source->size() != size || QString::fromLatin1(hash.result().toHex()) != expectedHash || !copy.flush())
+        return false;
+    try
+    {
+        model.readFromVerifiedFile(path,copy);
+        return true;
+    }
+    catch (const RError &failure)
+    {
+        error = failure.getMessage();
+        return false;
+    }
+}
+
+bool ModelIOPrivate::isSolverRunArtifactPath(const QString &path)
+{
+    if (path.isEmpty()) return false;
+    const QFileInfo info(path);
+    const QString canonical = info.canonicalFilePath();
+    const QString parent = canonical.isEmpty()
+        ? info.absoluteDir().canonicalPath() : QFileInfo(canonical).absolutePath();
+    if (parent.isEmpty()) return false;
+    QDir directory(parent);
+    do
+    {
+#ifdef Q_OS_WIN
+        if (directory.dirName().compare(QStringLiteral(".range-runs"),Qt::CaseInsensitive) == 0) return true;
+#else
+        if (directory.dirName() == QStringLiteral(".range-runs")) return true;
+#endif
+    }
+    while (!directory.isRoot() && directory.cdUp());
+    return false;
 }
 
 bool ModelIOPrivate::copyFileAtomically(const QString &sourcePath, const QString &targetPath,
@@ -158,8 +224,10 @@ QString ModelIO::getModelSaveName(const ApplicationSettings *mainSettings, QWidg
     QString asciiExtension = RModel::getDefaultFileExtension(false);
     QString dialogDesc = "Range model files (*." + binaryExtension + " *." + asciiExtension + ");;Any files (*)";
 
-    QString fileName = RFileUtils::getFileNameWithOutTimeStep(rModel.getFileName());
-    if (saveAs)
+    const bool solverArtifact = ModelIOPrivate::isSolverRunArtifactPath(rModel.getFileName());
+    QString fileName = solverArtifact ? dataDir.filePath(rModel.getName() + "." + binaryExtension)
+                                   : RFileUtils::getFileNameWithOutTimeStep(rModel.getFileName());
+    if (saveAs || solverArtifact)
     {
         fileName = QFileDialog::getSaveFileName(parent,
                                                 "Save model as",

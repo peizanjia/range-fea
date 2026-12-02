@@ -19,6 +19,9 @@ using PublicationTargetValidator = std::function<bool(QString &)>;
 bool copyFileAtomically(const QString &sourcePath, const QString &targetPath,
                         const PublicationTargetValidator &validateBeforeCommit,
                         QString &error);
+bool readVerifiedModel(Model &model, const QString &path, const QString &root,
+                       const QString &expectedHash, QString &error);
+bool isSolverRunArtifactPath(const QString &path);
 }
 
 typedef enum _ModelIOType

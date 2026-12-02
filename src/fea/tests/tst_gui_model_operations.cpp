@@ -14,6 +14,7 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QToolButton>
 #include <QPushButton>
@@ -52,6 +53,7 @@
 #include "convergence_graph_widget.h"
 #include "model_command_host.h"
 #include "model_io.h"
+#include "native_results_widget.h"
 #include "monitoring_point_graph_dialog.h"
 #include "problem_tree.h"
 #include "model_tree.h"
@@ -3357,6 +3359,270 @@ private slots:
                                  || manager.jobQuery(jobId).value(QStringLiteral("state")).toString() == QStringLiteral("succeeded"),
                                  120000);
         QTRY_VERIFY_WITH_TIMEOUT(manager.getNRunning() == 0 && manager.getNWaiting() == 0, 15000);
+    }
+
+    void nativeResultsWidgetDisplaysExactFrameAcrossSameNameJobs()
+    {
+#ifndef RANGE_M11_RESULT_FIXTURE
+        QSKIP("Native import fixture was not configured for this build.");
+#else
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QTemporaryDir first(directory.filePath("a-XXXXXX"));
+        QTemporaryDir second(directory.filePath("b-XXXXXX"));
+        QVERIFY(first.isValid() && second.isValid());
+        Session *session = Application::instance()->getSession();
+        ModelCommandHost *host = session->getModelCommandHost();
+        SolverManager &manager = SolverManager::getInstance();
+        SessionModelGuard models(session);
+        QStringList sources, jobs, artifacts;
+        QList<QJsonObject> registeredJobs;
+        for (int index = 0; index < 2; ++index)
+        {
+            const QString path = (index == 0 ? first : second).filePath("shared.rbm");
+            QProcess generator;
+            generator.start(QStringLiteral(RANGE_M11_RESULT_FIXTURE),
+                            {index == 0 ? QStringLiteral("beam") : QStringLiteral("beam-zero"), path});
+            QVERIFY(generator.waitForFinished(30000));
+            QCOMPARE(generator.exitStatus(), QProcess::NormalExit);
+            QVERIFY2(generator.exitCode() == 0, generator.readAllStandardError().constData());
+            Model source;
+            ModelIO::open(source, path);
+            source.setName("shared");
+            // Point supports share the beam material in the native GUI model.
+            for (uint point = 0; point < source.getNPoints(); ++point)
+                source.getPoint(point).setMaterial(source.getLine(0).getMaterial());
+            ModelIO::save(source, path, false);
+            const QString identity = models.add(source);
+            sources.append(identity);
+            const auto preview = commandPreview(session, identity, "analysis.run", {{"warningsAccepted", true}});
+            QVERIFY2(preview.value("status") == QJsonValue("preview"), qPrintable(QJsonDocument(preview).toJson()));
+            const QString previewId = preview.value("result").toObject().value("previewId").toString();
+            QVERIFY(host->approvePreview(previewId));
+            const auto submitted = commandExecute(session, previewId, QString("gui-exact-frame-%1").arg(index));
+            QVERIFY2(submitted.value("status") == QJsonValue("accepted"), qPrintable(QJsonDocument(submitted).toJson()));
+            const QString job = submitted.value("result").toObject().value("jobId").toString();
+            QVERIFY(!job.isEmpty());
+            jobs.append(job);
+            QTRY_COMPARE_WITH_TIMEOUT(manager.jobQuery(job).value("state").toString(), QString("succeeded"), 120000);
+            QTRY_VERIFY_WITH_TIMEOUT(manager.getNRunning() == 0 && manager.getNWaiting() == 0, 15000);
+            const auto queried = host->handle(hostRequest("native.job.query", {{"jobId", job}}));
+            QCOMPARE(queried.value("status"), QJsonValue("ok"));
+            const auto record = queried.value("result").toObject().value("job").toObject();
+            QVERIFY(record.value("resultArtifactVerified").toBool());
+            registeredJobs.append(record);
+            artifacts.append(record.value("resultArtifactId").toString());
+            QVERIFY(!artifacts.last().isEmpty());
+        }
+        QVERIFY(sources[0] != sources[1]);
+        QVERIFY(jobs[0] != jobs[1]);
+        QVERIFY(artifacts[0] != artifacts[1]);
+        QCOMPARE(session->getModel(session->findModelByCommandIdentity(sources[0])).getName(),
+                 session->getModel(session->findModelByCommandIdentity(sources[1])).getName());
+        session->removeModel(session->findModelByCommandIdentity(sources[0]));
+        QVERIFY(QFile::remove(first.filePath("shared.rbm")));
+        const auto sourceBStamp = session->modelCommandStamp(session->findModelByCommandIdentity(sources[1]));
+
+        NativeResultsWidget widget;
+        QJsonObject displayed, displayArguments;
+        widget.setQueryHandler([&](const QString &operation, const QJsonObject &arguments) {
+            const auto response = host->handle(hostRequest(operation, arguments));
+            if (operation == "native.result.display") { displayed = response; displayArguments = arguments; }
+            if (response.value("status") == "ok" || response.value("status") == "accepted")
+            {
+                auto result = response.value("result").toObject();
+                if (!result.contains("valid")) result.insert("valid", true);
+                return result;
+            }
+            return QJsonObject{{"valid", false}, {"code", response.value("code")}, {"message", response.value("message")}};
+        });
+        auto *node = widget.findChild<QLineEdit *>("nativeResultProbeNode");
+        auto *frames = widget.findChild<QComboBox *>("nativeResultProbeFrame");
+        auto *probeButton = widget.findChild<QPushButton *>("nativeResultProbe");
+        auto *fieldButton = widget.findChild<QPushButton *>("nativeResultDisplayField");
+        QVERIFY(node && frames && probeButton && fieldButton);
+        QJsonObject frozenA;
+        const auto showFrame = [&](int index, int record, double expectedUy) {
+            widget.setArtifact(jobs[index], artifacts[index], "shared.rbm");
+            QTRY_VERIFY(probeButton->isEnabled());
+            node->setText("117");
+            probeButton->click();
+            QTRY_VERIFY(frames->findData(record) >= 0);
+            frames->setCurrentIndex(frames->findData(record));
+            QTRY_COMPARE(widget.displaySnapshot().value("probe").toObject().value("recordNo").toInt(), record);
+            const auto snapshot = widget.displaySnapshot();
+            const auto probe = snapshot.value("probe").toObject();
+            QCOMPARE(snapshot.value("jobId"), QJsonValue(jobs[index]));
+            QCOMPARE(snapshot.value("artifactId"), QJsonValue(artifacts[index]));
+            QCOMPARE(probe.value("nodePhysicalId"), QJsonValue(117));
+            QVERIFY(std::abs(probe.value("componentsXYZ").toArray()[1].toDouble() - expectedUy) < 1e-12);
+            QTRY_VERIFY(fieldButton->isEnabled());
+            displayed = {};
+            fieldButton->click();
+            QVERIFY2(displayed.value("status") == QJsonValue("accepted"), qPrintable(QJsonDocument(displayed).toJson()));
+            const auto result = displayed.value("result").toObject();
+            QCOMPARE(displayArguments.value("recordNo"), probe.value("recordNo"));
+            QCOMPARE(displayArguments.value("expectedModelSha256"), probe.value("modelSha256"));
+            QCOMPARE(displayArguments.value("expectedManifestSha256"),
+                     snapshot.value("provenance").toObject().value("manifestSha256"));
+            QCOMPARE(result.value("recordNo"), probe.value("recordNo"));
+            QCOMPARE(result.value("timeS"), probe.value("timeS"));
+            QCOMPARE(result.value("modelSha256"), probe.value("modelSha256"));
+            QCOMPARE(result.value("originKind"), probe.value("originKind"));
+            QCOMPARE(result.value("origin"), probe.value("origin"));
+            const auto provenance = snapshot.value("provenance").toObject();
+            QCOMPARE(result.value("manifestSha256"), provenance.value("manifestSha256"));
+            const auto verified = result.value("displayDescriptor").toObject().value("verifiedFrame").toObject();
+            QCOMPARE(verified.value("jobId"), snapshot.value("jobId"));
+            QCOMPARE(verified.value("artifactId"), snapshot.value("artifactId"));
+            QCOMPARE(verified.value("recordNo"), probe.value("recordNo"));
+            QCOMPARE(verified.value("modelSha256"), probe.value("modelSha256"));
+            QCOMPARE(verified.value("manifestSha256"), provenance.value("manifestSha256"));
+            const QString document = result.value("documentId").toString();
+            models.track(document);
+            const uint id = session->findModelByCommandIdentity(document);
+            QVERIFY(id != RConstants::eod);
+            QVERIFY(session->getSelectedModelIDs().contains(id));
+            const auto picks = session->getPickList().getItems(id);
+            QCOMPARE(picks.size(), 1);
+            const auto &model = session->getModel(id);
+            const uint pickedNode = picks.first().getNodeID();
+            QCOMPARE(model.getNodePhysicalId(pickedNode), uint(117));
+            const auto &values = model.getVariable(model.findVariable(R_VARIABLE_DISPLACEMENT));
+            double magnitude = 0;
+            for (uint axis = 0; axis < 3; ++axis)
+            {
+                QCOMPARE(values.getValue(axis, pickedNode), probe.value("componentsXYZ").toArray()[axis].toDouble());
+                magnitude = std::hypot(magnitude, values.getValue(axis, pickedNode));
+            }
+            QVERIFY(std::abs(values.getValue(1, pickedNode) - expectedUy) < 1e-12);
+            QCOMPARE(magnitude, probe.value("magnitude").toDouble());
+            if (index == 0 && record == 12 && frozenA.isEmpty()) frozenA = snapshot;
+        };
+        showFrame(0, 12, -0.0041642667165860655);
+        QVERIFY(!QTest::currentTestFailed());
+        const QString earlyDocumentA = displayed.value("result").toObject().value("documentId").toString();
+        const uint earlyModelID = session->findModelByCommandIdentity(earlyDocumentA);
+        const auto &earlyModel = session->getModel(earlyModelID);
+        const QString earlyPath = earlyModel.getFileName();
+        const QString latestPath = registeredJobs[0].value("resultArtifactRef").toString();
+        QVERIFY(!earlyPath.isEmpty() && earlyPath != latestPath);
+        for (const auto &path : {earlyPath,latestPath})
+        {
+            QString saveError;
+            const auto lease = session->reserveModelSave(earlyModelID,path,earlyModel.nativeWritePaths(path,true),&saveError);
+            QVERIFY(!lease);
+            QVERIFY2(saveError.contains("solver run directory"),qPrintable(saveError));
+        }
+        const QString copyPath = directory.filePath("saved-copy.rbm");
+        QString saveError;
+        const auto copyLease = session->reserveModelSave(earlyModelID,copyPath,
+            earlyModel.nativeWritePaths(copyPath,true),&saveError);
+        QVERIFY2(copyLease,qPrintable(saveError));
+        session->abortModelSave(earlyDocumentA,copyLease);
+        const QString csvPath = directory.filePath("frozen-a.csv");
+        QString error;
+        widget.setHeld(true);
+        QVERIFY2(widget.exportCsv(csvPath, &error), qPrintable(error));
+        widget.setHeld(false);
+        showFrame(1, 12, 0.0);
+        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY(displayed.value("result").toObject().value("documentId").toString() != earlyDocumentA);
+        showFrame(0, 12, -0.0041642667165860655);
+        QVERIFY(!QTest::currentTestFailed());
+        QCOMPARE(widget.displaySnapshot(), frozenA);
+        QCOMPARE(displayed.value("result").toObject().value("documentId").toString(), earlyDocumentA);
+
+        // Parse quoted CSV cells lexically so JSON commas and escaped quotes survive.
+        QFile csv(csvPath);
+        QVERIFY(csv.open(QIODevice::ReadOnly));
+        const auto rows = csv.readAll().split('\n');
+        QCOMPARE(rows.size(), 3);
+        QStringList cells;
+        QString cell;
+        bool quoted = false;
+        const QString line = QString::fromUtf8(rows[1]);
+        for (int position = 0; position < line.size(); ++position)
+        {
+            const QChar character = line[position];
+            if (character == '"')
+            {
+                if (quoted && position + 1 < line.size() && line[position + 1] == '"') { cell += '"'; ++position; }
+                else quoted = !quoted;
+            }
+            else if (character == ',' && !quoted) { cells.append(cell); cell.clear(); }
+            else cell += character;
+        }
+        QVERIFY(!quoted);
+        cells.append(cell);
+        QCOMPARE(cells.size(), 15);
+        QCOMPARE(cells[0], jobs[0]);
+        QCOMPARE(cells[1], artifacts[0]);
+        QCOMPARE(cells[3], QString("node:117:displacement:magnitude"));
+        QCOMPARE(cells[4], QString("m"));
+        QCOMPARE(cells[9].toInt(), 12);
+        QCOMPARE(cells[10].toDouble(), frozenA.value("probe").toObject().value("timeS").toDouble());
+        QCOMPARE(cells[11].toDouble(), frozenA.value("probe").toObject().value("magnitude").toDouble());
+        QCOMPARE(QJsonDocument::fromJson(cells[6].toUtf8()).object(), frozenA.value("provenance").toObject());
+        QCOMPARE(QJsonDocument::fromJson(cells[6].toUtf8()).object().value("nodalProbe"), frozenA.value("probe"));
+
+        const QJsonObject valid{{"jobId", jobs[0]}, {"artifactId", artifacts[0]},
+            {"channelId", "node:117:displacement:X"}, {"recordNo", 12}};
+        const auto selectedBefore = session->getSelectedModelIDs();
+        const uint documentsBefore = session->getNModels();
+        const auto rejectBeforeSelection = [&](QJsonObject arguments) {
+            const auto response = host->handle(hostRequest("native.result.display", arguments));
+            QVERIFY2(response.value("status") == QJsonValue("rejected"), qPrintable(QJsonDocument(response).toJson()));
+            QCOMPARE(session->getSelectedModelIDs(), selectedBefore);
+            QCOMPARE(session->getNModels(), documentsBefore);
+        };
+        auto incorrect = valid;
+        incorrect.insert("artifactId", artifacts[1]);
+        rejectBeforeSelection(incorrect);
+        incorrect = valid; incorrect.insert("recordNo", 999999);
+        rejectBeforeSelection(incorrect);
+        incorrect = valid;
+        incorrect.insert("expectedModelSha256", QString(64, '0'));
+        incorrect.insert("expectedManifestSha256", frozenA.value("provenance").toObject().value("manifestSha256"));
+        rejectBeforeSelection(incorrect);
+        incorrect.insert("expectedModelSha256", frozenA.value("probe").toObject().value("modelSha256"));
+        incorrect.insert("expectedManifestSha256", QString(64, '0'));
+        rejectBeforeSelection(incorrect);
+        QVERIFY(!QTest::currentTestFailed());
+
+        // A changed registered manifest must fail even when the old document is open.
+        const QString manifestPath = registeredJobs[0].value("resultManifestRef").toString();
+        QFile manifest(manifestPath);
+        QVERIFY(manifest.open(QIODevice::ReadOnly));
+        const QByteArray original = manifest.readAll();
+        manifest.close();
+        auto restoreManifest = qScopeGuard([&] {
+            QFile restore(manifestPath);
+            if (restore.open(QIODevice::WriteOnly | QIODevice::Truncate)) restore.write(original);
+        });
+        QVERIFY(manifest.open(QIODevice::WriteOnly | QIODevice::Append));
+        QCOMPARE(manifest.write("\n"), qint64(1));
+        manifest.close();
+        rejectBeforeSelection(valid);
+        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY(manifest.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QCOMPARE(manifest.write(original), qint64(original.size()));
+        manifest.close();
+        restoreManifest.dismiss();
+        const auto directEarly = host->handle(hostRequest("native.result.display", valid));
+        QVERIFY2(directEarly.value("status") == QJsonValue("accepted"), qPrintable(QJsonDocument(directEarly).toJson()));
+        QCOMPARE(directEarly.value("result").toObject().value("documentId").toString(), earlyDocumentA);
+
+        session->removeModel(session->findModelByCommandIdentity(earlyDocumentA));
+        showFrame(0, 12, -0.0041642667165860655);
+        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY(displayed.value("result").toObject().value("documentId").toString() != earlyDocumentA);
+        const QString reopenedEarly = displayed.value("result").toObject().value("documentId").toString();
+        showFrame(0, 120, 0.002292248736639763);
+        QVERIFY(!QTest::currentTestFailed());
+        QVERIFY(displayed.value("result").toObject().value("documentId").toString() != reopenedEarly);
+        QCOMPARE(session->modelCommandStamp(session->findModelByCommandIdentity(sources[1])), sourceBStamp);
+#endif
     }
 
     void verifiedNativeResultOpensAsIndependentReusableDocument()

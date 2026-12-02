@@ -257,6 +257,8 @@ public:
         return session->modelCommandStamp(modelID).first;
     }
 
+    void track(const QString &identity) { identities.append(identity); }
+
 private:
     Session *session;
     QStringList identities;
@@ -1507,10 +1509,24 @@ private slots:
                     {"recordNo",record}}}});
         };
         const uint beforeDisplay = session->getNModels();
-        QCOMPARE(displayAt(400).value("code"), QJsonValue("FRAME_NOT_TERMINAL"));
-        QCOMPARE(displayAt(laterFrame.value("recordNo").toInt()).value("code"), QJsonValue("FRAME_NOT_TERMINAL"));
         QCOMPARE(displayAt(401).value("code"), QJsonValue("FRAME_NOT_FOUND"));
         QCOMPARE(session->getNModels(), beforeDisplay);
+        QString historyDocument;
+        for (const auto &expected : {reused, laterFrame})
+        {
+            const auto opened = displayAt(expected.value("recordNo").toInt());
+            QVERIFY2(opened.value("status") == "accepted", qPrintable(QJsonDocument(opened).toJson()));
+            const auto field = opened.value("result").toObject();
+            models.track(field.value("documentId").toString());
+            const auto selected = field.value("displayDescriptor").toObject().value("verifiedFrame").toObject();
+            QCOMPARE(selected.value("recordNo"), expected.value("recordNo"));
+            QCOMPARE(selected.value("modelSha256"), expected.value("sha256"));
+            QCOMPARE(selected.value("originKind"), expected.value("originKind"));
+            QCOMPARE(selected.value("origin"), expected.value("origin"));
+            QCOMPARE(selected.value("historyProof"), expected.value("historyProof"));
+            if (expected == reused) historyDocument = field.value("documentId").toString();
+        }
+        QCOMPARE(session->getNModels(), beforeDisplay + 2);
         const auto terminalFrame = frames.last().toObject();
         const auto displayed = displayAt(terminalFrame.value("recordNo").toInt());
         QVERIFY2(displayed.value("status") == "accepted", qPrintable(QJsonDocument(displayed).toJson()));
@@ -1530,12 +1546,25 @@ private slots:
             QCOMPARE(journal.at(index).toObject().value(QStringLiteral("sha256")), frames.at(index + 1).toObject().value(QStringLiteral("sha256")));
         }
 
-        // Even a semantically unchanged replacement must fail the retained
-        // registry hash; it cannot fall back to unattributed legacy history.
-        QFile ancestor(original.value(QStringLiteral("resultManifestRef")).toString());
-        QVERIFY(ancestor.open(QIODevice::WriteOnly | QIODevice::Append));
-        QCOMPARE(ancestor.write("\n"), qint64(1));
-        ancestor.close();
+        // Change only an ancestor after a new view has entered the Session.
+        // The final acceptance must still enforce the history chain.
+        QVERIFY(!historyDocument.isEmpty());
+        session->removeModel(session->findModelByCommandIdentity(historyDocument));
+        ModelCommandHost *host = session->getModelCommandHost();
+        bool ancestorChanged = false;
+        const auto changeOnPublication = connect(host, &ModelCommandHost::eventPublished, this, [&](const QJsonObject &event) {
+            if (event.value("type") != QJsonValue("document.result_opened")) return;
+            QFile ancestor(original.value("resultManifestRef").toString());
+            ancestorChanged = ancestor.open(QIODevice::WriteOnly | QIODevice::Append) && ancestor.write("\n") == 1;
+        });
+        const auto uncertain = displayAt(400);
+        disconnect(changeOnPublication);
+        QVERIFY(ancestorChanged);
+        QCOMPARE(uncertain.value("status"), QJsonValue("unknown"));
+        QCOMPARE(uncertain.value("code"), QJsonValue("RESULT_OPEN_UNKNOWN"));
+        models.track(uncertain.value("result").toObject().value("documentId").toString());
+
+        // A changed ancestor cannot fall back to unattributed legacy history.
         auto rejected = std::make_unique<SolverTask>(Application::instance()->getApplicationSettings(), restartID);
         QVERIFY(!rejected->captureInputSnapshot(restart, session->modelCommandStamp(restartID), restartID));
         QVERIFY(!manager.nativeResultQuery(restartedJob, QStringLiteral("catalog"), {}).value(QStringLiteral("valid")).toBool());

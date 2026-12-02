@@ -13,7 +13,6 @@
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QFile>
-#include <QTemporaryFile>
 #include <algorithm>
 #include <limits>
 
@@ -28,7 +27,6 @@
 #include "application.h"
 #include "model_io.h"
 #include "model_command_host.h"
-#include "trusted_artifact_paths.h"
 
 namespace
 {
@@ -93,43 +91,6 @@ bool publicationFilesMatch(const RProjectCatalog::SourceBinding &binding)
 RProjectCatalog::SourceBinding savedSource(const RProjectCatalog::Document &document)
 {
     return {document.sourcePath, document.resolvedSourcePath, document.sourceArtifacts, document.savedArtifactHash};
-}
-
-bool readRegisteredModel(Model &model, const QString &path, const QString &root,
-                         const QString &expectedHash, QString &error)
-{
-    QString openedPath;
-    auto source = TrustedArtifactPaths::openFileUnderRoot(path, root, &openedPath, &error, true);
-    if (!source || !samePath(path, openedPath)) return false;
-
-    QTemporaryFile copy;
-    if (!copy.open())
-    {
-        error = copy.errorString();
-        return false;
-    }
-    const qint64 size = source->size();
-    qint64 remaining = size;
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    while (remaining > 0)
-    {
-        const QByteArray chunk = source->read(qMin(remaining, qint64(1024 * 1024)));
-        if (chunk.isEmpty() || copy.write(chunk) != chunk.size()) return false;
-        hash.addData(chunk);
-        remaining -= chunk.size();
-    }
-    if (source->size() != size || QString::fromLatin1(hash.result().toHex()) != expectedHash || !copy.flush())
-        return false;
-    try
-    {
-        model.readFromVerifiedFile(path, copy);
-        return true;
-    }
-    catch (const RError &failure)
-    {
-        error = failure.getMessage();
-        return false;
-    }
 }
 
 }
@@ -1069,7 +1030,7 @@ bool Session::openProjectDocument(const QString &projectId, const QString &persi
             return reject(tr("The frozen snapshot changed. Refresh the project model list."));
         const QString workspace = projectCatalog->workspace();
         const QString path = QDir(workspace).filePath(document->snapshotRelativePath);
-        if (!readRegisteredModel(model, path, workspace, document->modelSha256, detail))
+        if (!ModelIOPrivate::readVerifiedModel(model, path, workspace, document->modelSha256, detail))
             return reject(tr("The frozen snapshot is missing or differs from the recorded file."));
         model.setName(tr("%1 (snapshot copy)").arg(document->label));
     }
@@ -1090,8 +1051,8 @@ bool Session::openProjectDocument(const QString &projectId, const QString &persi
         actual = RProjectCatalog::resolveSourceBinding(document->sourcePath, &detail);
         if (!actual || *actual != savedSource(*document))
             return reject(tr("The registered source has changed on disk. Open a frozen copy to recover the recorded model."));
-        if (!readRegisteredModel(model, actual->resolvedSourcePath, QFileInfo(actual->resolvedSourcePath).absolutePath(),
-                                 actual->savedArtifactHash, detail))
+        if (!ModelIOPrivate::readVerifiedModel(model, actual->resolvedSourcePath, QFileInfo(actual->resolvedSourcePath).absolutePath(),
+                                               actual->savedArtifactHash, detail))
             return reject(detail.isEmpty() ? tr("The registered source changed while it was being opened.") : detail);
         if (document->dirty)
             model.setName(tr("%1 (saved copy)").arg(document->label));
@@ -1664,6 +1625,12 @@ Session::ProjectPublicationLease Session::reserveModelSave(uint modelID, const Q
     if (QThread::currentThread() != thread())
     {
         if (error) *error = tr("Save targets must be checked on the document thread.");
+        return {};
+    }
+    if (ModelIOPrivate::isSolverRunArtifactPath(logicalPath)
+        || std::any_of(actualWritePaths.cbegin(),actualWritePaths.cend(),ModelIOPrivate::isSolverRunArtifactPath))
+    {
+        if (error) *error = tr("Save the model to a new location outside the solver run directory.");
         return {};
     }
     this->flushProjectCatalogUpdates();

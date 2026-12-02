@@ -790,6 +790,8 @@ if(RANGE_BUILD_TESTS)
         "RANGE_WF14_GEOMETRY_CONTROL_BOOTSTRAP=\"${CMAKE_SOURCE_DIR}/range-workflow/tests/wf14_geometry_control_bootstrap.py\";RANGE_WF14_PYTHON=\"${_wf14_test_python}\";RANGE_WF14_PACKAGE=\"${CMAKE_SOURCE_DIR}/range-workflow/python\";RANGE_WF14_SOLVER=\"$<TARGET_FILE:fea-solver>\";RANGE_WF14_NATIVE=\"$<TARGET_FILE:range-workflow-native>\";RANGE_WF14_NATIVE_RESULTS=\"$<TARGET_FILE:range-native-results>\";RANGE_WF14_IMPORT_FIXTURE=\"$<TARGET_FILE:range-workflow-native-import-fixture>\";RANGE_WF14_EXAMPLES=\"${CMAKE_SOURCE_DIR}/fea-solver/examples/stage9\"")
     set_source_files_properties(tests/tst_current_model_workflow.cpp PROPERTIES COMPILE_DEFINITIONS
         "RANGE_CURRENT_MODEL_TEST_FIXTURE=\"$<TARGET_FILE:range-workflow-native-import-fixture>\"")
+    set_source_files_properties(tests/tst_gui_model_operations.cpp PROPERTIES COMPILE_DEFINITIONS
+        "RANGE_M11_RESULT_FIXTURE=\"$<TARGET_FILE:range-workflow-native-import-fixture>\"")
     target_include_directories(tst_gui_model_lifecycle PRIVATE src)
     set_source_files_properties(tests/tst_project_session.cpp PROPERTIES COMPILE_DEFINITIONS
         "RANGE_PROJECT_TEST_CLI=\"$<TARGET_FILE:range-project>\";RANGE_PROJECT_TEST_SOLVER=\"$<TARGET_FILE:fea-solver>\";RANGE_PROJECT_TEST_NATIVE=\"$<TARGET_FILE:range-workflow-native>\"")

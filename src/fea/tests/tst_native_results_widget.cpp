@@ -65,6 +65,7 @@ struct ResultStore
                 : QJsonArray{QJsonObject{{"recordNo", 1}, {"timeS", .1}}, QJsonObject{{"recordNo", 3}, {"timeS", .3}}});
             response.insert("provenance", QJsonObject{{"completed", true}, {"frameCount", staticResult ? 1 : 2},
                 {"sourceSnapshotRef", QJsonObject{{"sourceRevision", "7"}, {"modelSha256", QString(64, 'c')}}},
+                {"manifestSha256", QString(64, 'd')},
                 {"terminalModel", QJsonObject{{"sha256", QString(64, 'b')}}}, {"nodalProbe", probe}});
         }
         else if (kind == "channels")
@@ -177,8 +178,10 @@ void TestNativeResultsWidget::staticProbeExportsExactNodeFrameAndProvenance()
     field->click();
     QCOMPARE(displayed.value("jobId"), snapshot.value("jobId"));
     QCOMPARE(displayed.value("artifactId"), snapshot.value("artifactId"));
-    QCOMPARE(displayed.value("channelId"), QJsonValue("node:7:displacement:X"));
+    QCOMPARE(displayed.value("channelId"), snapshot.value("channelId"));
     QCOMPARE(displayed.value("recordNo"), QJsonValue(0));
+    QCOMPARE(displayed.value("expectedModelSha256"), snapshot.value("probe").toObject().value("modelSha256"));
+    QCOMPARE(displayed.value("expectedManifestSha256"), snapshot.value("provenance").toObject().value("manifestSha256"));
     widget.setHeld(true); store.valueShift = 1; widget.refreshResults();
     QTest::qWait(30); QCOMPARE(widget.displaySnapshot(), snapshot);
 }
@@ -207,14 +210,18 @@ void TestNativeResultsWidget::transientProbeSelectsOnlyPersistedFramesAndRejects
     QCOMPARE(displayed.value("recordNo"), terminal.value("probe").toObject().value("recordNo"));
     QCOMPARE(displayed.value("jobId"), terminal.value("jobId"));
     QCOMPARE(displayed.value("artifactId"), terminal.value("artifactId"));
-    QCOMPARE(displayed.value("channelId"), QJsonValue("node:7:displacement:X"));
+    QCOMPARE(displayed.value("channelId"), terminal.value("channelId"));
     { const QSignalBlocker block(frames); frames->setCurrentIndex(1); }
     widget.setHeld(false);
     QCOMPARE(frames->count(), 2); QCOMPARE(frames->itemData(0).toInt(), 1); QCOMPARE(frames->itemData(1).toInt(), 3);
     frames->setCurrentIndex(0);
     QTRY_COMPARE(widget.displaySnapshot().value("probe").toObject().value("recordNo").toInt(), 1);
     QCOMPARE(widget.displaySnapshot().value("probe").toObject().value("timeS").toDouble(), .1);
-    QVERIFY(!field->isEnabled());
+    QVERIFY(field->isEnabled());
+    field->click();
+    QCOMPARE(displayed.value("recordNo"), QJsonValue(1));
+    QCOMPARE(displayed.value("expectedModelSha256"), QJsonValue(QString(64, 'a')));
+    QCOMPARE(displayed.value("expectedManifestSha256"), QJsonValue(QString(64, 'd')));
     widget.findChild<QLineEdit *>("nativeResultProbeNode")->setText("99");
     QSignalSpy failures(&widget, &NativeResultsWidget::queryFailed);
     widget.findChild<QPushButton *>("nativeResultProbe")->click();

@@ -51,7 +51,11 @@ produced 为当前 job 产生；reused-history 保留原 job/source/runtime、�
 
 Workflow FE output 展示实际 active/passive 幀；Document FE output 展示普通文档作业。曲线、表格、summary、冻结 CSV 使用同一 broker。CSV 每行保留身份、单位、范围、来源及逐幀 origin/historyProof，分页后的历史不丢来源。
 
-普通完成工件可点击 **Show terminal result field**，或使用 host `native.result.display` / Agent `native_result_display`，精确参数为 jobId/artifactId/channelId。宿主核验工件后在独立结果文档定位物理节点，显示该 incident entity group 的完整变量模长；时程仍为所选全局分量，模长不冒充分量。显示不修改源模型、数值版本或 Undo。旧的 native.result.open(jobId, expectedSHA) 保持可用。
+在 **Document FE output** 选择已完成作业和物理节点，点击 **Probe displacement**，再从已持久化的记录中选择一帧。**Show frame** 将该帧打开为独立结果文档并定位同一个节点。结果面板、冻结 CSV 的 `nodalProbe` 和文档描述符的 `verifiedFrame` 都保留记录号、MODEL SHA-256 和来源。显示场是相邻实体组的位移模长，探针还保留带符号的全局 XYZ 分量，单位为 m。
+
+求解器的 `.range-runs` 目录保留作业输入和结果证据。编辑打开的结果文档后，保存时请选择该目录之外的位置。
+
+Host `native.result.display` 接收 `jobId`、`artifactId`、`channelId` 以及可选的持久化 `recordNo`。指定记录时还可一并传入 `expectedModelSha256` 和 `expectedManifestSha256`，结果面板会使用冻结快照的这两个值。Host 校验失败会报告原因。按终帧显示的 **Show terminal result field**、Agent `native_result_display` 及 `native.result.open(jobId, expectedSHA)` 适用于现有终帧入口。
 
 ```python
 catalog = client.native_result(job_id, mode="passive", limit=1)

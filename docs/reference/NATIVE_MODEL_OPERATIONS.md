@@ -62,7 +62,8 @@ Page 字段由 Core `targets/context` schema 校验：`limit` 为 1–200，`off
 | `operation.query` | `{operationId}`；只查询当前 Host 内存中的操作 |
 | `native.jobs.query` | `{offset:nonnegative integer,limit:1..200}` |
 | `native.job.query` | `{jobId}` |
-| `native.result.open` | `{jobId,expectedSHA}`，expectedSHA 必须为小写 64 字符 SHA256 |
+| `native.result.open` | `{jobId,expectedSHA}`。可加 `frame:{artifactId,recordNo,catalogOffset,modelSha256,manifestSha256}` 打开已完成作业的指定记录。所有摘要为小写 64 字符 SHA-256，`expectedSHA` 仍为登记 logical 工件的摘要。 |
+| `native.result.display` | `{jobId,artifactId,channelId}`，可加已持久化的 `recordNo`。同时提供 `expectedModelSha256` 和 `expectedManifestSha256` 时会校验结果面板读到的确切帧。 |
 
 GUI Agent 通过窄工具适配器访问 host：`host_capabilities`、`context_query`、`document_inputs`、`document_targets`、`document_propose`、`native_jobs`、`native_job`、`native_result_open`。`knowledge_query` 只检索固定 allowlist 文件章节，返回最多 5 条有文件 SHA256 的短片段；它不会增加能力或授权。模型拿不到任意 Qt 方法、shell、文件读取或通用 RPC。工具目录没有 `host_approve`。GUI 的预览批准在可信 host/UI 中完成；显式任务授权也由 runner 在初始文档范围内检查，模型的文字或工具回复不能自行批准。
 
@@ -160,7 +161,7 @@ Native GUI job 目前报告 `queued`、`running`、`cancelling`、`succeeded`、
 
 结果若是 LINK，`resultArtifactSha256` 仍表示登记的 logical 文件原始字节，不能与 terminal MODEL 的 SHA 混用。Worker 读回前后验证完整来源链，registry 固定 `resultSourceBinding={logicalSourcePath,resolvedSourcePath,savedArtifactHash,sourceArtifacts:[{path,sha256},...]}`；其中 savedArtifactHash 是 terminal MODEL 的 SHA。打开和复用结果都重新比较完整固定链，即使 LINK 字节未变，只要 terminal 文件被改写也拒绝。
 
-`succeeded` 要求进程已启动并退出、退出码为 0、result readback 完整、报告路径匹配登记路径、SHA256 有效且与 manager 读回值相符。任一证据缺失时不能报 succeeded。Agent 可用 `native.result.open({jobId,expectedSHA})` 打开登记的成功结果；host 重新核对 job 状态、hash 和 native source binding 后，把结果加载为独立 GUI 文档，并记录 `sourceJob` / source project provenance。此操作不覆盖源文档；结果文档后来可独立编辑，Host 会标注 modified-since-open。
+`succeeded` 要求进程已启动并退出、退出码为 0、result readback 完整、报告路径匹配登记路径、SHA256 有效且与 manager 读回值相符。任一证据缺失时不能报 succeeded。Agent 可用 `native.result.open({jobId,expectedSHA})` 打开登记的成功结果。Host 重新核对 job 状态、哈希和 native source binding，再建立独立 GUI 文档及 `sourceJob` 来源描述。指定 `frame` 时，`catalogOffset` 是查询位置提示，Host 还会核对记录号、工件与文件哈希。指定帧的描述在 `displayDescriptor.verifiedFrame`，结果文档独立编辑后，Host 会标注 modified-since-open。
 
 普通 GUI 求解结果可通过 `native.result.catalog.query`、`native.result.channels.query`、`native.result.series.query` 和 `native.result.summary.query` 读取。Agent 使用 `native_result_query`，按登记的 job、artifact 和 channel ID 请求有界数据，返回通道单位和原生来源。时程样本来自实际发布的输出帧，采样间隔受运行输出策略限制。进度事件和独立工作区的 `telemetry.query` 各有独立来源。CSV 和跨界面数据契约见 [原生结果](NATIVE_RESULTS.md)。
 

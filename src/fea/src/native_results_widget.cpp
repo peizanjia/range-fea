@@ -118,8 +118,8 @@ NativeResultsWidget::NativeResultsWidget(QWidget *parent) : QWidget(parent)
     holdButton = new QPushButton(tr("Hold snapshot")); holdButton->setCheckable(true); holdButton->setObjectName("nativeResultHold");
     exportButton = new QPushButton(tr("Export CSV")); exportButton->setObjectName("nativeResultExport");
     auto *refresh = new QPushButton(tr("Refresh")); refresh->setObjectName("nativeResultRefresh");
-    fieldButton = new QPushButton(tr("Show terminal result field")); fieldButton->setObjectName("nativeResultDisplayField");
-    fieldButton->setToolTip(tr("Open the verified terminal result and locate this physical node in its native field."));
+    fieldButton = new QPushButton(tr("Show result field")); fieldButton->setObjectName("nativeResultDisplayField");
+    fieldButton->setToolTip(tr("Open the verified result at the selected stored record and locate this physical node."));
     selectors->addWidget(channelBox, 1);
     selectors->addWidget(rangeBox);
     layout->addLayout(selectors);
@@ -156,23 +156,30 @@ NativeResultsWidget::NativeResultsWidget(QWidget *parent) : QWidget(parent)
         if (workflowSource || !queryHandler || snapshot.value("provenance").toObject().value("completed") != QJsonValue(true)) return;
         const auto handler = queryHandler;
         const quint64 requestGeneration = generation;
-        QString channel = snapshot.value("channelId").toString();
         const auto probe = snapshot.value("probe").toObject();
-        if (!probe.isEmpty())
-            channel = QStringLiteral("node:%1:displacement:X").arg(probe.value("nodePhysicalId").toDouble(), 0, 'f', 0);
         QJsonObject arguments{{"jobId", snapshot.value("jobId")},
-            {"artifactId", snapshot.value("artifactId")}, {"channelId", channel}};
-        if (!probe.isEmpty()) arguments.insert("recordNo", probe.value("recordNo"));
+            {"artifactId", snapshot.value("artifactId")}, {"channelId", snapshot.value("channelId")}};
+        if (!probe.isEmpty())
+        {
+            arguments.insert("recordNo", probe.value("recordNo"));
+            arguments.insert("expectedModelSha256", probe.value("modelSha256"));
+            arguments.insert("expectedManifestSha256", snapshot.value("provenance").toObject().value("manifestSha256"));
+        }
         QJsonObject result;
         try { result = handler("native.result.display", arguments); }
         catch (...) { statusLabel->setText(tr("The native result field could not be opened.")); return; }
         if (requestGeneration != generation || snapshot.value("jobId") != QJsonValue(jobId)
             || snapshot.value("artifactId") != QJsonValue(artifactId)) return;
-        statusLabel->setText(result.value("valid").toBool()
-            ? tr("Displayed terminal %1 magnitude [%2] at physical node %3.")
-                .arg(result.value("variableId").toString().mid(4).replace('_', ' '), result.value("unit").toString(),
-                     result.value("nodePhysicalId").toVariant().toString())
-            : result.value("message").toString(tr("The native result field is unavailable.")));
+        if (!result.value("valid").toBool())
+        {
+            statusLabel->setText(result.value("message").toString(tr("The native result field is unavailable.")));
+            return;
+        }
+        const QString message = tr("Displayed %1 magnitude [%2] at physical node %3.")
+            .arg(result.value("variableId").toString().mid(4).replace('_', ' '), result.value("unit").toString(),
+                 result.value("nodePhysicalId").toVariant().toString());
+        statusLabel->setText(result.contains("recordNo")
+            ? message + tr(" Record %1.").arg(result.value("recordNo").toInt()) : message);
     });
     connect(rangeBox, &QComboBox::currentIndexChanged, this, &NativeResultsWidget::refreshView);
     connect(channelBox, &QComboBox::currentIndexChanged, this, [this] {
@@ -328,7 +335,8 @@ void NativeResultsWidget::receive(const QString &operation, const QJsonObject &r
             || !integer(probe.value("recordNo"), 0, 1000000) || !number(probe.value("timeS"))
             || !number(probe.value("magnitude")) || axes.size() != 3 || probe.value("unit") != QJsonValue("m")
             || frames.isEmpty() || frames.size() > 10000 || origin.value("completed") != QJsonValue(true)
-            || origin.value("nodalProbe").toObject() != probe || probe.value("modelSha256").toString().size() != 64)
+            || origin.value("nodalProbe").toObject() != probe || probe.value("modelSha256").toString().size() != 64
+            || origin.value("manifestSha256").toString().size() != 64)
         { fail(tr("The verified nodal probe is incomplete.")); return; }
         for (const auto &value : axes) if (!number(value)) { fail(tr("The nodal displacement is not finite.")); return; }
         bool represented = false;
@@ -458,6 +466,7 @@ void NativeResultsWidget::loadNodalProbe(bool useSelection)
         arguments.insert("nodePhysicalId", double(node));
     }
     if (useSelection && frameBox->currentIndex() >= 0) arguments.insert("recordNo", frameBox->currentData().toInt());
+    nodalSnapshot = {};
     query("nodal", arguments);
     refreshView(); statusLabel->setText(tr("Reading verified nodal displacement…"));
 }
@@ -507,13 +516,12 @@ void NativeResultsWidget::refreshView()
     holdButton->setText(holdButton->isChecked() ? tr("Resume display") : tr("Hold snapshot"));
     holdButton->setEnabled(!points.isEmpty() || holdButton->isChecked());
     exportButton->setEnabled(!points.isEmpty() && !probePending); canvas->snapshot = snapshot; canvas->update();
-    const auto displayedProbe = snapshot.value("probe").toObject();
-    const QString terminalSha = snapshot.value("provenance").toObject().value("terminalModel").toObject().value("sha256").toString();
-    const bool terminalProbe = snapshot.value("snapshotKind") == QJsonValue("nodal-displacement")
-        && (analysis == "static" || (!terminalSha.isEmpty() && displayedProbe.value("modelSha256") == QJsonValue(terminalSha)));
-    fieldButton->setEnabled((!nodalMode || terminalProbe) && !probePending && !workflowSource && bool(queryHandler)
+    const bool verifiedProbe = snapshot.value("snapshotKind") == QJsonValue("nodal-displacement");
+    fieldButton->setEnabled((!nodalMode || verifiedProbe) && !probePending && !workflowSource && bool(queryHandler)
                            && !snapshot.value("channelId").toString().isEmpty()
                            && snapshot.value("provenance").toObject().value("completed") == QJsonValue(true));
+    fieldButton->setText(verifiedProbe ? tr("Show frame %1").arg(snapshot.value("probe").toObject().value("recordNo").toInt())
+                                      : tr("Show terminal result field"));
     table->setRowCount(points.size());
     table->setHorizontalHeaderLabels({tr("Record"), tr("Time [s]"), tr("Value [%1]").arg(snapshot.value("unit").toString()), tr("Origin")});
     for (int row = 0; row < points.size(); ++row)
