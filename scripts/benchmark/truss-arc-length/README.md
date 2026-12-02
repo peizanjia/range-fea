@@ -18,3 +18,5 @@ python3 -I -B scripts/benchmark/truss-arc-length/run-native.py \
 ```
 
 The runner saves four accepted-point CSVs, verification metrics, and the SHA-256 digests of its source, linked archives and executable. The original `benchmark.py` provides a separate one-coordinate analytical example.
+
+The native solver-library implementation uses `RStructuralTrussArcLength`. Build and run `tst_structural_truss_arc_length` to repeat the two-bar cases with native model inputs, force a failed corrector, reopen accepted checkpoints, and read back a committed MODEL. The benchmark above provides the independent comparison. [Solver-library acceptance](../../../docs/rounds/2026-12-01-long-cycle-roadmap/EXECUTION_QUEUE.md#m21-弧长装配复算)
