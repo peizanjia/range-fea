@@ -1,0 +1,206 @@
+% !TeX program = xelatex
+\documentclass[UTF8,aspectratio=169,10pt,fontset=fandol]{ctexbeamer}
+\usetheme{Madrid}
+\usefonttheme{professionalfonts}
+\usepackage{booktabs,amsmath,amssymb,graphicx,tikz,appendixnumberbeamer}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\definecolor{Navy}{HTML}{17506B}
+\definecolor{Ink}{HTML}{193547}
+\definecolor{Teal}{HTML}{007E78}
+\definecolor{Coral}{HTML}{A3391F}
+\definecolor{Paleblue}{HTML}{E8F2F4}
+\setbeamercolor{structure}{fg=Navy}
+\setbeamercolor{normal text}{fg=Ink,bg=white}
+\setbeamercolor{alerted text}{fg=Coral}
+\setbeamercolor{frametitle}{fg=white,bg=Navy}
+\setbeamercolor{block title}{fg=white,bg=Navy}
+\setbeamercolor{block body}{fg=Ink,bg=Paleblue}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{blocks}[rounded][shadow=false]
+\setbeamersize{text margin left=7mm,text margin right=7mm}
+\setlength{\emergencystretch}{1em}
+\graphicspath{{figures/}}
+\newcommand{\Key}[1]{\textcolor{Navy}{\bfseries #1}}
+\newcommand{\Shot}[3][.61\textheight]{\begin{center}\includegraphics[width=\linewidth,height=#1,keepaspectratio]{#2}\par\vspace{.25ex}{\scriptsize\color{Navy}#3\par}\end{center}}
+\newcommand{\Label}[1]{{\color{Teal}\bfseries #1}}
+\newcommand{\Step}[2]{\par\noindent\Key{#1}\quad #2\par\vspace{.65ex}}
+\title[穿梁双孔布置]{智算机房液冷管线穿梁开孔布置}
+\subtitle{双跨框架的平面应力分析与孔位优化}
+\author[计算力学实践]{计算力学实践课程报告\quad 学号尾号 141}
+\date{2026 年 12 月}
+\hypersetup{pdftitle={智算机房液冷管线穿梁开孔布置},pdfauthor={计算力学实践 · 尾号141},bookmarksopen=true}
+% Coordinates in metres; dimensions and labels on the slides use millimetres.
+\newcommand{\FrameDrawing}[2][0]{%
+\begin{tikzpicture}[x=#2cm,y=#2cm,>=Latex,font=\scriptsize,line join=round]
+  \filldraw[fill=Paleblue,draw=Navy,line width=.7pt] (0,0)--(.4,0)--(.4,3.3)--(6.4,3.3)--(6.4,0)--(6.8,0)--(6.8,3.3)--(12.8,3.3)--(12.8,0)--(13.2,0)--(13.2,4.1)--(0,4.1)--cycle;
+  \ifnum#1=1
+    \foreach \x/\y in {2.75954/3.70030,2.95921/3.71845}{\draw[draw=Coral,fill=white,line width=.5pt] (\x,\y) circle[radius=.10];}
+    \draw[Coral,thin] (2.87,3.82)--(2.12,4.72) node[above left,text=Coral]{终选双孔};
+  \fi
+  \foreach \x in {.2,6.6,13}{\draw[Navy,line width=1pt] (\x-.36,-.065)--(\x+.36,-.065);
+     \foreach \dx in {-.27,-.08,.11,.30}{\draw[Navy,line width=.4pt] (\x+\dx,-.08)--(\x+\dx-.14,-.23);}}
+  \draw[Teal,line width=2.5pt] (.4,4.1)--(6.4,4.1);
+  \node[anchor=south,text=Teal] at (3.4,4.24){左跨梁顶评价边};
+  \fill[Coral] (3.4,3.3) circle(2.3pt);
+  \draw[Coral] (3.4,3.22)--(3.4,2.6); \node[anchor=north,text=Coral] at (3.4,2.6){梁底跨中 $M$};
+  \draw[<->,draw=Navy] (.4,-.57)--(6.4,-.57) node[midway,below]{6000};
+  \draw[<->,draw=Navy] (6.8,-.57)--(12.8,-.57) node[midway,below]{6000};
+\end{tikzpicture}}
+\begin{document}
+\section{框架的有限元计算}
+\begin{frame}[t]
+\vspace{.1cm}
+\begin{beamercolorbox}[center,rounded=true,sep=.24cm]{title}
+{\Large\bfseries 智算机房液冷管线穿梁开孔布置}\par\smallskip
+{\normalsize 双跨框架的平面应力分析与孔位优化}
+\end{beamercolorbox}
+\vfill\centering
+\FrameDrawing{.69}\par
+\vfill{\large 供水、回水各需一个直径 200 mm 的孔。应该开在左跨哪里？}\par
+\smallskip {\small 计算力学实践课程报告\quad 尾号 141\qquad 2026 年 12 月}\vfill
+\note{图中尺寸单位为毫米。先做一次无孔框架的静力计算，核对反力；随后用同一荷载与相同评价边比较孔位。}
+\end{frame}
+
+\begin{frame}{任务与评价位置}
+\begin{columns}[T,onlytextwidth]
+\begin{column}{.60\textwidth}
+\centering\vspace{.4cm}\FrameDrawing{.62}\par
+\smallskip {\scriptsize 长度单位为 mm。原点取左柱外侧柱脚，$x$ 向右，$y$ 向上。}
+\end{column}
+\begin{column}{.37\textwidth}
+\Step{计算对象}{两跨净宽均为 6000 mm。梁高 800 mm，柱宽 400 mm，三处柱脚固支。}
+\Step{如何选孔}{沿高亮梁顶读取竖向位移。在 $400\le x\le6400$ mm 上取最大下挠 $W=\max(-u_y)$。}
+\Step{如何交作业}{另取梁底 $M=(3400,3300)$ mm，报告开孔前后的下挠及变化率。}
+\end{column}
+\end{columns}
+\note{最大值的位置会随孔位移动，不能只读取 M 点，也不能以彩色云图的位移模值代替竖向位移。}
+\end{frame}
+
+\begin{frame}{建立几何：梁与三根柱共用一个平面域}
+\begin{columns}[T,onlytextwidth]
+\begin{column}{.62\textwidth}
+\Shot[.36\textheight]{first-draft}{二维画布中的闭合外轮廓}
+\begin{columns}[c,onlytextwidth]
+\column{.54\linewidth}\includegraphics[width=\linewidth,height=.22\textheight,keepaspectratio]{first-joint}
+\column{.44\linewidth}{\small 梁柱交界的网格连续，节点共同传递内力。}
+\end{columns}
+\end{column}
+\begin{column}{.35\textwidth}
+\Step{Model → New…}{选择 2D sketch (XY plane)。}
+\Step{Polyline → Coordinates…}{沿外轮廓依次输入梁柱拐点；梁顶保留四段机柜的端点，梁底保留 $M$。最后按 Enter 闭合。}
+\Step{Points / Lines / Surfaces}{树中分别列出点组、线组、面组，用于选取和赋值。整个框架对应一个面组。}
+\end{column}
+\end{columns}
+\note{软件使用米。先输入 (0,0)、(0.4,0)、(0.4,3.3)，沿左跨梁底走向中柱，然后绕过右柱并沿梁顶返回。完整顶点表在操作手册。该连续域免去零件间的接触或绑定定义。}
+\end{frame}
+
+\begin{frame}{生成网格：在二维画布上选取单元尺寸与阶次}
+\begin{columns}[T,onlytextwidth]
+\column{.54\textwidth}
+\Shot[.30\textheight]{first-mesh-dialog}{Mesh → Generate 2D mesh… 的单元阶次菜单（双孔板示例）}
+\Shot[.24\textheight]{first-hole}{原生草图生成的试样 A，孔内留空、孔缘局部细化}
+\column{.43\textwidth}
+\Step{课堂无孔框架}{设置目标边长 0.24 m，选六节点三角形 TRI2。生成 617 个单元、1446 个节点。用画布底栏 Mesh 显示边线。}
+\Step{平面应力}{厚度方向可自由收缩。计算取 $\sigma_z=\tau_{xz}=\tau_{yz}=0$；面内位移由二次形函数插值。}
+\Step{正式选孔}{Gmsh 保留圆孔弧线并生成曲边六节点单元，将对应原生模型载入 Range FEA，在同一评价边上比较。}
+\end{columns}
+\note{草图尚未提交时选择 Generate 2D mesh；直接点 Apply 使用默认三节点网格。原生草图的孔边以直线小段逼近，二次单元在边上共享中点。正式批算使用保留孔弧的网格。}
+\end{frame}
+
+\begin{frame}{赋材料并固定三个柱脚}
+\begin{columns}[T,onlytextwidth]
+\column{.50\textwidth}
+\includegraphics[width=.9\linewidth,height=.14\textheight,keepaspectratio]{first-material-head}\par\smallskip
+\includegraphics[width=.9\linewidth,height=.28\textheight,keepaspectratio]{first-material}\par\smallskip
+{\small 框架面组的实际材料属性。$\rho=25\,000/9.81\approx2548.42\ \mathrm{kg/m^3}$。}
+\column{.47\textwidth}
+\Step{Physics → Materials}{选 Select → Surfaces，点横梁内部。勾选相应材料，检查 $E=30$ GPa、$\nu=0.20$。厚度取 $t=0.001$ m。}
+\Step{Physics → Boundary conditions}{改选 Lines。先点一处柱脚横边，再按 Ctrl 加选其余两处。勾 Displacement，将 $u_x,u_y$ 启用并置零。}
+\end{columns}
+\vfill\centering\includegraphics[width=.86\textwidth,height=.095\textheight,keepaspectratio]{first-feet}\par
+{\scriptsize 三处蓝色约束符号均应落在柱脚；新建二维面已约束面外位移。}
+\note{材料库条目需显式勾选才能赋给所选实体。检查选中对象和已赋材料来源，再修改数值。选中单元裸边时，先用 Create edge region 建立可赋值边组。}
+\end{frame}
+
+\begin{frame}{施加载荷：四组机柜与框架自重}
+\begin{columns}[T,onlytextwidth]
+\column{.48\textwidth}
+\includegraphics[width=\linewidth]{first-cabinets}\par
+\Shot[.32\textheight]{first-force}{同选四组机柜边，右栏显示组名和每条线单元的力}
+\column{.49\textwidth}
+\Step{尾号 141}{移动量为 1950 mm。两跨各设两段向下的均布荷载，每段长 600 mm。}
+{\small\begin{tabular}{@{}ll@{}}\toprule 梁跨 & 两段荷载的全局 $x$ 区间（mm）\\\midrule 左跨 & 1950--2550，3550--4150\\右跨 & 8350--8950，9950--10550\\\bottomrule\end{tabular}}\par\medskip
+\Step{Force}{每段 $0.35\times600=210$ N。图中每段有 3 条等长边，每条 $F_y=-70$ N。}
+\Step{Environment}{点选框架面，设 $g_y=-9.81$ m/s$^2$。无孔框架自重为 363 N。}
+\end{columns}
+\note{尾号 (1,4,1) 得 14+12+5+4=35，除以 22 余 13，因此 d=13×150=1950 mm。施加每单元合力时应按该条边的长度折算。不等长边要分别计算。}
+\end{frame}
+
+\begin{frame}{提交无孔作业，先核对竖向平衡}
+\begin{columns}[c,onlytextwidth]
+\column{.55\textwidth}\Shot[.56\textheight]{first-field}{Results → Contours，无孔课堂网格的 von Mises 应力（Pa）}
+\column{.42\textwidth}
+\Step{Study → Check and solve}{核对预检条目，点 Start solver。完成后进入 Results，选择要读的场量。}
+\begin{block}{同一无孔模型的竖向合力}
+四组机柜\hfill $4\times210=840$ N\\
+框架自重\hfill $363$ N\\\smallskip
+三个柱脚的支反力合计\hfill \textbf{1203 N}
+\end{block}
+{\small 取向上为正，$1203-840-363=0$。再观察梁柱交界和梁跨内的应力分布。}
+\end{columns}
+\note{自重由面积 14.52 平米、厚度 0.001 米和重度 25000 牛每立方米算得。复核支反力时从支座节点内力扣去分配到这些节点的外载。本次结果取自真实课堂网格，正式位移见后面的细网格比较。}
+\end{frame}
+
+\input{optimization}
+\input{innovation}
+
+\section{结论}
+\begin{frame}{结论与课程交付}
+\begin{columns}[c,onlytextwidth]
+\column{.52\textwidth}
+\centering\FrameDrawing[1]{.54}\par\smallskip
+{\small 梁顶最大下挠从 \Key{0.950541} 降至 \Key{0.945935 mm}。梁底 $M$ 点下挠变化率为 \Key{$-0.45731\%$}。}
+\column{.45\textwidth}
+\Step{孔心坐标（mm）}{$(2759.54,3700.30)$ 与 $(2959.21,3718.45)$。}
+\Step{结论范围}{终选方案孔间净距 0.5 mm，与第二名的最大下挠相差约 $2.42\times10^{-6}$ mm。这是本二维模型、九组细网格候选中的最低值。}
+\Step{提交材料}{无孔与终选双孔模型、独立计算程序、程序说明、结果对比及同网格复算报告。}
+\end{columns}
+\note{两孔相互接近带来的位移收益很小。若施工要求规定最小孔净距，约束及候选排序需要随之重新计算。压电和自适应算例分别验证软件功能，未参与框架孔位排名。}
+\end{frame}
+\appendix
+\begin{frame}{备查\quad 模型、程序与核验记录}
+\small
+\begin{tabular}{@{}p{.24\linewidth}p{.69\linewidth}@{}}
+\toprule 核查对象 & 对应材料和读取方法 \\ \midrule
+模型与结果 & 复算目录的 \texttt{results/baseline}、\texttt{results/opened}。用 Range FEA 打开 \texttt{input.rbm} 检查输入，打开 \texttt{frame-00000.rbm} 查看场。\\[.6em]
+正式搜索与排序 & \texttt{results/steps.csv} 保存逐次试移；\texttt{results/finalists.csv} 保存九组细网格比较；\texttt{comparison/top\_edge\_curves.csv} 保存梁顶位移。\\[.6em]
+独立程序与说明 & 课程提交包的 \texttt{program/}、\texttt{documents/}。两套程序用同一网格，分别组装、求解并比较位移和反力。\\[.6em]
+本轮软件核验 & Ubuntu 26.04 / Qt 6.10.2。课堂无孔与双孔均重新生成、求解与读回。终选位移从正式结果场重新提取；本机助手动作用测试接口及原生求解器验证。\\
+\bottomrule
+\end{tabular}
+\note{演示包说明列有本机路径。正式批算保留 Range FEA 的组装及结果恢复，线性方程组由 CHOLMOD 求解，独立程序使用 SciPy。}
+\end{frame}
+
+
+\begin{frame}{备查\quad 从 Gmsh 网格到 Range FEA 实体组}
+\begin{columns}[T,onlytextwidth]
+\column{.57\textwidth}
+\Shot[.30\textheight]{first-gmsh}{Gmsh 实际界面，初始双孔试样 A 的全框架网格}
+\Shot[.20\textheight]{first-hole}{Range FEA 原生草图试样 A 的左跨孔缘，放大观察边线}
+\column{.40\textwidth}
+\Shot[.22\textheight]{first-tree}{Range FEA 模型树，画面为无孔课堂模型}
+{\small\Key{进入软件后复核三项}\par
+检查两个孔内留空；按线组核对三处柱脚和四段机柜；核对面组厚度及平面应力材料。存入原生模型后，以 \texttt{.rbm} 打开模型和结果。}
+\end{columns}
+\note{正式批算网格与现场草图网格来自两条可以复核的建模路径。对比两种网格时需同时标出单元阶次、目标尺寸和曲边几何。}
+\end{frame}
+
+\begin{frame}{备查\quad 题目、方法与实验依据}
+\small
+\Step{[1]}{《计算力学实践作业：智算机房液冷管线穿梁开孔布置》，大作业考核 2026-2，第 2--8 页。工况、测点和提交要求按题面。}
+\Step{[2]}{Gmsh Reference Manual，教程 t4、t10。圆弧几何与局部网格尺度。\quad\href{https://gmsh.info/doc/texinfo/gmsh.html}{\textcolor{Teal}{Gmsh 官方手册}}}
+\Step{[3]}{SciPy 文档，\texttt{scipy.stats.qmc.Sobol}。用于四维孔心初始位置采样。\quad\href{https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.qmc.Sobol.html}{\textcolor{Teal}{SciPy 方法说明}}}
+\Step{[4]}{尾号 141《结果对比报告》《Range FEA 复算对比》，2026 年 12 月。孔位、网格档位、位移曲线及独立复核。}
+\Step{[5]}{Range FEA 实验记录：L 形件自适应网格与压电悬臂原生验证，2026 年 11 月；课程 GUI 分支的工作区、加密、助手及诊断验收，2026 年 12 月。}
+\end{frame}
+\end{document}

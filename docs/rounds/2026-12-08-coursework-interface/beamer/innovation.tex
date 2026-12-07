@@ -1,0 +1,129 @@
+\section{软件扩展与验证}
+
+% Screenshot crops: coursework-planar-canvas-20261208/final-l-{membrane,adaptive-entry}.png.
+% Benchmark: adaptive-mesh-20261118/verified-benchmarks.json, lShape.
+\begin{frame}{自适应网格加密}
+  \Key{Mesh $\to$ Adaptive refinement $\to$ Start adaptive}\par\smallskip
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{.43\textwidth}
+      \Shot[.56\textheight]{inn-l-mesh.png}{独立 L 形薄片，关注内凹角}
+    \end{column}
+    \begin{column}{.54\textwidth}
+      \Shot[.17\textheight]{inn-adaptive-controls.png}{求解基准网格后设定加密目标}
+      \medskip
+
+      \textbf{独立 L 形件基准}
+
+      \smallskip
+      \begin{tabular}{@{}lrrr@{}}
+        \hline
+        & 初始 & 第 1 轮 & 第 2 轮 \\
+        \hline
+        三角形单元数 & 630 & 679 & 925 \\
+        归一化残差指标 $\eta$ & 0.918 & 0.794 & 0.662 \\
+        \hline
+      \end{tabular}
+
+      \medskip
+      \small 按单元边的力不平衡标记局部单元，加密后复算。达到指标目标或资源预算即停。
+    \end{column}
+  \end{columns}
+  \note{先指出内凹角，解释相邻单元沿公共边的牵引力跳量以及外边界牵引与指定载荷的偏差。用这些量构造能量型启发指标，优先加密累计贡献大的单元并复算。表中为独立 L 形件原生基准，三节点线弹性算例经过两轮，归一化指标由 0.918 降至 0.662。达到指标目标和耗尽预算是两种停止原因。孔板另有一次界面验证，指标从 19.24\% 降到 15.53\%，达到了该孔板的 16\% 目标。}
+\end{frame}
+
+% Screenshot crop: coursework-planar-canvas-20261208/final-piezo-control-comparison.png.
+% Initial-state-inclusive baseline: piezo-control-repair-20261112/native/verification.json.
+\begin{frame}{压电悬臂的主动减振}
+  \Key{Results $\to$ Control comparison}\par\smallskip
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{.65\textwidth}
+      \Shot[.59\textheight]{inn-piezo-curves.png}{独立悬臂数值算例。上图为末端位移，下图为 MPC 请求和实际施加电压。}
+    \end{column}
+    \begin{column}{.32\textwidth}
+      \textbf{末端位移 RMS（mm）}
+
+      \smallskip
+      \begin{tabular}{@{}lr@{}}
+        \hline
+        无控 & 0.684757 \\
+        LQR & 0.478869 \\
+        MPC & 0.446974 \\
+        \hline
+      \end{tabular}
+
+      \smallskip
+      {\small 同时刻配对 1660 点，
+      $0.0002$ 至 $0.332\,\mathrm{s}$。}
+
+      \medskip
+      {\small 作业基准含初始点。无控 $0.6850$，MPC $0.4475\,\mathrm{mm}$。}
+    \end{column}
+  \end{columns}
+  \medskip
+  \small 测振后预测响应，按 $\pm100\,\mathrm{V}$ 和 $10\,\mathrm{kV/s}$ 约束施加电压。根部贴片电致伸缩，以弯矩抑振。
+  \note{演示从 Physics 的 Piezo control 配置控制器，再到 Results 打开 Control comparison。数值梁从 1 mm 的首阶末端振幅释放，软件读取有限元振动状态，投影到首阶降阶模型，每 10 ms 更新电压。LQR 根据当前状态反馈，MPC 预测一段未来响应并逐次施加当前首个动作。悬臂贴片电致伸缩产生控制弯矩。例中电压限幅为正负 100 V，变化率限值为 10 kV/s，可以在下图辨认台阶请求与斜坡施加。界面 RMS 用 0.0002 至 0.332 s 的全部配对样点。作业参照另计了初态，调参 MPC 相对无控下降约 34.7\%。}
+\end{frame}
+
+% Screenshot crops: coursework-planar-canvas-20261208/final-assist-{actions,repair-draft}.png.
+% Native execution evidence: coursework-planar-canvas-20261208/verify-agent-native/tests.log.
+\begin{frame}{Assistant 执行本机分析任务}
+  \Key{Assistant $\to$ 提供商设置}\par\smallskip
+  \small 在侧栏菜单配置 DeepSeek 或兼容接口的端点、模型和密钥。
+
+  \medskip
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{.48\textwidth}
+      \textbf{用操作菜单调用本机求解器}
+
+      \smallskip
+      \Shot[.29\textheight]{inn-assist-actions.png}{Actions $\to$ Check and solve locally\ldots}
+      \small 先检查当前模型，再在原生窗口确认启动。
+    \end{column}
+    \begin{column}{.48\textwidth}
+      \textbf{从诊断页生成修复草稿}
+
+      \smallskip
+      \Shot[.29\textheight]{inn-assist-draft.png}{诊断转入可编辑输入框，保留文档和修订号。}
+      \small 审阅建议和作用对象，再确认是否执行修改。
+    \end{column}
+  \end{columns}
+  \medskip
+  \begin{block}{已验收的动作}
+    \small 预设提供商响应驱动工具调用。杆件、梁件及授权数值修复均启动了真实本机求解。
+  \end{block}
+  \note{打开常驻的 Codex 样式 Assistant 侧栏。右上角菜单可配置 DeepSeek 或兼容接口，此次验收用受控提供商响应驱动工具动作。左图来自课程框架，指向入口 Check and solve locally，接入原生预检和求解。右图来自缺材料孔板，Study 的 Review improvements in Assist 只把当前诊断、文档标识和修订号写成待审草稿。修复要预览影响范围并由操作者确认。工具链测试用真实求解器运行拉伸杆、悬臂梁和带受控修复的杆模态算例。}
+\end{frame}
+
+% Screenshot crops: coursework-planar-canvas-20261208/final-study-{before-repair,diagnostics}.png
+% and final-results-reliability.png. The precheck and registered job are distinct documents.
+\begin{frame}{从求解预检到结果可靠性}
+  \Key{Study $\to$ Residual diagnostics \qquad Results $\to$ Reliability}\par\smallskip
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{.50\textwidth}
+      \textbf{双孔板预检定位缺材料}
+
+      \smallskip
+      \Shot[.095\textheight]{inn-study-material.png}{文档修订 1，尚无对应作业。}
+      \Shot[.095\textheight]{inn-study-error-row.png}{报错指向 \texttt{Planar region 1 face}。}
+      \small 核对文档和修订，给该面补材料、检查约束，再点 \textbf{Check and solve}。
+    \end{column}
+    \begin{column}{.46\textwidth}
+      \textbf{课程开孔框架的已登记作业}
+
+      \smallskip
+      \Shot[.095\textheight]{inn-study-job.png}{修订 2 的作业成功完成。}
+      \Shot[.095\textheight]{inn-reliability-check.png}{该结果的独立数值复核未登记。}
+    \end{column}
+  \end{columns}
+
+  \medskip
+  \small
+  \begin{tabular}{@{}l@{\qquad}l@{}}
+    \textbf{作业身份} & 核对文档、修订、作业与结果文件。 \\
+    \textbf{求解残差与反力} & 分别核对离散方程收敛、反力合计与外载平衡。 \\
+    \textbf{独立复算} & 用独立程序对照同网格的位移和反力。 \\
+  \end{tabular}
+  \par\smallskip
+  独立杆件修复测试经三次本机求解，达到首阶频率相对误差 $2\%$ 的容差。
+  \note{左图的双孔板是尚未求解的预检例，首条报错指出哪个面缺材料，另有一条约束警告。确认该文档及修订后回到 Physics 赋材料，按工况核对约束，再用 Check and solve 发起新计算。右图是另一份文档中的课程框架作业，用来演示成功记录的来源和有效范围。登记的文件身份、迭代残差和支反力平衡各有记录口径。第 13 页是独立程序的同网格复核，界面这条作业未登记独立验证。另有一个授权的小杆件模态算例通过增加网格分段，经过三次本机求解，满足了首阶频率的相对误差容差。}
+\end{frame}
