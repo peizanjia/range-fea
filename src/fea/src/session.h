@@ -220,6 +220,11 @@ class Session : public QObject
         bool publishGeneratedMesh(const QPair<QString, quint64> &sourceStamp, const QString &sessionEpoch,
                                   const Model &mesh, QString *error);
 
+        //! Publish a prepared local sketch edit and its undo history atomically.
+        bool publishPlanarCandidate(const QPair<QString, quint64> &sourceStamp,
+                                    const RModel &candidate, const QString &description,
+                                    QString *error = nullptr);
+
         //! Remove model from the list.
         void removeModel(uint position);
 

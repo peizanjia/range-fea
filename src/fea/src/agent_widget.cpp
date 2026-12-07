@@ -741,9 +741,8 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     auto *rootLayout = new QVBoxLayout(this);
     rootLayout->setContentsMargins(8, 8, 8, 8);
     rootLayout->setSpacing(6);
-    // Keep the transcript scrollable while approval and question controls stay
-    // in the fixed outer layout. At high DPI, a long transcript can otherwise
-    // cover the visible controls inside this scroll area's content widget.
+    // Keep the conversation flexible while the header and composer stay anchored.
+    // The outer scroll area also contains progressively disclosed history/details.
     auto *historyScroll = new QScrollArea(this);
     historyScroll->setObjectName(QStringLiteral("agentHistoryScroll"));
     historyScroll->setWidgetResizable(true);
@@ -766,18 +765,44 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     header->addStretch(1);
     newChat = new QToolButton;
     newChat->setObjectName(QStringLiteral("agentNewChat"));
-    newChat->setText(tr("New chat"));
+    newChat->setText(tr("+"));
+    newChat->setToolTip(tr("New chat"));
     newChat->setToolButtonStyle(Qt::ToolButtonTextOnly);
     newChat->setAccessibleName(tr("Start a new conversation"));
     header->addWidget(newChat);
     settingsButton = new QToolButton;
     settingsButton->setObjectName(QStringLiteral("agentSettings"));
-    settingsButton->setText(tr("Settings"));
+    settingsButton->setText(tr("…"));
+    settingsButton->setToolTip(tr("Assistant menu"));
+    settingsButton->setPopupMode(QToolButton::InstantPopup);
+    auto *assistantMenu = new QMenu(settingsButton);
+    auto *settingsAction = assistantMenu->addAction(tr("Settings…"));
+    settingsAction->setObjectName(QStringLiteral("agentOpenSettings"));
+    auto *optionsAction = assistantMenu->addAction(tr("Conversation options"));
+    optionsAction->setCheckable(true);
+    auto *detailsAction = assistantMenu->addAction(tr("Tool activity and document events"));
+    detailsAction->setCheckable(true);
+    assistantMenu->addSeparator();
+    auto *helpAction = assistantMenu->addAction(tr("What can the assistant do?"));
+    settingsButton->setMenu(assistantMenu);
     settingsButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    settingsButton->setAccessibleName(tr("Open assistant settings"));
+    settingsButton->setAccessibleName(tr("Assistant menu and settings"));
     header->addWidget(settingsButton);
-    layout->addLayout(header);
+    auto *historyToggle = new QToolButton(this);
+    historyToggle->setObjectName(QStringLiteral("agentHistoryToggle"));
+    historyToggle->setText(tr("History"));
+    historyToggle->setCheckable(true);
+    historyToggle->setAccessibleName(tr("Show saved conversations"));
+    header->insertWidget(header->count() - 1, historyToggle);
+    rootLayout->insertLayout(0, header);
 
+    auto *historyPanel = new QWidget(this);
+    historyPanel->setObjectName(QStringLiteral("agentHistoryPanel"));
+    auto *historyLayout = new QVBoxLayout(historyPanel);
+    historyLayout->setContentsMargins(0, 0, 0, 0);
+    historyPanel->hide();
+    layout->addWidget(historyPanel);
+    connect(historyToggle, &QToolButton::toggled, historyPanel, &QWidget::setVisible);
     auto *historyRow = new QHBoxLayout;
     conversationChoice = new QComboBox(this);
     conversationChoice->setObjectName(QStringLiteral("agentConversationChoice"));
@@ -800,7 +825,7 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     deleteAction->setObjectName(QStringLiteral("agentDeleteConversation"));
     historyMenu->setMenu(conversationMenu);
     historyRow->addWidget(historyMenu);
-    layout->addLayout(historyRow);
+    historyLayout->addLayout(historyRow);
     auto *historyNavigation = new QHBoxLayout;
     branchMessageChoice = new QComboBox(this);
     branchMessageChoice->setObjectName(QStringLiteral("agentBranchMessage"));
@@ -813,12 +838,12 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     historyNext->setObjectName(QStringLiteral("agentHistoryNext"));
     historyNavigation->addWidget(historyPrevious);
     historyNavigation->addWidget(historyNext);
-    layout->addLayout(historyNavigation);
+    historyLayout->addLayout(historyNavigation);
     historyStatus = new QLabel(this);
     historyStatus->setObjectName(QStringLiteral("agentHistoryStatus"));
     historyStatus->setWordWrap(true);
     historyStatus->setTextFormat(Qt::PlainText);
-    layout->addWidget(historyStatus);
+    historyLayout->addWidget(historyStatus);
     connect(conversationChoice, &QComboBox::activated, this, [this](int index) {
         if (runner.isActive()) return;
         const QString id = conversationChoice->itemData(index).toString();
@@ -831,9 +856,15 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     connect(historyPrevious, &QPushButton::clicked, this, [this] { renderHistoryPage(qMax(0, historyOffset - 50)); });
     connect(historyNext, &QPushButton::clicked, this, [this] { renderHistoryPage(historyOffset + 50); });
 
-    auto *hint = new QLabel(tr("Ask about the selected model or supported analysis tasks."));
+    auto *hint = new QLabel(tr("Ask about the current model, diagnose an error, or describe a change. "
+                              "The assistant reads live model context and uses supported tools. "
+                              "Changes requiring approval appear for review before execution. "
+                              "Configure a DeepSeek or compatible API in Settings. Ctrl+Enter sends."));
+    hint->setObjectName(QStringLiteral("agentHelp"));
     hint->setWordWrap(true);
+    hint->hide();
     layout->addWidget(hint);
+    connect(helpAction, &QAction::triggered, hint, [hint] { hint->setVisible(hint->isHidden()); });
 
     state = new QLabel(tr("Ready"));
     state->setObjectName(QStringLiteral("agentConversationStatus"));
@@ -844,6 +875,13 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     state->setToolTip(tr("Conversation status"));
     layout->addWidget(state);
 
+    auto *detailsPanel = new QWidget(this);
+    detailsPanel->setObjectName(QStringLiteral("agentDetailsPanel"));
+    auto *detailsLayout = new QVBoxLayout(detailsPanel);
+    detailsLayout->setContentsMargins(0, 0, 0, 0);
+    detailsPanel->hide();
+    layout->addWidget(detailsPanel);
+    connect(detailsAction, &QAction::toggled, detailsPanel, &QWidget::setVisible);
     activityScroll = new QScrollArea(this);
     activityScroll->setObjectName(QStringLiteral("agentActivityHistory"));
     activityScroll->setWidgetResizable(true);
@@ -858,7 +896,7 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     activityCardsLayout->addStretch(1);
     activityScroll->setWidget(activityCards);
     activityScroll->hide();
-    layout->addWidget(activityScroll);
+    detailsLayout->addWidget(activityScroll);
 
     auto *eventToggle = new QToolButton;
     eventToggle->setObjectName(QStringLiteral("agentEventHistoryToggle"));
@@ -867,7 +905,7 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     eventToggle->setArrowType(Qt::RightArrow);
     eventToggle->setCheckable(true);
     eventToggle->setChecked(false);
-    layout->addWidget(eventToggle);
+    detailsLayout->addWidget(eventToggle);
     auto *eventBody = new QWidget;
     eventBody->setObjectName(QStringLiteral("agentEventHistoryBody"));
     auto *eventLayout = new QVBoxLayout(eventBody);
@@ -892,8 +930,9 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     eventLayout->addWidget(eventHistory);
     eventBody->hide();
     eventBody->setMaximumHeight(280);
-    layout->addWidget(eventBody);
-    connect(eventToggle, &QToolButton::toggled, this, [eventToggle, eventBody](bool expanded) {
+    detailsLayout->addWidget(eventBody);
+    connect(eventToggle, &QToolButton::toggled, this, [eventToggle, eventBody, detailsAction](bool expanded) {
+        if (expanded) detailsAction->setChecked(true);
         eventBody->setVisible(expanded);
         eventToggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
     });
@@ -906,6 +945,8 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     transcript->setOpenLinks(false);
     transcript->setAccessibleName(tr("Conversation transcript"));
     transcript->setMinimumWidth(0);
+    transcript->setMinimumHeight(120);
+    transcript->setFrameShape(QFrame::NoFrame);
     layout->addWidget(transcript, 1);
 
     approvalCard = new QFrame;
@@ -963,6 +1004,12 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     questionCard->hide();
     rootLayout->addWidget(questionCard);
 
+    auto *optionsPanel = new QWidget(this);
+    optionsPanel->setObjectName(QStringLiteral("agentOptionsPanel"));
+    auto *optionsLayout = new QVBoxLayout(optionsPanel);
+    optionsLayout->setContentsMargins(0, 0, 0, 0);
+    optionsPanel->hide();
+    connect(optionsAction, &QAction::toggled, optionsPanel, &QWidget::setVisible);
     // A single toolbar adds every control's minimum width together, even when
     // this page is inactive in the dock stack. Keep the fields in a wrapping
     // form and the options on their own row so the dock can stay narrow.
@@ -1002,7 +1049,7 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     if (QSettings *preferences = agentPreferences())
         streamResponses->setChecked(preferences->value(streamingResponsesKey, false).toBool());
     modelOptions->addWidget(streamResponses, 0, 0);
-    authorize = new QCheckBox(tr("Auto"));
+    authorize = new QCheckBox(tr("Allow automatic changes"));
     authorize->setObjectName(QStringLiteral("agentAutomaticChanges"));
     authorize->setAccessibleName(tr("Allow supported changes to run automatically"));
     authorize->setToolTip(tr("Limits automatic changes to documents selected when the task starts and the connected reference workspace. Extension proposals still require review."));
@@ -1052,10 +1099,51 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
         settingsButton->hide();
     }
 
+    auto *quickActions = new QToolButton(this);
+    quickActions->setObjectName(QStringLiteral("agentQuickActions"));
+    quickActions->setText(tr("Actions"));
+    quickActions->setToolTip(tr("Start with the current model"));
+    quickActions->setPopupMode(QToolButton::InstantPopup);
+    auto *quickMenu = new QMenu(quickActions);
+    auto addQuickAction = [this, quickMenu](const QString &label, const QString &name, const QString &prompt) {
+        auto *action = quickMenu->addAction(label);
+        action->setObjectName(name);
+        connect(action, &QAction::triggered, this, [this, prompt] {
+            // Prepare an editable request; Send uses the ordinary provider/tool path.
+            // Never replace an unfinished message or interrupt pending approval/input.
+            if (!goal->toPlainText().trimmed().isEmpty() || runner.isActive()) return;
+            goal->setPlainText(prompt);
+            goal->setFocus(Qt::OtherFocusReason);
+        });
+        return action;
+    };
+    auto *diagnoseAction = addQuickAction(tr("Diagnose current model"), QStringLiteral("agentDiagnoseModel"),
+        tr("Inspect the current selected model and its analysis setup using the available tools. "
+           "Diagnose missing inputs, invalid conditions, and any available solver errors. "
+           "Explain the evidence and recommend specific fixes; ask before changing the model."));
+    auto *solveAction = addQuickAction(tr("Run current analysis"), QStringLiteral("agentRunAnalysis"),
+        tr("Check the current selected model and run its configured analysis using the supported tools. "
+           "If it cannot run, diagnose the cause and suggest fixes. Review any required changes with me first. "
+           "Report the actual job status and available results."));
+    auto *adviceAction = addQuickAction(tr("Suggest model improvements"), QStringLiteral("agentSuggestFixes"),
+        tr("Inspect the current selected model using the available tools. Suggest improvements to its "
+           "materials, mesh, boundary conditions, loads, and analysis settings, explaining their purpose. "
+           "Do not apply changes until I approve them."));
+    solveAction->setVisible(policy == AgentTaskRunner::AccessPolicy::ReadWrite);
+    quickActions->setMenu(quickMenu);
+    if (policy == AgentTaskRunner::AccessPolicy::ReadWrite) workspaceActions = quickMenu;
+    connect(quickMenu, &QMenu::aboutToShow, this, [this, diagnoseAction, solveAction, adviceAction] {
+        const bool available = goal->toPlainText().trimmed().isEmpty() && !runner.isActive();
+        for (auto *action : {diagnoseAction, solveAction, adviceAction}) action->setEnabled(available);
+    });
+
     goal = new QPlainTextEdit;
     goal->setObjectName(QStringLiteral("agentGoal"));
+    connect(goal,&QPlainTextEdit::textChanged,this,[this] {
+        if (goal->toPlainText().trimmed().isEmpty()) diagnosticReviewStamp = {};
+    });
     goal->setAccessibleName(tr("Message to the assistant"));
-    goal->setPlaceholderText(tr("Message the assistant…"));
+    goal->setPlaceholderText(tr("Ask, diagnose, or describe a task… (Ctrl+Enter)"));
     goal->setMinimumHeight(2 * goal->fontMetrics().lineSpacing() + 2 * goal->frameWidth() + 12);
     goal->setMaximumHeight(92);
     goal->setTabChangesFocus(true);
@@ -1077,20 +1165,24 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     stop = new QPushButton(tr("Stop"));
     stop->setObjectName(QStringLiteral("agentStop"));
     stop->setAccessibleName(tr("Stop assistant work"));
-    composerButtons->addWidget(send, 1);
+    composerButtons->addWidget(quickActions);
+    composerButtons->addStretch(1);
+    composerButtons->addWidget(send);
     composerButtons->addWidget(stop);
-    readOnlyQuestion = new QPushButton(tr("Read-only question"), this);
+    readOnlyQuestion = new QPushButton(tr("Ask separately"), this);
+    readOnlyQuestion->setToolTip(tr("Ask a read-only question independently of the current task"));
     readOnlyQuestion->setObjectName(QStringLiteral("agentAskReadOnly"));
     readOnlyQuestion->setAccessibleName(tr("Ask independently without taking over the current task"));
     readOnlyQuestion->setVisible(policy == AgentTaskRunner::AccessPolicy::ReadWrite);
     composerButtons->addWidget(readOnlyQuestion);
     rootLayout->addLayout(composerButtons);
-    rootLayout->addLayout(modelForm);
-    rootLayout->addLayout(modelOptions);
+    optionsLayout->addLayout(modelForm);
+    optionsLayout->addLayout(modelOptions);
+    layout->insertWidget(0, optionsPanel);
 
     // Keep keyboard traversal aligned with the visible composer layout. The
-    // model controls are constructed before the editor, but appear below the
-    // editor and send actions on screen.
+    // model controls live in a disclosure; continue to them after the composer
+    // actions when that disclosure is open.
     QWidget::setTabOrder(goal, send);
     QWidget::setTabOrder(send, stop);
     QWidget::setTabOrder(stop, readOnlyQuestion);
@@ -1124,7 +1216,7 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
         updateAvailability();
         goal->setFocus(Qt::OtherFocusReason);
     });
-    connect(settingsButton, &QToolButton::clicked, this, &AgentWidget::openSettings);
+    connect(settingsAction, &QAction::triggered, this, &AgentWidget::openSettings);
     connect(send, &QPushButton::clicked, this, &AgentWidget::submitDraft);
     connect(readOnlyQuestion, &QPushButton::clicked, this, [this] { startReadOnlyQuestion(goal->toPlainText()); });
     connect(goal, &QPlainTextEdit::textChanged, this, [this] { updateAvailability(); });
@@ -1670,6 +1762,28 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
             loadConversation(preferences->value(lastConversationPreferenceKey()).toString());
     refreshHostEvents();
     updateAvailability();
+}
+
+bool AgentWidget::prepareDiagnosticReview(const QString &question, const QJsonObject &sourceStamp)
+{
+    if (accessPolicy != AgentTaskRunner::AccessPolicy::ReadWrite || runner.isActive() ||
+        !goal->toPlainText().trimmed().isEmpty() || question.trimmed().isEmpty() || sourceStamp.isEmpty())
+        return false;
+    diagnosticReviewStamp = sourceStamp;
+    goal->setPlainText(question);
+    goal->setFocus(Qt::OtherFocusReason);
+    return true;
+}
+
+void AgentWidget::addWorkspaceAction(QAction *action)
+{
+    if (!workspaceActions || !action) return;
+    if (!workspaceActions->property("hasNativeActions").toBool())
+    {
+        workspaceActions->addSeparator();
+        workspaceActions->setProperty("hasNativeActions",true);
+    }
+    workspaceActions->addAction(action);
 }
 
 AgentWidget::~AgentWidget()
@@ -2269,6 +2383,25 @@ void AgentWidget::submitDraft()
 {
     const QString message = goal->toPlainText().trimmed();
     if (message.isEmpty()) return;
+    const bool diagnosticReview = !diagnosticReviewStamp.isEmpty();
+    if (diagnosticReview)
+    {
+        const auto *session = Application::instance()->getSession();
+        const QString document = diagnosticReviewStamp.value("documentId").toString();
+        const uint id = session->findModelByCommandIdentity(document);
+        if (id == RConstants::eod || QString::number(session->modelCommandStamp(id).second) !=
+                diagnosticReviewStamp.value("revision").toString() ||
+            commandHost->sessionEpoch() != diagnosticReviewStamp.value("sessionEpoch").toString())
+        {
+            state->setText(tr("The diagnosed model changed. Clear this draft and reopen its diagnostics."));
+            return;
+        }
+        if (runner.isActive() || session->getSelectedModelIDs() != QList<uint>{id})
+        {
+            state->setText(tr("Finish the current task and select the diagnosed model before sending this review."));
+            return;
+        }
+    }
     if (runner.isAwaitingInput())
     {
         answerQuestion(runner.pendingQuestionId(), message, true);
@@ -2289,7 +2422,7 @@ void AgentWidget::submitDraft()
         && providerSupportsStreaming(requestSettingsSnapshot.getType());
     appendText(tr("You"), message);
     goal->clear();
-    runner.submitMessage(message, accessPolicy == AgentTaskRunner::AccessPolicy::ReadWrite && authorize->isChecked());
+    runner.submitMessage(message, !diagnosticReview && accessPolicy == AgentTaskRunner::AccessPolicy::ReadWrite && authorize->isChecked());
     updateAvailability();
 }
 
@@ -2599,6 +2732,9 @@ QWidget *AgentWidget::createSettingsPage(QWidget *parent)
     auto *endpoint = new QLineEdit(page);
     endpoint->setObjectName(QStringLiteral("agentSettingsEndpoint"));
     endpoint->setAccessibleName(tr("Assistant provider HTTPS endpoint"));
+    auto *modelInput = new QLineEdit(page);
+    modelInput->setObjectName(QStringLiteral("agentSettingsModel"));
+    modelInput->setAccessibleName(tr("Assistant provider model"));
     auto *apiKey = new QLineEdit(page);
     apiKey->setObjectName(QStringLiteral("agentSettingsApiKey"));
     apiKey->setEchoMode(QLineEdit::Password);
@@ -2614,6 +2750,7 @@ QWidget *AgentWidget::createSettingsPage(QWidget *parent)
     keyRowLayout->addWidget(loadKey);
     form->addRow(tr("Provider"), provider);
     form->addRow(tr("Endpoint"), endpoint);
+    form->addRow(tr("Model"), modelInput);
     auto *endpointError = new QLabel(page);
     endpointError->setObjectName(QStringLiteral("agentEndpointValidation"));
     endpointError->setWordWrap(true);
@@ -2648,6 +2785,7 @@ QWidget *AgentWidget::createSettingsPage(QWidget *parent)
     endpoint->setText(settings.getApiUrl());
     endpoint->setProperty("acceptedAgentEndpoint", endpoint->text());
     apiKey->setText(settings.getApiKey());
+    modelInput->setText(settings.getModel());
 
     auto applySettings = [agent, preferences, endpoint, endpointError](const RAgentSettings &updated) {
         const QString endpointValue = updated.getApiUrl().trimmed();
@@ -2668,14 +2806,15 @@ QWidget *AgentWidget::createSettingsPage(QWidget *parent)
         endpoint->setText(endpointValue);
         endpointError->clear();
     };
-    connect(provider, &QComboBox::currentIndexChanged, page, [provider, endpoint, apiKey, applySettings](int index) {
+    connect(provider, &QComboBox::currentIndexChanged, page, [provider, endpoint, apiKey, modelInput, applySettings](int index) {
         if (index < 0) return;
         RAgentSettings updated(static_cast<RAgentSettings::Type>(provider->itemData(index).toInt()));
         apiKey->clear();
         endpoint->setText(updated.getApiUrl());
+        modelInput->setText(updated.getModel());
         applySettings(updated);
     });
-    connect(endpoint, &QLineEdit::editingFinished, page, [agent, endpoint, apiKey, provider, endpointError, applySettings] {
+    connect(endpoint, &QLineEdit::editingFinished, page, [endpoint, apiKey, modelInput, provider, endpointError, applySettings] {
         const QString endpointValue = endpoint->text().trimmed();
         if (!isValidAgentEndpoint(endpointValue))
         {
@@ -2685,15 +2824,22 @@ QWidget *AgentWidget::createSettingsPage(QWidget *parent)
         }
         RAgentSettings updated(static_cast<RAgentSettings::Type>(provider->currentData().toInt()));
         updated.setApiUrl(endpointValue);
-        updated.setModel(agent && agent->model ? agent->model->currentText().trimmed() : QString());
+        updated.setModel(modelInput->text().trimmed());
         updated.setApiKey(apiKey->text());
         applySettings(updated);
     });
-    connect(apiKey, &QLineEdit::textChanged, page, [agent, endpoint, apiKey, provider, applySettings](const QString &value) {
+    connect(apiKey, &QLineEdit::textChanged, page, [endpoint, apiKey, modelInput, provider, applySettings](const QString &value) {
         RAgentSettings updated(static_cast<RAgentSettings::Type>(provider->currentData().toInt()));
         updated.setApiUrl(endpoint->text().trimmed());
-        updated.setModel(agent && agent->model ? agent->model->currentText().trimmed() : QString());
+        updated.setModel(modelInput->text().trimmed());
         updated.setApiKey(value);
+        applySettings(updated);
+    });
+    connect(modelInput, &QLineEdit::editingFinished, page, [endpoint, apiKey, modelInput, provider, applySettings] {
+        RAgentSettings updated(static_cast<RAgentSettings::Type>(provider->currentData().toInt()));
+        updated.setApiUrl(endpoint->text().trimmed());
+        updated.setApiKey(apiKey->text());
+        updated.setModel(modelInput->text().trimmed());
         applySettings(updated);
     });
     connect(loadKey, &QPushButton::clicked, page, [page, loadKey, apiKey, provider] {

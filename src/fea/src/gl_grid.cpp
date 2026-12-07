@@ -8,6 +8,7 @@ void GLGrid::_init(const GLGrid *pGlGrid)
 {
     if (pGlGrid)
     {
+        this->xyOnly = pGlGrid->xyOnly;
         this->scale = pGlGrid->scale;
         this->limitBox = pGlGrid->limitBox;
     }
@@ -79,8 +80,9 @@ void GLGrid::_init(const GLGrid *pGlGrid)
 
 GLGrid::GLGrid(GLWidget *glWidget,
                double scale,
-               const RLimitBox &limitBox)
+               const RLimitBox &limitBox, bool xyOnly)
     : GLObject(glWidget)
+    , xyOnly(xyOnly)
     , scale(scale)
     , limitBox(limitBox)
 {
@@ -136,12 +138,15 @@ void GLGrid::draw()
         // X - Y
         GLLine(this->getGLWidget(),RR3Vector(this->gMin,this->gMin+dt,0.0),RR3Vector(this->gMax,this->gMin+dt,0.0),1.0).paint();
         GLLine(this->getGLWidget(),RR3Vector(this->gMin+dt,this->gMin,0.0),RR3Vector(this->gMin+dt,this->gMax,0.0),1.0).paint();
-        // X - Z
-        GLLine(this->getGLWidget(),RR3Vector(this->gMin,0.0,this->gMin+dt),RR3Vector(this->gMax,0.0,this->gMin+dt),1.0).paint();
-        GLLine(this->getGLWidget(),RR3Vector(this->gMin+dt,0.0,this->gMin),RR3Vector(this->gMin+dt,0.0,this->gMax),1.0).paint();
-        // Y - Z
-        GLLine(this->getGLWidget(),RR3Vector(0.0,this->gMin,this->gMin+dt),RR3Vector(0.0,this->gMax,this->gMin+dt),1.0).paint();
-        GLLine(this->getGLWidget(),RR3Vector(0.0,this->gMin+dt,this->gMin),RR3Vector(0.0,this->gMin+dt,this->gMax),1.0).paint();
+        if (!xyOnly)
+        {
+            // X - Z
+            GLLine(this->getGLWidget(),RR3Vector(this->gMin,0.0,this->gMin+dt),RR3Vector(this->gMax,0.0,this->gMin+dt),1.0).paint();
+            GLLine(this->getGLWidget(),RR3Vector(this->gMin+dt,0.0,this->gMin),RR3Vector(this->gMin+dt,0.0,this->gMax),1.0).paint();
+            // Y - Z
+            GLLine(this->getGLWidget(),RR3Vector(0.0,this->gMin,this->gMin+dt),RR3Vector(0.0,this->gMax,this->gMin+dt),1.0).paint();
+            GLLine(this->getGLWidget(),RR3Vector(0.0,this->gMin+dt,this->gMin),RR3Vector(0.0,this->gMin+dt,this->gMax),1.0).paint();
+        }
 
         if (n % 10 != 0 && (n+1)*sdt + this->gMin < this->gMax)
         {
@@ -161,12 +166,15 @@ void GLGrid::draw()
         node.set(0.0,this->gMin+dt,0.0);
         node.paint();
 
-        node.set(0.0,0.0,this->gMin+dt);
-        node.paint();
+        if (!xyOnly)
+        {
+            node.set(0.0,0.0,this->gMin+dt);
+            node.paint();
+        }
 
         this->getGLWidget()->renderText(this->gMin+dt,0.0,0.0,QLocale().toString(this->gMin+dt),QFont("Courier",20));
         this->getGLWidget()->renderText(0.0,this->gMin+dt,0.0,QLocale().toString(this->gMin+dt),QFont("Courier",20));
-        this->getGLWidget()->renderText(0.0,0.0,this->gMin+dt,QLocale().toString(this->gMin+dt),QFont("Courier",20));
+        if (!xyOnly) this->getGLWidget()->renderText(0.0,0.0,this->gMin+dt,QLocale().toString(this->gMin+dt),QFont("Courier",20));
 
         dt += sdt;
         n++;

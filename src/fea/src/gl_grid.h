@@ -12,6 +12,7 @@ class GLGrid : public GLObject
 
     protected:
 
+        bool xyOnly = false;
         double scale;
         RLimitBox limitBox;
         double gMin;
@@ -28,7 +29,7 @@ class GLGrid : public GLObject
         //! Constructor.
         explicit GLGrid(GLWidget *glWidget,
                         double scale,
-                        const RLimitBox &limitBox);
+                        const RLimitBox &limitBox, bool xyOnly = false);
 
         //! Copy constructor.
         GLGrid(const GLGrid &glGrid);

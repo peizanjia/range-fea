@@ -1,318 +1,151 @@
-#include <QList>
-#include <QMessageBox>
+#include <QScopedValueRollback>
+#include <QSet>
+#include <QSignalBlocker>
 
 #include "application.h"
+#include "model_command_host.h"
 #include "ec_manager_tree.h"
 
-typedef enum _EnvironmentConditionTreeColumn
+namespace
 {
-    EC_TREE_COLUMN_NAME = 0,
-    EC_TREE_N_COLUMNS
-} EnvironmentConditionTreeColumn;
 
-ECManagerTree::ECManagerTree(QObject *parent) :
-    QTreeWidget((QWidget*)parent),
-    doNotPopulate(false)
+class EditLock
+{
+    Session &session;
+    bool owned = false;
+    bool accepted = false;
+public:
+    EditLock(Session &s, const QList<SessionEntityID> &ids) : session(s)
+    {
+        if (ModelCommandHost::isMutationBlocked() || !s.trylock()) return;
+        owned = true;
+        if (ModelCommandHost::isMutationBlocked()) return;
+        QSet<uint> checked;
+        for (const auto &id : ids)
+        {
+            if (checked.contains(id.getMid())) continue;
+            checked.insert(id.getMid());
+            if (!s.canMutateDocument(id.getMid())) return;
+        }
+        accepted = true;
+    }
+    ~EditLock() { release(); }
+    explicit operator bool() const { return accepted; }
+    void release() { if (owned) { owned = false; session.unlock(); } }
+};
+
+bool eligible(const Model &model, const SessionEntityID &id, REnvironmentConditionType type)
+{
+    return model.getElementGroupID(id.getType(),id.getEid()) != RConstants::eod
+        && (REnvironmentCondition::getProblemTypeMask(type) & model.getProblemTaskTree().getProblemTypeMask());
+}
+
+Qt::CheckState conditionState(const Session &session, const QList<SessionEntityID> &ids, REnvironmentConditionType type)
+{
+    int applied = 0, count = 0;
+    for (const auto &id : ids)
+    {
+        const Model &model = session.getModel(id.getMid());
+        if (!eligible(model,id,type)) continue;
+        ++count;
+        if (model.getElementGroupPtr(model.getElementGroupID(id.getType(),id.getEid()))->hasEnvironmentCondition(type)) ++applied;
+    }
+    return applied == 0 ? Qt::Unchecked : applied == count ? Qt::Checked : Qt::PartiallyChecked;
+}
+}
+
+ECManagerTree::ECManagerTree(QObject *parent) : QTreeWidget(static_cast<QWidget *>(parent)), doNotPopulate(false)
 {
     this->setSelectionMode(QAbstractItemView::SingleSelection);
     this->setSortingEnabled(true);
-    this->sortByColumn(EC_TREE_COLUMN_NAME,Qt::AscendingOrder);
-
-    this->setColumnCount(EC_TREE_N_COLUMNS);
-
-    QTreeWidgetItem* headerItem = new QTreeWidgetItem();
-    headerItem->setText(EC_TREE_COLUMN_NAME,tr("Name"));
-    this->setHeaderItem(headerItem);
+    this->sortByColumn(0,Qt::AscendingOrder);
+    this->setColumnCount(1);
+    this->setHeaderLabel(tr("Name"));
     this->setHeaderHidden(true);
     this->setRootIsDecorated(false);
-
-    QObject::connect(Application::instance()->getSession(),&Session::problemSelectionChanged,this,&ECManagerTree::onProblemChanged);
-    QObject::connect(Application::instance()->getSession(),&Session::modelSelectionChanged,this,&ECManagerTree::onModelSelectionChanged);
-    QObject::connect(this,&ECManagerTree::itemChanged,this,&ECManagerTree::onItemChanged);
-    QObject::connect(this,&ECManagerTree::itemSelectionChanged,this,&ECManagerTree::onItemSelectionChanged);
+    this->setToolTip(tr("Check to apply; uncheck to remove. Select an applied condition to edit its values."));
+    auto *session = Application::instance()->getSession();
+    connect(session,&Session::problemChanged,this,&ECManagerTree::onProblemChanged);
+    connect(session,&Session::problemSelectionChanged,this,&ECManagerTree::onProblemChanged);
+    connect(session,&Session::modelSelectionChanged,this,&ECManagerTree::onModelSelectionChanged);
+    connect(session,&Session::modelChanged,this,&ECManagerTree::onModelSelectionChanged);
+    connect(this,&QTreeWidget::itemChanged,this,&ECManagerTree::onItemChanged);
+    connect(this,&QTreeWidget::itemSelectionChanged,this,&ECManagerTree::onItemSelectionChanged);
 }
 
 void ECManagerTree::populate()
 {
-    if (this->doNotPopulate)
+    if (this->doNotPopulate) return;
+    const Session &session = *Application::instance()->getSession();
+    const auto ids = session.getSelectedEntityIDs();
+    if (!this->selectedItems().isEmpty()) this->selectedTypes.clear();
+    for (const auto *item : this->selectedItems())
+        this->selectedTypes.append(REnvironmentConditionType(item->data(0,Qt::UserRole).toInt()));
     {
-        return;
-    }
-
-    RProblemTypeMask ecPrbTypeMask;
-    RProblemTypeMask modelPrbTypeMask = R_PROBLEM_NONE;
-    REntityGroupTypeMask elementGroupTypeMask = R_ENTITY_GROUP_NONE;
-    QList<SessionEntityID> selectedEntityIDs = Application::instance()->getSession()->getSelectedEntityIDs();
-
-    for (int i=0;i<selectedEntityIDs.size();i++)
-    {
-        elementGroupTypeMask |= selectedEntityIDs[i].getType();
-        modelPrbTypeMask |= Application::instance()->getSession()->getModel(selectedEntityIDs[i].getMid()).getProblemTaskTree().getProblemTypeMask();
-    }
-
-    QList<QTreeWidgetItem*> selectedItemsList = this->selectedItems();
-    // Following is a hack to not to clear selected types list if item is being deselected.
-    if (selectedItemsList.size() > 0)
-    {
-        this->selectedTypes.clear();
-    }
-    for (int i=0;i<selectedItemsList.size();i++)
-    {
-        this->selectedTypes.append(REnvironmentConditionType(selectedItemsList[i]->data(EC_TREE_COLUMN_NAME,Qt::UserRole).toInt()));
-    }
-
-    this->blockSignals(true);
-
-    this->clear();
-
-    // QMap<REnvironmentConditionType,uint> ecMap = this->getEcMap(selectedEntityIDs);
-
-    for (REnvironmentConditionType ecType = (REnvironmentConditionType)((int)R_ENVIRONMENT_CONDITION_NONE + 1);
-                                ecType < R_ENVIRONMENT_CONDITION_N_TYPES;
-                                ecType ++)
-    {
-        ecPrbTypeMask = REnvironmentCondition::getProblemTypeMask(ecType);
-        if (!(ecPrbTypeMask & modelPrbTypeMask))
+        const QSignalBlocker blocker(this);
+        this->clear();
+        for (auto type = REnvironmentConditionType(R_ENVIRONMENT_CONDITION_NONE + 1); type < R_ENVIRONMENT_CONDITION_N_TYPES; type++)
         {
-            continue;
-        }
-        bool applies = false;
-        if (elementGroupTypeMask & R_ENTITY_GROUP_POINT ||
-            elementGroupTypeMask & R_ENTITY_GROUP_LINE ||
-            elementGroupTypeMask & R_ENTITY_GROUP_SURFACE ||
-            elementGroupTypeMask & R_ENTITY_GROUP_VOLUME)
-        {
-            applies = true;
-        }
-        if (!applies)
-        {
-            continue;
-        }
-
-//        Qt::CheckState state = Qt::Unchecked;
-//        if (ecMap.contains(ecType))
-//        {
-//            if (ecMap.value(ecType,1) == (uint)selectedEntityIDs.size())
-//            {
-//                state = Qt::Checked;
-//            }
-//            else
-//            {
-//                state = Qt::PartiallyChecked;
-//            }
-//        }
-        QTreeWidgetItem *item = new QTreeWidgetItem(this);
-        item->setText(EC_TREE_COLUMN_NAME, REnvironmentCondition::getName(ecType));
-//        item->setData(EC_TREE_COLUMN_NAME,Qt::CheckStateRole,QVariant(state));
-        item->setData(EC_TREE_COLUMN_NAME,Qt::UserRole,QVariant(ecType));
-    }
-
-    for (int i=0;i<this->topLevelItemCount();i++)
-    {
-        this->topLevelItem(i)->setSelected(false);
-        for (int j=0;j<this->selectedTypes.size();j++)
-        {
-            if (this->selectedTypes[j] == REnvironmentConditionType(this->topLevelItem(i)->data(EC_TREE_COLUMN_NAME,Qt::UserRole).toInt()))
-            {
-                this->topLevelItem(i)->setSelected(true);
-                break;
-            }
+            bool available = false;
+            for (const auto &id : ids)
+                available |= eligible(session.getModel(id.getMid()),id,type);
+            if (!available) continue;
+            auto *item = new QTreeWidgetItem(this);
+            item->setText(0,REnvironmentCondition::getName(type));
+            item->setData(0,Qt::UserRole,type);
+            item->setCheckState(0,conditionState(session,ids,type));
+            item->setSelected(this->selectedTypes.contains(type));
         }
     }
-
-    this->blockSignals(false);
-
-    emit this->itemSelectionChanged();
-}
-void ECManagerTree::onModelSelectionChanged(uint)
-{
-    this->populate();
+    this->onItemSelectionChanged();
 }
 
-void ECManagerTree::onProblemChanged(uint)
-{
-    this->populate();
-}
-
-QMap<REnvironmentConditionType,uint> ECManagerTree::getEcMap(const QList<SessionEntityID> &entityIDs) const
-{
-    QMap<REnvironmentConditionType,uint> ecMap;
-    REnvironmentConditionType ecType;
-    uint ecCount;
-
-    for (int i=0;i<entityIDs.size();i++)
-    {
-        Model *pModel = Application::instance()->getSession()->getModelPtr(entityIDs[i].getMid());
-
-        if (entityIDs[i].getType() == R_ENTITY_GROUP_POINT)
-        {
-            for (uint j=0;j<pModel->getPoint(entityIDs[i].getEid()).getNEnvironmentConditions();j++)
-            {
-                ecType = pModel->getPoint(entityIDs[i].getEid()).getEnvironmentCondition(j).getType();
-                ecCount = ecMap.value(ecType,0) + 1;
-                ecMap.insert(ecType,ecCount);
-            }
-        }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_LINE)
-        {
-            for (uint j=0;j<pModel->getLine(entityIDs[i].getEid()).getNEnvironmentConditions();j++)
-            {
-                ecType = pModel->getLine(entityIDs[i].getEid()).getEnvironmentCondition(j).getType();
-                ecCount = ecMap.value(ecType,0) + 1;
-                ecMap.insert(ecType,ecCount);
-            }
-        }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_SURFACE)
-        {
-            for (uint j=0;j<pModel->getSurface(entityIDs[i].getEid()).getNEnvironmentConditions();j++)
-            {
-                ecType = pModel->getSurface(entityIDs[i].getEid()).getEnvironmentCondition(j).getType();
-                ecCount = ecMap.value(ecType,0) + 1;
-                ecMap.insert(ecType,ecCount);
-            }
-        }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_VOLUME)
-        {
-            for (uint j=0;j<pModel->getVolume(entityIDs[i].getEid()).getNEnvironmentConditions();j++)
-            {
-                ecType = pModel->getVolume(entityIDs[i].getEid()).getEnvironmentCondition(j).getType();
-                ecCount = ecMap.value(ecType,0) + 1;
-                ecMap.insert(ecType,ecCount);
-            }
-        }
-    }
-
-    return ecMap;
-}
+void ECManagerTree::onModelSelectionChanged(uint) { this->populate(); }
+void ECManagerTree::onProblemChanged(uint) { QMetaObject::invokeMethod(this,[this] { this->populate(); },Qt::QueuedConnection); }
 
 void ECManagerTree::onItemChanged(QTreeWidgetItem *item, int column)
 {
-    Qt::CheckState checkState = item->checkState(column);
-    REnvironmentConditionType ecType = (REnvironmentConditionType) item->data(EC_TREE_COLUMN_NAME,Qt::UserRole).toInt();
-    QList<SessionEntityID> entityIDs = Application::instance()->getSession()->getSelectedEntityIDs();
-    QList<uint> changedModelIDs;
-
-    for (int i=0;i<entityIDs.size();i++)
+    if (this->doNotPopulate || !item || column != 0 || item->checkState(0) == Qt::PartiallyChecked) return;
+    QScopedValueRollback<bool> suspend(this->doNotPopulate,true);
+    Session &session = *Application::instance()->getSession();
+    const auto type = REnvironmentConditionType(item->data(0,Qt::UserRole).toInt());
+    const bool adding = item->checkState(0) == Qt::Checked;
+    QSet<uint> changed;
+    const auto ids = session.getSelectedEntityIDs();
+    EditLock lock(session,ids);
+    if (!lock) { QMetaObject::invokeMethod(this,[this] { this->populate(); },Qt::QueuedConnection); return; }
+    QList<SessionEntityID> changedEntities;
+    for (const auto &id : ids)
     {
-        Model *pModel = Application::instance()->getSession()->getModelPtr(entityIDs[i].getMid());
-        bool changed = false;
-        if (entityIDs[i].getType() == R_ENTITY_GROUP_POINT)
+        Model &model = session.getModel(id.getMid());
+        if (!eligible(model,id,type)) continue;
+        auto *group = model.getElementGroupPtr(model.getElementGroupID(id.getType(),id.getEid()));
+        if (group->hasEnvironmentCondition(type) == adding) continue;
+        if (!changed.contains(id.getMid()))
         {
-            if (checkState == Qt::Checked)
-            {
-                if (!pModel->getPoint(entityIDs[i].getEid()).hasEnvironmentCondition(ecType))
-                {
-                    pModel->getPoint(entityIDs[i].getEid()).addEnvironmentCondition(REnvironmentCondition(ecType));
-                    changed = true;
-                }
-            }
-            else
-            {
-                if (pModel->getPoint(entityIDs[i].getEid()).hasEnvironmentCondition(ecType))
-                {
-                    pModel->getPoint(entityIDs[i].getEid()).removeEnvironmentCondition(ecType);
-                    changed = true;
-                }
-            }
+            session.storeCurentModelVersion(id.getMid(),adding ? tr("Apply environment condition") : tr("Remove environment condition"));
+            changed.insert(id.getMid());
         }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_LINE)
-        {
-            if (checkState == Qt::Checked)
-            {
-                if (!pModel->getLine(entityIDs[i].getEid()).hasEnvironmentCondition(ecType))
-                {
-                    pModel->getLine(entityIDs[i].getEid()).addEnvironmentCondition(REnvironmentCondition(ecType));
-                    changed = true;
-                }
-            }
-            else
-            {
-                if (pModel->getLine(entityIDs[i].getEid()).hasEnvironmentCondition(ecType))
-                {
-                    pModel->getLine(entityIDs[i].getEid()).removeEnvironmentCondition(ecType);
-                    changed = true;
-                }
-            }
-        }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_SURFACE)
-        {
-            if (checkState == Qt::Checked)
-            {
-                if (!pModel->getSurface(entityIDs[i].getEid()).hasEnvironmentCondition(ecType))
-                {
-                    pModel->getSurface(entityIDs[i].getEid()).addEnvironmentCondition(REnvironmentCondition(ecType));
-                    changed = true;
-                }
-            }
-            else
-            {
-                if (pModel->getSurface(entityIDs[i].getEid()).hasEnvironmentCondition(ecType))
-                {
-                    pModel->getSurface(entityIDs[i].getEid()).removeEnvironmentCondition(ecType);
-                    changed = true;
-                }
-            }
-        }
-        else if (entityIDs[i].getType() == R_ENTITY_GROUP_VOLUME)
-        {
-            if (checkState == Qt::Checked)
-            {
-                if (!pModel->getVolume(entityIDs[i].getEid()).hasEnvironmentCondition(ecType))
-                {
-                    pModel->getVolume(entityIDs[i].getEid()).addEnvironmentCondition(REnvironmentCondition(ecType));
-                    changed = true;
-                }
-            }
-            else
-            {
-                if (pModel->getVolume(entityIDs[i].getEid()).hasEnvironmentCondition(ecType))
-                {
-                    pModel->getVolume(entityIDs[i].getEid()).removeEnvironmentCondition(ecType);
-                    changed = true;
-                }
-            }
-        }
-
-        if (changed && !changedModelIDs.contains(entityIDs[i].getMid()))
-        {
-            changedModelIDs.append(entityIDs[i].getMid());
-        }
+        if (adding) group->addEnvironmentCondition(REnvironmentCondition(type));
+        else group->removeEnvironmentCondition(type);
+        changedEntities.append(id);
     }
-
-    if (!changedModelIDs.isEmpty())
+    lock.release();
+    for (const auto &id : changedEntities) session.setEnvironmentConditionChanged(id.getMid(),id.getType(),id.getEid());
+    for (uint mid : changed) session.setProblemChanged(mid);
     {
-        bool previousDoNotPopulate = this->doNotPopulate;
-        this->doNotPopulate = true;
-        for (int i=0;i<changedModelIDs.size();i++)
-        {
-            Application::instance()->getSession()->setProblemChanged(changedModelIDs[i]);
-        }
-        this->doNotPopulate = previousDoNotPopulate;
+        const QSignalBlocker blocker(this);
+        item->setCheckState(0,conditionState(session,session.getSelectedEntityIDs(),type));
+        if (adding) this->setCurrentItem(item,0,QItemSelectionModel::ClearAndSelect);
     }
-
-    if (item->isSelected())
-    {
-        emit this->ecSelected(ecType,(checkState != Qt::Unchecked));
-    }
-    else
-    {
-        emit this->ecSelected(R_ENVIRONMENT_CONDITION_NONE,false);
-    }
+    this->onItemSelectionChanged();
 }
 
 void ECManagerTree::onItemSelectionChanged()
 {
-    QList<QTreeWidgetItem *> items = this->selectedItems();
     emit this->ecSelected(R_ENVIRONMENT_CONDITION_NONE,false);
-    for (int i=0;i<items.size();i++)
-    {
-        REnvironmentConditionType ecType = (REnvironmentConditionType)items[i]->data(EC_TREE_COLUMN_NAME,Qt::UserRole).toInt();
-//        bool applied = (items[i]->checkState(EC_TREE_COLUMN_NAME) == Qt::Checked);
-        emit this->ecSelected(ecType,true);
-    }
+    for (const auto *item : this->selectedItems())
+        emit this->ecSelected(REnvironmentConditionType(item->data(0,Qt::UserRole).toInt()),item->checkState(0) != Qt::Unchecked);
 }
 
-void ECManagerTree::onEcSelected()
-{
-    // Selection signals only refresh the condition editor.
-}
+void ECManagerTree::onEcSelected() {}

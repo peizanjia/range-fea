@@ -201,6 +201,14 @@ ModelIO::ModelIO(ModelIOType type, const QString &fileName, Model *pModel)
     R_LOG_TRACE_OUT;
 }
 
+ModelIO *ModelIO::openVerifiedResult(const QString &path, const QString &root, const QString &sha256)
+{
+    auto *job = new ModelIO(MODEL_IO_VERIFIED_OPEN,path);
+    job->verificationRoot = root;
+    job->acceptedHash = sha256;
+    return job;
+}
+
 QString ModelIO::findNewModelName(const QString &fileName)
 {
     R_LOG_TRACE_IN;
@@ -641,11 +649,26 @@ int ModelIO::perform()
                 R_LOG_TRACE_RETURN(1);
             }
         }
-        else if (this->type == MODEL_IO_OPEN)
+        else if (this->type == MODEL_IO_OPEN || this->type == MODEL_IO_VERIFIED_OPEN)
         {
             Model model;
             RProjectCatalog::SourceBinding sourceBinding;
-            ModelIO::open(model,this->fileName,&sourceBinding);
+            if (this->type == MODEL_IO_VERIFIED_OPEN)
+            {
+                QString error;
+                if (!ModelIOPrivate::readVerifiedModel(model,fileName,verificationRoot,acceptedHash,error))
+                    throw RError(RError::Type::OpenFile,R_ERROR_REF,
+                                 "Could not open verified mesh result (path or SHA-256 mismatch): %s",
+                                 error.toUtf8().constData());
+                sourceBinding.logicalSourcePath = fileName;
+                sourceBinding.resolvedSourcePath = fileName;
+                sourceBinding.savedArtifactHash = acceptedHash;
+                sourceBinding.sourceArtifacts.append({fileName,acceptedHash});
+                model.setFileName(fileName);
+                model.setLoadedSourceBinding(sourceBinding);
+            }
+            else
+                ModelIO::open(model,this->fileName,&sourceBinding);
             onSessionThread([&model, &sourceBinding] {
                 Application::instance()->getSession()->addModel(model, sourceBinding);
             });

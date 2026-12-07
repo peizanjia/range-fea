@@ -90,6 +90,9 @@ class Model : public RModel
 
     private:
 
+        //! Session's atomic topology publication also invalidates GUI draw caches.
+        friend class Session;
+
         //! Internal initialization function.
         void _init(const Model *pModel = nullptr);
 
@@ -478,10 +481,10 @@ class Model : public RModel
         bool elementIsOnEdge(uint elementID) const;
 
         //! Find intersected element by pick ray.
-        bool findPickedElement(const RR3Vector &position, const RR3Vector &direction, double tolerance, PickItem &pickItem);
+        bool findPickedElement(const RR3Vector &position, const RR3Vector &direction, double tolerance, PickItem &pickItem, bool revealPlanarGroups = false);
 
         //! Find intersected node by pick ray.
-        bool findPickedNode(const RR3Vector &position, const RR3Vector &direction, double tolerance, PickItem &pickItem);
+        bool findPickedNode(const RR3Vector &position, const RR3Vector &direction, double tolerance, PickItem &pickItem, bool revealPlanarGroups = false);
 
         //! Find intersected edge by pick ray.
         bool findPickedHoleElement(const RR3Vector &position, const RR3Vector &direction, double tolerance, PickItem &pickItem);

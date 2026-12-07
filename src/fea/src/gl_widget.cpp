@@ -251,10 +251,23 @@ void GLWidget::changeEvent(QEvent *event)
         this->refreshTheme();
 }
 
+void GLWidget::setPlanarResultView(bool active, bool revealHidden)
+{
+    const bool reveal = active && revealHidden;
+    if (this->revealPlanarGroups != reveal)
+    {
+        this->revealPlanarGroups = reveal;
+        this->update();
+    }
+    if (this->planarResultView == active) return;
+    this->planarResultView = active;
+    if (active) this->resetView(0,0,0);
+}
+
 void GLWidget::initializeGL()
 {
     R_LOG_TRACE_IN;
-    this->resetView(-35.0, 0.0, -158.0);
+    this->resetView(planarResultView ? 0.0 : -35.0, 0.0, planarResultView ? 0.0 : -158.0);
 
     RLogger::info("GL_VERSION  : %s\n", glGetString(GL_VERSION));
     RLogger::info("GL_RENDERER : %s\n", glGetString(GL_RENDERER));
@@ -636,7 +649,7 @@ void GLWidget::drawModel()
     }
 
     // Draw grid
-    if (this->displayProperties.getShowModelGrid())
+    if (this->planarResultView || this->displayProperties.getShowModelGrid())
     {
         RLogger::trace("Draw main grid\n");
 
@@ -651,7 +664,7 @@ void GLWidget::drawModel()
         int lineColorValue = qGray(this->getGLDisplayProperties().getBgColor().rgb()) < 96 ? 255 : 0;
         this->qglColor(QColor(lineColorValue,lineColorValue,lineColorValue,100));
 
-        GLGrid gGrid(this,1.0/double(this->scale),modelLimitBox);
+        GLGrid gGrid(this,1.0/double(this->scale),modelLimitBox, this->planarResultView);
         gGrid.paint();
     }
 
@@ -1385,11 +1398,11 @@ void GLWidget::processActionEvent()
 
     if (glActionEventType == GLActionEvent::PickElement)
     {
-        pickFound = Application::instance()->getSession()->getModel(this->modelID).findPickedElement(pickRayPosition,pickRayDirection,pickTolerance,pickItem);
+        pickFound = Application::instance()->getSession()->getModel(this->modelID).findPickedElement(pickRayPosition,pickRayDirection,pickTolerance,pickItem,this->revealPlanarGroups);
     }
     else if (glActionEventType == GLActionEvent::PickNode)
     {
-        pickFound = Application::instance()->getSession()->getModel(this->modelID).findPickedNode(pickRayPosition,pickRayDirection,pickTolerance,pickItem);
+        pickFound = Application::instance()->getSession()->getModel(this->modelID).findPickedNode(pickRayPosition,pickRayDirection,pickTolerance,pickItem,this->revealPlanarGroups);
     }
     else if (glActionEventType == GLActionEvent::PickHoleElement)
     {
@@ -2442,7 +2455,13 @@ void GLWidget::setTwoSidedFace(bool twoSidedFace)
 void GLWidget::takeScreenShot(const QString &fileName)
 {
     R_LOG_TRACE_IN;
-    QPixmap screenShot(QPixmap::fromImage(this->grabFramebuffer()));
+    this->saveScreenShot(QPixmap::fromImage(this->grabFramebuffer()),fileName);
+    R_LOG_TRACE_OUT;
+}
+
+void GLWidget::saveScreenShot(const QPixmap &screenShot, const QString &fileName)
+{
+    R_LOG_TRACE_IN;
     QString format = "PNG";
     QString saveFileName(fileName);
 

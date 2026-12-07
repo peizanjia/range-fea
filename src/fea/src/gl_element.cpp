@@ -1,5 +1,6 @@
 #include "gl_element.h"
 #include <cmath>
+#include <span>
 #include <algorithm>
 #include "gl_simplex_point.h"
 #include "gl_simplex_segment.h"
@@ -175,6 +176,10 @@ void GLElement::drawFromPrecomputed(const GLElementPrecomputedData &data)
             segment.paint();
             break;
         }
+        case R_ELEMENT_TRI2:
+        case R_ELEMENT_QUAD2:
+            this->drawQuadraticSurface(data);
+            break;
         case R_ELEMENT_TRI1:
         case R_ELEMENT_QUAD1:
         {
@@ -229,6 +234,10 @@ void GLElement::draw()
         case R_ELEMENT_TRUSS1:
         case R_ELEMENT_BEAM1:
             this->drawLine();
+            break;
+        case R_ELEMENT_TRI2:
+        case R_ELEMENT_QUAD2:
+            this->drawQuadraticSurface(this->precompute());
             break;
         case R_ELEMENT_TRI1:
             this->drawTriangle();
@@ -469,6 +478,67 @@ void GLElement::drawLine()
     segment.setDrawType(drawMask);
     segment.setColor(this->color);
     segment.paint();
+}
+
+void GLElement::drawQuadraticSurface(const GLElementPrecomputedData &data)
+{
+    // The interpolation triangles use every native sample. Their interior
+    // diagonals are not element edges and must be omitted from the wire view.
+    const bool quad = data.type == R_ELEMENT_QUAD2;
+    int mask = data.drawMask;
+    if (this->getDrawMode() == GL_ELEMENT_DRAW_TEXT)
+    {
+        mask = 0;
+        if (this->elementGroupData.getDrawNodeNumbers()) mask |= GLSimplex::NodeIds;
+        if (this->elementGroupData.getDrawElementNumbers()) mask |= GLSimplex::ElementId;
+    }
+    if (mask & GLSimplex::Normal)
+    {
+        static constexpr uint triangleFaces[][3] = {{0,3,5},{3,1,4},{5,4,2},{3,4,5}};
+        static constexpr uint quadFaces[][3] = {{0,4,8},{0,8,7},{4,1,5},{4,5,8},
+                                                {8,5,2},{8,2,6},{7,8,6},{7,6,3}};
+        const std::span<const uint[3]> faces = quad ? std::span<const uint[3]>(quadFaces)
+                                                    : std::span<const uint[3]>(triangleFaces);
+        for (const auto &face : faces)
+        {
+            GLSimplexPolygon polygon(getGLWidget(),
+                {data.nodes[face[0]],data.nodes[face[1]],data.nodes[face[2]]},0.0);
+            polygon.setTwoSidedFace(data.twoSidedFace);
+            polygon.setColor(data.color);
+            if (data.textureCoords.size() == data.nodes.size())
+                polygon.setNodeTextureCoordinates({data.textureCoords[face[0]],data.textureCoords[face[1]],
+                                                   data.textureCoords[face[2]]});
+            polygon.setDrawType(GLSimplex::Normal);
+            polygon.paint();
+        }
+        mask &= ~GLSimplex::Normal;
+    }
+    if (!mask) return;
+    if (quad && (mask & (GLSimplex::ElementNodes | GLSimplex::NodeIds)))
+    {
+        GLSimplexPoint center(getGLWidget(),{data.nodes[8]},0.0);
+        center.setNodeIds({this->getNodeId(8)});
+        center.setColor(data.color);
+        center.setDrawType(mask & (GLSimplex::ElementNodes | GLSimplex::NodeIds));
+        center.paint();
+    }
+    static constexpr uint triangleBoundary[] = {0,3,1,4,2,5};
+    static constexpr uint quadBoundary[] = {0,4,1,5,2,6,3,7};
+    const std::span<const uint> boundary = quad ? std::span<const uint>(quadBoundary)
+                                                : std::span<const uint>(triangleBoundary);
+    std::vector<RR3Vector> points;
+    std::vector<uint> ids;
+    for (uint slot : boundary)
+    {
+        points.push_back(data.nodes[slot]);
+        if (mask & GLSimplex::NodeIds) ids.push_back(this->getNodeId(slot));
+    }
+    GLSimplexPolygon outline(getGLWidget(),points,0.0);
+    outline.setColor(data.color);
+    outline.setId(this->getElementID());
+    outline.setNodeIds(ids);
+    outline.setDrawType(mask);
+    outline.paint();
 }
 
 void GLElement::drawTriangle()

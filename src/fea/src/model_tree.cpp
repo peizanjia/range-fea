@@ -1,5 +1,6 @@
 #include <rbl_error.h>
 #include <rbl_logger.h>
+#include <QSignalBlocker>
 
 #include "model_tree.h"
 #include "action.h"
@@ -109,6 +110,12 @@ ModelTree::ModelTree(ActionList *actionList, QWidget *parent)
                      &Session::entitySelectionChanged,
                      this,
                      &ModelTree::onEntitySelectionChanged);
+    QObject::connect(Application::instance()->getSession(), &Session::modelSelectionChanged,
+                     this, [this](uint) {
+        if (this->ignoreSignals) return;
+        this->selectSelected();
+        this->actionList->processAvailability();
+    });
 
     QObject::connect(Application::instance()->getSession(),
                      &Session::entityVisibilityChanged,
@@ -768,13 +775,14 @@ void ModelTree::onModelChanged(uint modelID)
     this->blockSignals(true);
     this->insertModel(modelID);
     this->blockSignals(false);
+    this->selectSelected();
     Application::instance()->getSession()->setModelSelectionChanged(modelID);
     this->actionList->processAvailability();
-    this->onSelectionChanged();
 }
 
 void ModelTree::onSelectionChanged()
 {
+    if (this->ignoreSignals) return;
     QList<SessionEntityID> allEntityIDs = Application::instance()->getSession()->getAllEntityIDs();
     QMap<SessionEntityID,bool> entityIDsSelectedMap;
     QMap<uint,bool> emptyModelIDsSelectedMap;
@@ -1141,18 +1149,14 @@ void ModelTree::onEntitySelectionChanged(uint             mid,
     {
         return;
     }
-    QList<QTreeWidgetItem *> allItems = this->getAllItems();
-    for (int i=0;i<allItems.size();i++)
-    {
-        ModelTreeEntity entityType = (ModelTreeEntity)allItems[i]->data(MODEL_TREE_COLUMN_TYPE,Qt::DisplayRole).toInt();
-        REntityGroupType iElementGrpType = EntityTypeToGroupType(entityType);
-        uint iMid = allItems[i]->data(MODEL_TREE_COLUMN_MID,Qt::DisplayRole).toUInt();
-        uint iEid = allItems[i]->data(MODEL_TREE_COLUMN_EID,Qt::DisplayRole).toUInt();
-        if (iMid == mid && iElementGrpType == elementGrpType && iEid == eid)
-        {
-            allItems[i]->setSelected(selected);
-        }
-    }
+    Q_UNUSED(mid)
+    Q_UNUSED(elementGrpType)
+    Q_UNUSED(eid)
+    Q_UNUSED(selected)
+    // Session is authoritative during a canvas/bulk selection change. Refresh
+    // parent aggregate rows as well as leaves, without interpreting the tree's
+    // previous whole-model/group selection as a new user selection command.
+    this->selectSelected();
 }
 
 void ModelTree::onEntityVisibilityChanged(uint mid, REntityGroupType elementGrpType, uint eid, bool visible)
@@ -1178,13 +1182,15 @@ void ModelTree::onEntityVisibilityChanged(uint mid, REntityGroupType elementGrpT
 void ModelTree::selectSelected()
 {
     QList<QTreeWidgetItem *> allItems = this->getAllItems();
-    this->blockSignals(true);
+    const QSignalBlocker blocker(this);
     for (int i=0;i<allItems.size();i++)
     {
         ModelTreeEntity entityType = (ModelTreeEntity)allItems[i]->data(MODEL_TREE_COLUMN_TYPE,Qt::DisplayRole).toInt();
         REntityGroupType elementGrpType = EntityTypeToGroupType(entityType);
         uint mid = allItems[i]->data(MODEL_TREE_COLUMN_MID,Qt::DisplayRole).toUInt();
         uint eid = allItems[i]->data(MODEL_TREE_COLUMN_EID,Qt::DisplayRole).toUInt();
+        if (mid>=Application::instance()->getSession()->getNModels())
+        { allItems[i]->setSelected(false); continue; }
 
         if (entityType == MODEL_TREE_MODEL)
         {
@@ -1255,7 +1261,6 @@ void ModelTree::selectSelected()
             RLogger::warning("%s\n",error.getMessage().toUtf8().constData());
         }
     }
-    this->blockSignals(false);
 }
 
 void ModelTree::expandSelected()

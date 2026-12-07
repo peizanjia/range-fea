@@ -1,6 +1,78 @@
 #include "solver_setup_checker.h"
 #include <rmesh_rebind_service.h>
 #include <set>
+#include <algorithm>
+
+namespace
+{
+// Empty materials are legitimate on zero-measure boundary targets attached to
+// an explicit planar structural mesh. Independent rods, masses and other
+// physics still require their ordinary material definitions.
+std::set<const RElementGroup *> planarBoundaryTargets(const RModel &model)
+{
+    std::set<const RElementGroup *> result;
+    const auto problem = model.getProblemTaskTree().getProblemTypeMask();
+    if (problem != R_PROBLEM_STRESS && problem != R_PROBLEM_STRESS_MODAL) return result;
+    std::set<uint> faceNodes;
+    std::set<std::vector<uint>> faceEdges;
+    const auto key = [](const RElement &element) {
+        std::vector<uint> nodes;
+        for (uint i=0; i<element.size(); ++i) nodes.push_back(element.getNodeId(i));
+        // Native quadratic connectivity is endpoints, then midpoint.
+        if (nodes.size() > 1 && nodes[0] > nodes[1]) std::swap(nodes[0], nodes[1]);
+        return nodes;
+    };
+    for (uint s=0; s<model.getNSurfaces(); ++s)
+    {
+        const auto &surface = model.getSurface(s);
+        if (surface.getStructuralFormulation() != RElementFormulation::PlaneStress
+            && surface.getStructuralFormulation() != RElementFormulation::PlaneStrain) continue;
+        for (uint i=0; i<surface.size(); ++i)
+        {
+            if (surface.get(i) >= model.getNElements()) continue;
+            const auto &element = model.getElement(surface.get(i));
+            if (element.getType() != R_ELEMENT_TRI1 && element.getType() != R_ELEMENT_TRI2
+                && element.getType() != R_ELEMENT_QUAD1 && element.getType() != R_ELEMENT_QUAD2) continue;
+            if (element.hasDuplicateNodes()) continue;
+            bool valid = true;
+            for (uint j=0; j<element.size(); ++j) valid &= element.getNodeId(j) < model.getNNodes();
+            if (!valid) continue;
+            for (uint node : key(element)) faceNodes.insert(node);
+            for (const auto &edge : element.generateEdgeElements()) faceEdges.insert(key(edge));
+        }
+    }
+    for (uint p=0; p<model.getNPoints(); ++p)
+    {
+        const auto &point = model.getPoint(p);
+        if (point.empty() || point.getVolume() != 0.0) continue;
+        bool boundary = true;
+        for (uint i=0; i<point.size(); ++i)
+        {
+            if (point.get(i) >= model.getNElements()) { boundary=false; break; }
+            const auto &element = model.getElement(point.get(i));
+            if (element.getType() != R_ELEMENT_POINT || !faceNodes.count(element.getNodeId(0)))
+                { boundary=false; break; }
+        }
+        if (boundary) result.insert(&point);
+    }
+    for (uint l=0; l<model.getNLines(); ++l)
+    {
+        const auto &line = model.getLine(l);
+        if (line.empty() || line.getCrossArea() != 0.0 || line.getSecondMomentY() != 0.0
+            || line.getSecondMomentZ() != 0.0 || line.getTorsionalConstant() != 0.0) continue;
+        bool boundary = true;
+        for (uint i=0; i<line.size(); ++i)
+        {
+            if (line.get(i) >= model.getNElements()) { boundary=false; break; }
+            const auto &element = model.getElement(line.get(i));
+            if ((element.getType() != R_ELEMENT_TRUSS1 && element.getType() != R_ELEMENT_TRUSS2)
+                || !faceEdges.count(key(element))) { boundary=false; break; }
+        }
+        if (boundary) result.insert(&line);
+    }
+    return result;
+}
+}
 
 void SolverSetupChecker::_init(const SolverSetupChecker *pSolverSetupChecker)
 {
@@ -72,7 +144,7 @@ void SolverSetupChecker::checkMaterials(QStringList &warnings, QStringList &erro
     // Only empty materials on verified noncontributing static boundary roles
     // qualify; structural surfaces, point mass, other tasks and unknown geometry
     // retain the general material gate.
-    std::set<const RElementGroup *> materialFreeBoundaries;
+    std::set<const RElementGroup *> materialFreeBoundaries = planarBoundaryTargets(this->rModel);
     if (RMeshRebindService::hasMaterialFreeStaticBoundaryRoles(this->rModel))
     {
         for (uint p=0;p<this->rModel.getNPoints();++p) materialFreeBoundaries.insert(this->rModel.getPointPtr(p));

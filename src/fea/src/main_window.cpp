@@ -63,6 +63,12 @@
 #include "results_variable_selector.h"
 #include "results_variable_tree.h"
 #include "main_window.h"
+#include "application.h"
+#include "mesh_sensitivity_dialog.h"
+#include "study_diagnostics_widget.h"
+#include <QUuid>
+#include <QScopeGuard>
+#include <QStandardPaths>
 #include "session.h"
 #include "geometry_transform_widget.h"
 #include "workflow_widget.h"
@@ -318,6 +324,17 @@ MainWindow::MainWindow(Session *session,
     this->materialTab = this->createMaterialTab();
     solverDockTabWidget->addTab(scrollable(this->materialTab, "materialTabScroll"),tr("Material"));
 
+    connect(session, &Session::solverResultAvailable, this,
+            [this](const QString &document, quint64, const QString &, bool attached) {
+        if (!attached || !this->session->trylock()) return;
+        const auto unlock = qScopeGuard([this] { this->session->unlock(); });
+        const uint id = this->session->findModelByCommandIdentity(document);
+        if (id != RConstants::eod)
+            attachedResultRevisions.insert(document, this->session->modelCommandStamp(id).second);
+    });
+    connect(session,&Session::runtimeDocumentRemoved,this,[this](const QString &id) {
+        attachedResultRevisions.remove(id);
+    });
     this->resultsTab = this->createResultsTab();
     solverDockTabWidget->addTab(scrollable(this->resultsTab, "resultsTabScroll"),tr("Results"));
     auto *controlDock = new QDockWidget(tr("Dynamics & control"), this);
@@ -666,7 +683,16 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     propertyPages->addTab(animationProperties,tr("Animation properties"));
     auto *courseworkStudy = new CourseworkStudyWidget(centralTabWidget);
     courseworkStudy->hide();
-    const auto leaveCurves = [this, curveView, workflow, exportCsv, exportControlCsv, controlComparison, courseworkStudy] {
+    auto *residuals = new StudyDiagnosticsWidget(StudyDiagnosticsWidget::View::ResidualDiagnostics,centralTabWidget);
+    auto *reliability = new StudyDiagnosticsWidget(StudyDiagnosticsWidget::View::ResultReliability,centralTabWidget);
+    residuals->hide();
+    reliability->hide();
+    const auto leaveDiagnostics = [this,residuals,reliability] {
+        for (auto *page : {residuals,reliability})
+            if (!page->isHidden()) centralTabWidget->removeWorkspaceView(page);
+    };
+    const auto leaveCurves = [this, curveView, workflow, exportCsv, exportControlCsv, controlComparison, courseworkStudy, leaveDiagnostics] {
+        leaveDiagnostics();
         if (!courseworkStudy->isHidden())
             centralTabWidget->removeWorkspaceView(courseworkStudy);
         if (!exportCsv->isHidden())
@@ -834,17 +860,109 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
         routes->addWidget(page);
         return layout;
     };
-    const auto shortcut = [button](QHBoxLayout *layout, const QString &name, const auto &slot) {
+    const auto shortcut = [button,leaveDiagnostics](QHBoxLayout *layout, const QString &name, const auto &slot) {
         auto *item = button(name);
         layout->insertWidget(layout->count() - 1,item);
-        QObject::connect(item,&QToolButton::clicked,item,slot);
+        QObject::connect(item,&QToolButton::clicked,item,[leaveDiagnostics,slot] {
+            leaveDiagnostics();
+            slot();
+        });
         return item;
     };
     const auto property = [&](QHBoxLayout *layout, const QString &name, const QString &page) {
-        return shortcut(layout,name,[=] { revealPage(page); });
+        return shortcut(layout,name,[=] {
+            propertyPages->setProperty("canvasInspectorChoice",page);
+            revealPage(page);
+        });
     };
 
+    const auto bindDiagnostics = [this](StudyDiagnosticsWidget *page) {
+        // currentSubWindow also identifies the document while a central report owns focus.
+        const auto selected = session->getSelectedModelIDs();
+        const auto *window = qobject_cast<SubWindow *>(centralTabWidget->getMdiArea()->currentSubWindow());
+        const uint id = selected.size() == 1 ? selected.first()
+                          : selected.isEmpty() && window ? window->getModelID() : RConstants::eod;
+        if (id >= session->getNModels()) { page->setDocument(0,{},{}); return; }
+        const auto stamp = session->modelCommandStamp(id);
+        page->setDocument(id,session->getModel(id).getName(),
+            {{"documentId",stamp.first},{"revision",QString::number(stamp.second)},
+             {"sessionEpoch",session->getModelCommandHost()->sessionEpoch()}});
+    };
+    for (auto *page : {residuals,reliability})
+    {
+#if !RANGE_ENABLE_AGENT
+        page->setAssistAvailable(false);
+#endif
+        page->setQueryHandler([this](const QString &operation,const QJsonObject &parameters) {
+            return session->getModelCommandHost()->handleReadOnly({
+                {"apiVersion","range.host/v1"},{"requestId",QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"operation",operation},{"parameters",parameters}});
+        });
+        page->setValidationHandler([](uint id) { return SolverManager::getInstance().validateRun(id); });
+        page->setReportHandler([](uint id) { return SolverManager::getInstance().reportArtifacts(id); });
+        auto *refresh = new QTimer(page);
+        refresh->setSingleShot(true);
+        refresh->setInterval(750);
+        const auto schedule = [page,refresh] { if (page->isVisible() && !refresh->isActive()) refresh->start(); };
+        connect(refresh,&QTimer::timeout,page,[bindDiagnostics,page] {
+            if (page->isVisible()) bindDiagnostics(page);
+        });
+        connect(session,&Session::modelSelectionChanged,page,schedule);
+        connect(session,&Session::modelRemoved,page,schedule);
+        connect(session,&Session::documentRevisionChanged,page,schedule);
+        connect(&SolverManager::getInstance(),&SolverManager::nativeJobUpdated,page,schedule);
+        connect(page,&StudyDiagnosticsWidget::nativeActionRequested,this,
+            [=,this](const QString &operation,const QJsonObject &parameters) {
+            if (operation == "native.recovery.review")
+            {
+                openWorkflow(&WorkflowWidget::showDocumentResults);
+                workflow->reviewNativeRecovery(parameters.value("jobId").toString());
+            }
+#if RANGE_ENABLE_AGENT
+            else if (operation == "assist.review-diagnostics")
+            {
+                assistantDock->show();
+                assistantDock->raise();
+                if (auto *agent = qobject_cast<AgentWidget *>(assistantDock->widget());
+                    agent && !agent->prepareDiagnosticReview(parameters.value("question").toString(),
+                                                            parameters.value("sourceRuntimeStamp").toObject()))
+                    QMessageBox::information(this,tr("Review diagnostics"),
+                        tr("Finish the current Assistant task or send or clear its draft, then request the review again."));
+            }
+#endif
+        });
+    }
+    const auto showDiagnostics = [=,this](StudyDiagnosticsWidget *page) {
+        leaveCurves();
+        bindDiagnostics(page);
+        workflowDock->hide();
+        records->hide();
+        centralTabWidget->showWorkspaceView(page);
+    };
+#if RANGE_ENABLE_AGENT
+    if (auto *agent = qobject_cast<AgentWidget *>(assistantDock->widget()))
+    {
+        auto *diagnose = new QAction(tr("Open residual diagnostics"),agent);
+        connect(diagnose,&QAction::triggered,this,[=] {
+            group->button(StudyWorkspace)->click();
+            showDiagnostics(residuals);
+        });
+        agent->addWorkspaceAction(diagnose);
+        auto *localSolve = new QAction(tr("Check and solve locally…"),agent);
+        const auto updateLocalSolve = [=] {
+            localSolve->setEnabled(solveAction->isEnabled() && !agent->taskRunner()->isActive());
+        };
+        connect(solveAction,&QAction::changed,localSolve,updateLocalSolve);
+        connect(agent->taskRunner(),&AgentTaskRunner::stateChanged,localSolve,updateLocalSolve);
+        connect(localSolve,&QAction::triggered,this,[=] {
+            if (solveAction->isEnabled() && !agent->taskRunner()->isActive()) solve->click();
+        });
+        updateLocalSolve();
+        agent->addWorkspaceAction(localSolve);
+    }
+#endif
     auto *model = addRoute();
+    shortcut(model,tr("New…"),[this] { actionList->getAction(Action::ACTION_MODEL_NEW)->trigger(); });
     shortcut(model,tr("Open…"),[this] { actionList->getAction(Action::ACTION_MODEL_OPEN)->trigger(); });
     shortcut(model,tr("Documents"),[this, modelPages] {
         modelPages->setCurrentWidget(modelPages->findChild<QScrollArea *>("documentsTabScroll"));
@@ -856,6 +974,14 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     property(model,tr("Display"),"displayPropertiesScroll");
 
     auto *mesh = addRoute();
+    shortcut(mesh,tr("Generate 2D mesh…"),[this] {
+        if (auto *window = qobject_cast<SubWindow *>(centralTabWidget->getMdiArea()->currentSubWindow()))
+            window->showPlanarMeshDialog();
+        else
+            QMessageBox::information(this,tr("Generate 2D mesh"),tr("Open a planar model or choose Model → New… to draw an XY sketch."));
+    })->setObjectName("workspaceGeneratePlanarMesh");
+    shortcut(mesh,tr("Adaptive refinement"),[this] { openMeshSensitivity(); })
+        ->setObjectName("workspaceAdaptiveMesh");
     shortcut(mesh,tr("Generate tetrahedra"),[this] {
         actionList->getAction(Action::ACTION_GEOMETRY_VOLUME_GENERATE_TETRAHEDRA)->trigger();
     });
@@ -863,6 +989,7 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     property(mesh,tr("Display"),"displayPropertiesScroll");
 
     auto *physics = addRoute();
+    property(physics,tr("Materials"),"materialTabScroll");
     property(physics,tr("Boundary conditions"),"boundaryConditionsTabScroll");
     property(physics,tr("Initial"),"initialConditionsTabScroll");
     property(physics,tr("Environment"),"environmentConditionsTabScroll");
@@ -871,6 +998,8 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     auto *study = addRoute();
     property(study,tr("Analysis setup"),"problemTabScroll");
     shortcut(study,tr("Solver settings"),[this] { actionList->getAction(Action::ACTION_PROBLEM_SOLVER_SETUP)->trigger(); });
+    shortcut(study,tr("Residual diagnostics"),[=] { showDiagnostics(residuals); })
+        ->setObjectName("workspaceResidualDiagnostics");
     shortcut(study,tr("Jobs"),[=] { openWorkflow(&WorkflowWidget::showDocumentResults); });
 
     auto *results = addRoute();
@@ -883,6 +1012,8 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     };
     auto *resultModes = new QButtonGroup(results->parentWidget());
     auto *contourButton = shortcut(results,tr("Contours"),contours);
+    shortcut(results,tr("Reliability"),[=] { showDiagnostics(reliability); })
+        ->setObjectName("workspaceResultReliability");
     auto *animationButton = shortcut(results,tr("Animation"),[=] {
         leaveCurves();
         primary->show();
@@ -941,7 +1072,11 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     more->setMenu(resultTools);
     results->insertWidget(results->count()-1,more);
 
-    const auto activate = [=](int index) {
+    const auto activate = [=, this](int index) {
+        propertyPages->setProperty("canvasInspectorChoice",QString());
+        for (auto *window : centralTabWidget->getMdiArea()->subWindowList())
+            if (auto *modelWindow = qobject_cast<SubWindow *>(window))
+                modelWindow->setResultsWorkspace(index == ResultsWorkspace);
         leaveCurves();
         routes->setCurrentIndex(index);
         records->hide();
@@ -954,6 +1089,37 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
         if (index == ResultsWorkspace)
             contourButton->setChecked(true);
     };
+    connect(modelSubWindows,&SubWindowManager::windowCreated,this,[=, this](uint modelID) {
+        for (auto *window : centralTabWidget->getMdiArea()->subWindowList())
+        {
+            auto *modelWindow = qobject_cast<SubWindow *>(window);
+            if (!modelWindow || modelWindow->getModelID() != modelID) continue;
+            modelWindow->setResultsWorkspace(group->checkedId() == ResultsWorkspace);
+            if (auto *annotations = propertyPages->findChild<QCheckBox *>("boundaryConditionAnnotations"))
+            {
+                modelWindow->setPlanarAnnotationsVisible(annotations->isChecked());
+                connect(annotations,&QCheckBox::toggled,modelWindow,&SubWindow::setPlanarAnnotationsVisible);
+            }
+            connect(modelWindow,&SubWindow::canvasEntityPicked,this,[=, this](uint pickedModel) {
+                const auto ids = session->getSelectedEntityIDs();
+                if (ids.isEmpty() || ids.first().getMid() != pickedModel) return;
+                const QString choice = propertyPages->property("canvasInspectorChoice").toString();
+                if (choice == "materialTabScroll" || choice == "initialConditionsTabScroll" ||
+                    choice == "environmentConditionsTabScroll" || choice == "boundaryConditionsTabScroll")
+                    revealPage(choice);
+                else
+                {
+                    if (group->checkedId() != PhysicsWorkspace)
+                        group->button(PhysicsWorkspace)->click();
+                    revealPage(ids.first().getType() == R_ENTITY_GROUP_SURFACE
+                               ? "materialTabScroll" : "boundaryConditionsTabScroll");
+                }
+                if (propertyPages->currentWidget()->objectName() == "boundaryConditionsTabScroll")
+                    if (auto *available = propertyPages->findChild<QCheckBox *>("availableBoundaryConditions"))
+                        available->setChecked(true);
+            });
+        }
+    });
     connect(group,&QButtonGroup::idClicked,this,activate);
     connect(curveView->plotWidget(), &SeriesPlotWidget::fullExportAvailabilityChanged,
             exportCsv, &QToolButton::setEnabled);
@@ -1582,6 +1748,8 @@ QWidget *MainWindow::createModelTab()
     this->modelManagerTree->setHeaderHidden(true);
     this->modelManagerTree->setIndentation(14);
     connect(this->modelManagerTree, &QTreeWidget::itemSelectionChanged, this, [this] {
+        // Mirroring Session selection into the tree must not steal the canvas from another document.
+        if (!this->modelManagerTree->hasFocus()) return;
         const auto selected = this->modelManagerTree->getSelectedModelIDs();
         if (selected.size() != 1) return;
         auto *area = this->centralTabWidget->getMdiArea();
@@ -1660,7 +1828,8 @@ QWidget *MainWindow::createBcTab()
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(9,9,9,9);
     auto *available = new QCheckBox(tr("Show available conditions"), page);
-    available->setToolTip(tr("Select the regions in the model tree to see conditions that can be added."));
+    available->setObjectName("availableBoundaryConditions");
+    available->setToolTip(tr("Select a region in the canvas or model tree to see compatible conditions."));
     connect(available, &QCheckBox::toggled, treeBcList, [treeBcList](bool all) {
         treeBcList->setAppliedOnly(!all);
     });
@@ -1669,7 +1838,7 @@ QWidget *MainWindow::createBcTab()
     auto *annotations = new QCheckBox(tr("Viewport annotations"), page);
     annotations->setObjectName("boundaryConditionAnnotations");
     annotations->setChecked(true);
-    annotations->setToolTip(tr("Show the selected condition on eligible selected regions. Arrow lengths are symbolic; labels show stored values."));
+    annotations->setToolTip(tr("Show material and condition symbols on the 2D canvas, or the selected boundary condition in the 3D view. Arrow lengths are symbolic."));
     connect(annotations,&QCheckBox::toggled,treeBc,&BCTree::setAnnotationsEnabled);
     layout->addWidget(annotations);
     layout->addWidget(splitter,1);
@@ -1750,6 +1919,101 @@ QWidget *MainWindow::createResultsTab()
                      &ResultsVariableTree::onResultsVariableSelected);
 
     return layoutResults;
+}
+
+void MainWindow::openMeshSensitivity()
+{
+    if (ModelCommandHost::isMutationBlocked() || !session->trylock())
+    {
+        QMessageBox::information(this, tr("Mesh sensitivity"), tr("Wait for the current model operation to finish."));
+        return;
+    }
+    auto unlock = qScopeGuard([this] { session->unlock(); });
+    const auto *active = qobject_cast<SubWindow *>(centralTabWidget->getMdiArea()->activeSubWindow());
+    const auto selected = active ? QList<uint>{active->getModelID()} : session->getSelectedModelIDs();
+    if (selected.size() != 1 || selected.first() == RConstants::eod)
+    {
+        session->unlock();
+        unlock.dismiss();
+        QMessageBox::information(this, tr("Mesh sensitivity"), tr("Open a model and select its window to start a mesh study."));
+        return;
+    }
+    const auto stamp = session->modelCommandStamp(selected.first());
+    if (stamp.first.isEmpty()) return;
+    if (meshSensitivity && !meshSensitivity->belongsTo(stamp) && meshSensitivity->isRunning())
+    {
+        session->unlock();
+        unlock.dismiss();
+        QMessageBox::information(this,tr("Adaptive mesh refinement"),
+            tr("Another mesh study is running. Finish or cancel it before starting one for this model."));
+        meshSensitivity->show();
+        meshSensitivity->raise();
+        return;
+    }
+    if (meshSensitivity && !meshSensitivity->belongsTo(stamp) && !meshSensitivity->isRunning())
+    {
+        meshSensitivity->hide();
+        meshSensitivity->deleteLater();
+        meshSensitivity.clear();
+    }
+    if (meshSensitivity)
+    {
+        session->unlock();
+        unlock.dismiss();
+    }
+    else
+    {
+        const auto &model = session->getModel(selected.first());
+        const auto binding = model.getLoadedSourceBinding();
+        const RModel source(model);
+        const QString project = session->projectWorkspace();
+        session->unlock();
+        unlock.dismiss();
+        const bool knownResult = attachedResultRevisions.contains(stamp.first) &&
+                                 attachedResultRevisions.value(stamp.first) == stamp.second;
+        const bool verified = knownResult || (binding && MeshSensitivityDialog::hasNativeCompletion(
+            binding->resolvedSourcePath, binding->savedArtifactHash) && MeshSensitivityDialog::matchesSolvedSnapshot(
+            source, binding->resolvedSourcePath, binding->savedArtifactHash));
+        const QString location = project.isEmpty()
+            ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) : project;
+        const QString artifactRoot = location.isEmpty() ? QString() : QDir(location).filePath(QStringLiteral(".range-runs"));
+        auto current = [this, stamp] {
+            if (ModelCommandHost::isMutationBlocked() || !session->trylock()) return false;
+            const auto guard = qScopeGuard([this] { session->unlock(); });
+            const uint id = session->findModelByCommandIdentity(stamp.first);
+            return id != RConstants::eod && session->modelCommandStamp(id) == stamp &&
+                   !session->hasDocumentDraft(id);
+        };
+#if RANGE_ENABLE_AGENT
+        auto *dock = findChild<QDockWidget *>(QStringLiteral("agentDock"));
+        QPointer<AgentWidget> assistant = dock ? qobject_cast<AgentWidget *>(dock->widget()) : nullptr;
+        const bool canAsk = assistant && assistant->isEnabled();
+#else
+        const bool canAsk = false;
+#endif
+        const QString solver = Application::instance()->getApplicationSettings()->getSolverPath();
+        meshSensitivity = new MeshSensitivityDialog(source, solver, artifactRoot, stamp.first,
+                                                     stamp.second, current, canAsk, this, verified);
+        connect(session, &Session::modelChanged, meshSensitivity, &MeshSensitivityDialog::refresh);
+        connect(session, &Session::modelRemoved, meshSensitivity, &MeshSensitivityDialog::refresh);
+        connect(session, &Session::modelAdded, meshSensitivity, &MeshSensitivityDialog::refresh);
+        connect(session, &Session::documentRevisionChanged, meshSensitivity, &MeshSensitivityDialog::refresh,
+                Qt::QueuedConnection);
+        connect(session, &Session::documentDraftsCleared, meshSensitivity, &MeshSensitivityDialog::refresh,
+                Qt::QueuedConnection);
+        connect(meshSensitivity, &MeshSensitivityDialog::openResultRequested, this, [](const QString &path, const QString &root, const QString &sha256) {
+            RJobManager::getInstance().submit(ModelIO::openVerifiedResult(path,root,sha256));
+        });
+#if RANGE_ENABLE_AGENT
+        connect(meshSensitivity, &MeshSensitivityDialog::reviewRequested, this, [assistant](const QString &question) {
+            if (assistant && assistant->isEnabled()) assistant->startReadOnlyQuestion(question);
+        });
+#endif
+    }
+    meshSensitivity->refresh();
+    meshSensitivity->show();
+    meshSensitivity->raise();
+    meshSensitivity->activateWindow();
 }
 
 QMenu * MainWindow::createPopupMenu ()
@@ -2018,10 +2282,19 @@ void MainWindow::onModelAdded(uint position)
     R_LOG_TRACE;
     this->modelSubWindows->onModelAdded(position);
     this->modelManagerTree->onModelAdded(position);
+    for (uint other : session->getSelectedModelIDs())
+        if (other != position) session->setModelSelected(other,false);
     if (!this->session->isModelSelected(position))
     {
         this->session->setModelSelected(position,true);
     }
+    auto *area = centralTabWidget->getMdiArea();
+    for (auto *window : area->subWindowList())
+        if (auto *modelWindow = qobject_cast<SubWindow *>(window); modelWindow && modelWindow->getModelID()==position)
+        {
+            area->setActiveSubWindow(window);
+            break;
+        }
 }
 
 void MainWindow::onModelRemoved(uint position)

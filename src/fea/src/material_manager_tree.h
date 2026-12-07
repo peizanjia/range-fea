@@ -5,6 +5,9 @@
 #include <QPushButton>
 
 #include <rml_material.h>
+#include "session_entity_id.h"
+
+class QLabel;
 
 class MaterialManagerTree : public QWidget
 {
@@ -26,6 +29,12 @@ class MaterialManagerTree : public QWidget
 
         QPushButton *newButton;
         QPushButton *deleteButton;
+        QLabel *sourceHint;
+        bool editingLibrary = false;
+        QUuid editingMaterialID;
+        QString editingLibraryPath;
+        QList<SessionEntityID> editingTargets;
+        QMap<uint,QPair<QString,quint64>> editingDocuments;
 
     public:
 

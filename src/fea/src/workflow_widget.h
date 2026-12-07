@@ -47,6 +47,7 @@ public slots:
     void showMeshCandidates();
     void showCurveComparison();
     void showDocumentResults();
+    bool reviewNativeRecovery(const QString &jobId);
     void previewCommand(const QString &command, const QJsonObject &arguments);
     void applyPreview();
     void refreshJobs();

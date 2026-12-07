@@ -106,7 +106,7 @@ void GLElementGroup::finalize()
 
 void GLElementGroup::draw()
 {
-    if (!this->getData().getVisible())
+    if (!this->getData().getVisible() && !this->getGLWidget()->revealsPlanarGroups())
     {
         return;
     }

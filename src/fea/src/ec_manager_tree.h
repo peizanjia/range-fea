@@ -30,9 +30,6 @@ class ECManagerTree : public QTreeWidget
         //! Populate tree.
         void populate();
 
-        //! Return map of applied environment conditions to number of occurences based on model ID list.
-        QMap<REnvironmentConditionType,uint> getEcMap(const QList<SessionEntityID> &entityIDs) const;
-
     signals:
 
         //! Environment condition was selected.

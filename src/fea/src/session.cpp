@@ -2739,6 +2739,55 @@ bool Session::publishGeneratedMesh(const QPair<QString, quint64> &sourceStamp, c
     return true;
 }
 
+bool Session::publishPlanarCandidate(const QPair<QString, quint64> &sourceStamp,
+                                    const RModel &candidate, const QString &description,
+                                    QString *error)
+{
+    if (error) error->clear();
+    const auto reject = [error](const QString &message) {
+        if (error) *error = message;
+        return false;
+    };
+    if (QThread::currentThread() != thread() || ModelCommandHost::isMutationBlocked())
+        return reject(tr("Wait for active model tasks before editing the sketch."));
+    uint modelID = findModelByCommandIdentity(sourceStamp.first);
+    if (sourceStamp.first.isEmpty() || modelID == RConstants::eod
+        || modelCommandStamp(modelID) != sourceStamp)
+        return reject(tr("The sketch model changed or closed."));
+    if (!canMutateDocument(modelID, error)) return false;
+    if (!trylock()) return reject(tr("The session is busy."));
+    {
+        const auto unlock = qScopeGuard([this] { this->unlock(); });
+        modelID = findModelByCommandIdentity(sourceStamp.first);
+        if (modelID == RConstants::eod || modelCommandStamp(modelID) != sourceStamp
+            || ModelCommandHost::isMutationBlocked())
+            return reject(tr("The sketch model changed or became busy."));
+        try
+        {
+            QList<Model> nextModels(models);
+            nextModels.detach();
+            for (qsizetype i = 0; i < nextModels.size(); ++i)
+                nextModels[i].copyHistoryFrom(models.at(i));
+            Model &replacement = nextModels[int(modelID)];
+            replacement.storeCurentVersion(Application::instance()->getApplicationSettings()->getNHistoryRecords(), description);
+            replacement.RModel::operator=(candidate);
+            // Rebuild GUI caches from the prepared topology rather than retaining
+            // the source model's edge and neighbor caches.
+            replacement.invalidateConsolidationCache();
+            if (!replacement.consolidate(Model::ConsolidateActionAll))
+                return reject(tr("The sketch topology caches could not be prepared."));
+            replacement.markResultInputsChanged();
+            models.swap(nextModels);
+        }
+        catch (const RError &failure) { return reject(failure.getMessage()); }
+        catch (...) { return reject(tr("The sketch edit could not be prepared.")); }
+    }
+    // modelChanged advances the command revision synchronously. Consumers may
+    // close/compact the session from this notification; never use modelID after it.
+    setModelChanged(modelID);
+    return true;
+}
+
 void Session::removeModel(uint position)
 {
     R_LOG_TRACE_IN;

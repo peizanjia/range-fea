@@ -7,6 +7,7 @@
 
 #include "bc_manager_tree.h"
 #include "application.h"
+#include "model_command_host.h"
 
 typedef enum _BoundaryConditionTreeColumn
 {
@@ -34,6 +35,32 @@ bool BoundaryConditionSelection::isEligible(RBoundaryConditionType bcType,
 
 namespace
 {
+
+class EditLock
+{
+    Session &session;
+    bool owned = false;
+    bool accepted = false;
+public:
+    EditLock(Session &s, const QList<SessionEntityID> &ids) : session(s)
+    {
+        if (ModelCommandHost::isMutationBlocked() || !s.trylock()) return;
+        owned = true;
+        if (ModelCommandHost::isMutationBlocked()) return;
+        QSet<uint> checked;
+        for (const auto &id : ids)
+        {
+            if (checked.contains(id.getMid())) continue;
+            checked.insert(id.getMid());
+            if (!s.canMutateDocument(id.getMid())) return;
+        }
+        accepted = true;
+    }
+    ~EditLock() { release(); }
+    explicit operator bool() const { return accepted; }
+    void release() { if (owned) { owned = false; session.unlock(); } }
+};
+
 struct BoundaryConditionState
 {
     qsizetype eligible = 0;
@@ -298,6 +325,8 @@ void BCManagerTree::onItemChanged(QTreeWidgetItem *item, int column)
         }
     }
 
+    EditLock lock(session,entityIDs);
+    if (!lock) { QMetaObject::invokeMethod(this,[this] { this->populate(); },Qt::QueuedConnection); return; }
     QList<uint> changedModelIDs;
     for (const Change &change : changes)
     {
@@ -323,6 +352,9 @@ void BCManagerTree::onItemChanged(QTreeWidgetItem *item, int column)
         }
     }
 
+    lock.release();
+    for (const Change &change : changes)
+        session.setBoundaryConditionChanged(change.id.getMid(),change.id.getType(),change.id.getEid());
     for (uint modelID : changedModelIDs)
     {
         session.setProblemChanged(modelID);

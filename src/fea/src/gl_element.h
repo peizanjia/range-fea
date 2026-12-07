@@ -103,6 +103,7 @@ class GLElement : public GLElementBase, public RElement
 
         //! Draw triangle.
         void drawTriangle();
+        void drawQuadraticSurface(const GLElementPrecomputedData &data);
 
         //! Draw quadrilateral.
         void drawQuadrilateral();

@@ -38,6 +38,7 @@ typedef enum _ModelIOType
     MODEL_IO_STL_ASCII_EXPORT,
     MODEL_IO_STL_BINARY_EXPORT,
     MODEL_IO_STL_IMPORT,
+    MODEL_IO_VERIFIED_OPEN,
     MODEL_IO_N_TYPES
 } ModelIOType;
 
@@ -52,6 +53,8 @@ class ModelIO : public RJob
         ModelIOType  type;
         //! File name.
         QString fileName;
+        QString verificationRoot;
+        QString acceptedHash;
         //! Worker-owned input; Session model storage can move while jobs wait.
         std::unique_ptr<Model> modelSnapshot;
         QPair<QString, quint64> modelStamp;
@@ -67,6 +70,8 @@ class ModelIO : public RJob
 
         //! Retrieve (opens dialog if necessary) model save filename.
         static QString getModelSaveName(const ApplicationSettings *mainSettings, QWidget *parent, const Model &rModel, bool saveAs = false);
+
+        static ModelIO *openVerifiedResult(const QString &path, const QString &root, const QString &sha256);
 
         //! Save model.
         static void save(Model &rModel, const QString &fileName, bool writeLinkFile = true);

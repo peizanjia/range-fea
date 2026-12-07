@@ -482,6 +482,23 @@ void WorkflowWidget::showDocumentResults()
     pages->setCurrentWidget(nativeDocumentPage);
 }
 
+bool WorkflowWidget::reviewNativeRecovery(const QString &jobId)
+{
+    showDocumentResults();
+    refreshNativeJobs();
+    const int row = nativeJobChoice->findData(jobId);
+    if (row < 0 || jobId.isEmpty())
+    {
+        nativeRecoveryPreviewId.clear();
+        nativeRecoveryApply->setEnabled(false);
+        nativeRecoveryStatus->setText(tr("The selected job is no longer available."));
+        return false;
+    }
+    nativeJobChoice->setCurrentIndex(row);
+    checkNativeRecovery();
+    return true;
+}
+
 void WorkflowWidget::setSession(Session *value)
 {
     if (session == value) return;

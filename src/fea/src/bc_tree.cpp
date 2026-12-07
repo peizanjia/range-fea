@@ -1,6 +1,7 @@
 #include <algorithm>
 
 #include <QMap>
+#include <QLabel>
 #include <QHeaderView>
 #include <QLayout>
 #include <QSlider>
@@ -8,6 +9,7 @@
 
 #include "component_edit_dialog.h"
 #include "application.h"
+#include "model_command_host.h"
 #include "bc_manager_tree.h"
 #include "bc_tree.h"
 #include "direction_widget.h"
@@ -25,6 +27,32 @@ typedef enum _BCTreeColumn
 
 namespace
 {
+
+class EditLock
+{
+    Session &session;
+    bool owned = false;
+    bool accepted = false;
+public:
+    EditLock(Session &s, const QList<SessionEntityID> &ids) : session(s)
+    {
+        if (ModelCommandHost::isMutationBlocked() || !s.trylock()) return;
+        owned = true;
+        if (ModelCommandHost::isMutationBlocked()) return;
+        QSet<uint> checked;
+        for (const auto &id : ids)
+        {
+            if (checked.contains(id.getMid())) continue;
+            checked.insert(id.getMid());
+            if (!s.canMutateDocument(id.getMid())) return;
+        }
+        accepted = true;
+    }
+    ~EditLock() { release(); }
+    explicit operator bool() const { return accepted; }
+    void release() { if (owned) { owned = false; session.unlock(); } }
+};
+
 QList<SessionEntityID> conditionTargets(const Session &session, RBoundaryConditionType bcType)
 {
     QList<SessionEntityID> targets;
@@ -197,6 +225,26 @@ void BCTree::populate()
         QObject::connect(buttonValues,&PushButton::clicked,this,&BCTree::onButtonValueClicked);
     }
 
+    if (this->bc.getType() == R_BOUNDARY_CONDITION_FORCE || this->bc.getType() == R_BOUNDARY_CONDITION_DISPLACEMENT_ROLLER)
+    {
+        uint lineElements = 0;
+        for (const auto &id : targets)
+            if (id.getType() == R_ENTITY_GROUP_LINE)
+                lineElements += session->getModel(id.getMid()).getLine(id.getEid()).size();
+        if (lineElements > 0)
+        {
+            auto *item = new QTreeWidgetItem(this);
+            item->setFirstColumnSpanned(true);
+            auto *hint = new QLabel(this->bc.getType() == R_BOUNDARY_CONDITION_FORCE
+                ? tr("Force is per line element (N). Selected lines contain %1 elements.").arg(lineElements)
+                : tr("Line roller: the local direction is the free sliding tangent. Transverse displacement is held at zero."),this);
+            hint->setObjectName("lineForceScopeHint");
+            hint->setWordWrap(true);
+            hint->setContentsMargins(3,4,3,4);
+            this->setItemWidget(item,BC_TREE_PROPERTY_NAME,hint);
+        }
+    }
+
     if (bc.getHasLocalDirection())
     {
         // A point entity has no geometry to derive a direction from, so the
@@ -330,6 +378,8 @@ bool BCTree::updateSelectedEntities(const std::function<bool(RBoundaryCondition 
     Session &session = *Application::instance()->getSession();
     const auto type = this->bc.getType();
     const auto targets = conditionTargets(session,type);
+    EditLock lock(session,targets);
+    if (!lock) { this->schedulePopulate(); return false; }
     QList<SessionEntityID> changedEntities;
     QList<uint> changedModelIDs;
     for (const SessionEntityID &id : targets)
@@ -356,6 +406,7 @@ bool BCTree::updateSelectedEntities(const std::function<bool(RBoundaryCondition 
         }
     }
 
+    lock.release();
     for (const SessionEntityID &id : changedEntities)
     {
         session.setBoundaryConditionChanged(id.getMid(),id.getType(),id.getEid());

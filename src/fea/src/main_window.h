@@ -5,6 +5,7 @@
 #include <QToolBar>
 #include <QMainWindow>
 #include <QLabel>
+#include <QPointer>
 
 #include <rcl_cloud_session_manager.h>
 
@@ -27,6 +28,7 @@ class RAgentEvaluationCaptureStore;
 
 class RProgressBar;
 class WorkflowWidget;
+class MeshSensitivityDialog;
 
 class MainWindow : public QMainWindow
 {
@@ -75,6 +77,9 @@ class MainWindow : public QMainWindow
         bool isFirstRun;
         static constexpr int compactWorkspaceWidth = 1120;
         bool compactWorkspace = false;
+        QPointer<MeshSensitivityDialog> meshSensitivity;
+        QHash<QString,quint64> attachedResultRevisions;
+        void openMeshSensitivity();
         QDockWidget *workspaceModelDock = nullptr;
 
         void createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *propertiesDock,

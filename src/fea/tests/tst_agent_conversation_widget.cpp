@@ -1,4 +1,6 @@
 #include <QtTest>
+#include <QAction>
+#include <QToolButton>
 #include <QCheckBox>
 
 #include <QCryptographicHash>
@@ -359,6 +361,114 @@ class TestAgentConversationWidget : public QObject
 {
     Q_OBJECT
 private slots:
+    void diagnosticReviewKeepsTheOriginalDocumentAndDraft()
+    {
+        auto *session = Application::instance()->getSession();
+        session->clear();
+        const auto clear = qScopeGuard([session] { session->clear(); });
+        session->addModel(conversationFixture());
+        session->setModelSelected(0,true);
+        auto *host = session->getModelCommandHost();
+        const auto stamp = session->modelCommandStamp(0);
+        QJsonObject source{{"documentId",stamp.first},{"revision",QString::number(stamp.second)},
+                           {"sessionEpoch",host->sessionEpoch()}};
+        WorkflowProcess workflow;
+        FixtureNetworkAccessManager network;
+        AgentWidget widget(host,&workflow,nullptr,&network);
+        auto *goal = widget.findChild<QPlainTextEdit *>("agentGoal");
+        auto *send = widget.findChild<QPushButton *>("agentSend");
+        auto *status = widget.findChild<QLabel *>("agentConversationStatus");
+        QVERIFY(goal && send && status);
+        QVERIFY(widget.prepareDiagnosticReview("Inspect the residual",source));
+        QVERIFY(!widget.prepareDiagnosticReview("Replace this draft",source));
+        QCOMPARE(goal->toPlainText(),QStringLiteral("Inspect the residual"));
+        session->setModelSelected(0,false);
+        send->click();
+        QVERIFY(status->text().contains("select the diagnosed model"));
+        session->setModelSelected(0,true);
+        session->setModelChanged(0);
+        send->click();
+        QVERIFY(status->text().contains("diagnosed model changed"));
+        QCOMPARE(goal->toPlainText(),QStringLiteral("Inspect the residual"));
+        QVERIFY(network.requests.isEmpty());
+    }
+
+    void compactSidebarDisclosesControlsAndSendsContextualAction()
+    {
+        auto *application = Application::instance();
+        QVERIFY(application);
+        auto *session = application->getSession();
+        PreferenceSnapshot restore(application->getApplicationSettings());
+        session->clear();
+        session->addModel(conversationFixture());
+        session->setModelSelected(0, true);
+        const auto before = session->modelCommandStamp(0);
+        WorkflowProcess workflow;
+        FixtureNetworkAccessManager network;
+        const auto assistant = toolCall(QStringLiteral("quick-capabilities"),
+            QStringLiteral("host_capabilities"), {}).value(QStringLiteral("assistantMessage")).toObject();
+        NetworkScript capabilities;
+        capabilities.chunks << QJsonDocument(QJsonObject{{QStringLiteral("choices"), QJsonArray{QJsonObject{
+            {QStringLiteral("finish_reason"), QStringLiteral("tool_calls")},
+            {QStringLiteral("message"), assistant}}}}}).toJson(QJsonDocument::Compact);
+        network.enqueue(std::move(capabilities));
+        network.enqueue(completeJsonScript(QStringLiteral("Current model inspected through Host tools.")));
+        AgentWidget widget(session->getModelCommandHost(), &workflow, nullptr, &network);
+        widget.resize(360, 650);
+        widget.show();
+        auto *goal = widget.findChild<QPlainTextEdit *>(QStringLiteral("agentGoal"));
+        auto *history = widget.findChild<QWidget *>(QStringLiteral("agentHistoryPanel"));
+        auto *options = widget.findChild<QWidget *>(QStringLiteral("agentOptionsPanel"));
+        auto *details = widget.findChild<QWidget *>(QStringLiteral("agentDetailsPanel"));
+        auto *diagnose = widget.findChild<QAction *>(QStringLiteral("agentDiagnoseModel"));
+        auto *historyToggle = widget.findChild<QToolButton *>(QStringLiteral("agentHistoryToggle"));
+        auto *send = widget.findChild<QPushButton *>(QStringLiteral("agentSend"));
+        QVERIFY(goal); QVERIFY(history); QVERIFY(options); QVERIFY(details);
+        QVERIFY(diagnose); QVERIFY(historyToggle); QVERIFY(send);
+        QVERIFY(!history->isVisible());
+        QVERIFY(!options->isVisible());
+        QVERIFY(!details->isVisible());
+        historyToggle->click();
+        QVERIFY(history->isVisible());
+        historyToggle->click();
+        QVERIFY(!history->isVisible());
+        QVERIFY(widget.rect().contains(QRect(goal->mapTo(&widget, QPoint()), goal->size())));
+        diagnose->trigger();
+        QVERIFY(goal->toPlainText().contains(QStringLiteral("Diagnose")));
+        QVERIFY(network.requests.isEmpty());
+        const QString draft = goal->toPlainText();
+        widget.findChild<QAction *>(QStringLiteral("agentRunAnalysis"))->trigger();
+        QCOMPARE(goal->toPlainText(), draft);
+        // A missing key keeps the editable request and starts no provider work.
+        widget.startTask(draft);
+        QVERIFY(network.requests.isEmpty());
+        QVERIFY(!widget.taskRunner()->isActive());
+        QVERIFY(widget.findChild<QLabel *>(QStringLiteral("agentConversationStatus"))->text().contains(QStringLiteral("API key")));
+        RAgentSettings settings(RAgentSettings::Type::OpenAILegacy);
+        settings.setApiUrl(QStringLiteral("https://fixture.invalid/v1/chat/completions"));
+        settings.setApiKey(QStringLiteral("offline-quick-action-key"));
+        settings.setModel(QStringLiteral("compatible-model"));
+        widget.setProviderSettings(settings);
+        widget.findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"))->setChecked(false);
+        QSignalSpy finished(widget.taskRunner(), &AgentTaskRunner::finished);
+        QSignalSpy activities(widget.taskRunner(), &AgentTaskRunner::toolActivity);
+        send->click();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 3000);
+        QCOMPARE(finished.first().at(0).toString(), QStringLiteral("completed"));
+        QCOMPARE(network.requests.size(), 2);
+        QVERIFY(!activities.isEmpty());
+        const auto body = QJsonDocument::fromJson(network.requestBodies.first()).object();
+        QCOMPARE(body.value(QStringLiteral("model")).toString(), QStringLiteral("compatible-model"));
+        QVERIFY(!body.value(QStringLiteral("tools")).toArray().isEmpty());
+        QVERIFY(network.requestBodies.first().contains(draft.toUtf8()));
+        QVERIFY(network.requestBodies.first().contains(before.first.toUtf8()));
+        QVERIFY(network.requestBodies.last().contains("tool_call_id"));
+        QCOMPARE(session->modelCommandStamp(0), before);
+        QVERIFY(widget.findChild<QTextBrowser *>(QStringLiteral("agentTranscript"))->toPlainText()
+            .contains(QStringLiteral("Current model inspected")));
+        session->clear();
+    }
+
     void wholePiezoApprovalShowsCompleteStructuredRecipeAndRejectsIncompletePreview()
     {
         auto *session = Application::instance()->getSession();
@@ -733,6 +843,11 @@ private slots:
         QVERIFY(visibleEndpoint);
         QVERIFY(endpointValidation);
         QVERIFY(provider);
+        auto *settingsModel = settingsPage.findChild<QLineEdit *>(QStringLiteral("agentSettingsModel"));
+        QVERIFY(settingsModel);
+        settingsModel->setText(QStringLiteral("custom-compatible-model"));
+        QVERIFY(QMetaObject::invokeMethod(settingsModel, "editingFinished", Qt::DirectConnection));
+        QCOMPARE(applicationSettings->value(QStringLiteral("aiAgent/model")).toString(), QStringLiteral("custom-compatible-model"));
         visibleKey->setText(QStringLiteral("settings-page-secret-sentinel"));
         for (const QString &key : applicationSettings->allKeys())
             QVERIFY(applicationSettings->value(key).toString() != QStringLiteral("settings-page-secret-sentinel"));

@@ -24,9 +24,6 @@ class ECTree : public QTreeWidget
         //! Populate model.
         void populate();
 
-        //! Update selected entities with internal environment condition.
-        void updateSelectedEntities() const;
-
     signals:
 
     public slots:

@@ -135,6 +135,8 @@ class GLWidget : public QOpenGLWidget
         QColor currentGLColor;
         //! Theme background is opt-in for saved models; custom colors remain untouched.
         bool themeDefaultAppearance;
+        bool planarResultView = false;
+        bool revealPlanarGroups = false;
         QColor lastThemeBackground;
         //! Display-only signed modal phase factor; never written to model data.
         std::optional<double> modalDisplacementMultiplier;
@@ -191,6 +193,7 @@ class GLWidget : public QOpenGLWidget
 
         //! Take screenshot.
         void takeScreenShot(const QString &fileName);
+        void saveScreenShot(const QPixmap &screenShot, const QString &fileName);
 
         //! Return reference to the main (lit) shader program.
         GLShaderProgram &getMainShaderProgram();
@@ -317,6 +320,8 @@ class GLWidget : public QOpenGLWidget
         void useThemeDefaultAppearance();
 
         //! Reset transformation matrix.
+        void setPlanarResultView(bool active, bool revealHidden);
+        bool revealsPlanarGroups() const { return this->revealPlanarGroups; }
         void resetView(float xRotation, float yRotation, float zRotation);
 
         //! Set clipping plane enabled.

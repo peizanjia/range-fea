@@ -12,6 +12,14 @@ qt_add_executable(fea
     src/bool_intersection_dialog.cpp
     src/bool_union_dialog.cpp
     src/break_intersected_elements_dialog.cpp
+    src/planar_annotations.cpp
+    src/planar_canvas.cpp
+    src/planar_edit.cpp
+    src/mesh_sensitivity_dialog.cpp
+    src/mesh_sensitivity_dialog.h
+    src/study_diagnostics_widget.cpp
+    src/study_diagnostics_widget.h
+    src/planar_region.cpp
     src/central_tab_widget.cpp
     src/clipping_plane_widget.cpp
     src/coarsen_surface_dialog.cpp
@@ -358,6 +366,16 @@ qt_add_executable(fea
     src/video_settings_dialog.h
 )
 
+# A Linux build-tree launch resolves its solver beside the GUI, just like an installation.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_custom_target(fea-build-tree-solver
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "$<TARGET_FILE:fea-solver>" "$<TARGET_FILE_DIR:fea>/$<TARGET_FILE_NAME:fea-solver>"
+        DEPENDS fea-solver
+        VERBATIM)
+    add_dependencies(fea fea-build-tree-solver)
+endif()
+
 add_dependencies(fea range-base-lib range-model-lib range-solver-lib range-cloud-lib range-gui-lib)
 
 target_sources(fea PRIVATE src/model_command_host.cpp src/model_command_host.h)
@@ -686,6 +704,18 @@ qt_add_translations(fea
 )
 
 if(RANGE_BUILD_TESTS)
+    foreach(name IN ITEMS planar_region planar_annotations)
+        qt_add_executable(tst_${name} tests/tst_${name}.cpp src/${name}.cpp)
+        target_include_directories(tst_${name} PRIVATE src)
+        target_link_libraries(tst_${name} PRIVATE range-model-lib Qt6::Gui Qt6::Test)
+        set_target_properties(tst_${name} PROPERTIES WIN32_EXECUTABLE FALSE MACOSX_BUNDLE FALSE)
+        add_test(NAME tst_${name} COMMAND tst_${name})
+        set_tests_properties(tst_${name} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        if(WIN32)
+            set_tests_properties(tst_${name} PROPERTIES
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+        endif()
+    endforeach()
     qt_add_executable(tst_video_encoder tests/tst_video_encoder.cpp
         src/video_encoder.cpp src/video_encoder.h src/video_settings.cpp)
     target_include_directories(tst_video_encoder PRIVATE src)
@@ -698,6 +728,32 @@ if(RANGE_BUILD_TESTS)
         set_tests_properties(tst_video_encoder PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endif()
+    qt_add_executable(tst_study_diagnostics_widget tests/tst_study_diagnostics_widget.cpp
+        src/study_diagnostics_widget.cpp src/study_diagnostics_widget.h
+        src/convergence_graph_widget.cpp src/convergence_graph_widget.h
+        src/convergence_graph_object.cpp src/convergence_graph_object.h
+        src/series_plot_widget.cpp src/series_plot_widget.h)
+    target_include_directories(tst_study_diagnostics_widget PRIVATE src)
+    target_link_libraries(tst_study_diagnostics_widget PRIVATE Qt6::Widgets Qt6::Test)
+    set_target_properties(tst_study_diagnostics_widget PROPERTIES WIN32_EXECUTABLE FALSE MACOSX_BUNDLE FALSE)
+    add_test(NAME tst_study_diagnostics_widget COMMAND tst_study_diagnostics_widget)
+    set_tests_properties(tst_study_diagnostics_widget PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    if(WIN32)
+        set_tests_properties(tst_study_diagnostics_widget PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    endif()
+
+    qt_add_executable(tst_mesh_sensitivity_dialog
+        tests/tst_mesh_sensitivity_dialog.cpp
+        src/mesh_sensitivity_dialog.cpp src/mesh_sensitivity_dialog.h)
+    set_target_properties(tst_mesh_sensitivity_dialog PROPERTIES WIN32_EXECUTABLE FALSE MACOSX_BUNDLE FALSE)
+    target_include_directories(tst_mesh_sensitivity_dialog PRIVATE src)
+    target_link_libraries(tst_mesh_sensitivity_dialog PRIVATE range-application-lib Qt6::Widgets Qt6::Test)
+    add_dependencies(tst_mesh_sensitivity_dialog fea-solver)
+    add_test(NAME tst_mesh_sensitivity_dialog COMMAND tst_mesh_sensitivity_dialog -o -,txt)
+    set_tests_properties(tst_mesh_sensitivity_dialog PROPERTIES TIMEOUT 180 ENVIRONMENT
+        "QT_QPA_PLATFORM=offscreen;RANGE_MESH_TEST_SOLVER=$<TARGET_FILE:fea-solver>;RANGE_MESH_TEST_ARTIFACTS=${CMAKE_SOURCE_DIR}/../artifacts/mesh-sensitivity-tests")
+
     qt_add_executable(tst_series_plot_widget tests/tst_series_plot_main.cpp
         tests/tst_series_plot_widget.cpp src/series_plot_widget.cpp src/series_plot_widget.h)
     target_include_directories(tst_series_plot_widget PRIVATE src)
@@ -738,6 +794,7 @@ if(RANGE_BUILD_TESTS)
     list(FILTER _fea_lifecycle_sources EXCLUDE REGEX "\\.rc$")
     set(_fea_lifecycle_test_sources
         tests/tst_piezo_experiment_history.cpp tests/tst_piezo_workbench_widget.cpp tests/tst_piezo_solver_recovery.cpp
+        tests/tst_planar_canvas.cpp tests/tst_planar_edit.cpp
         tests/tst_gui_model_lifecycle.cpp tests/tst_gui_host_context.cpp
         tests/tst_solver_snapshot.cpp tests/tst_extension_widget.cpp tests/tst_project_session.cpp
         tests/tst_task_plan_widget.cpp
@@ -905,6 +962,8 @@ if(RANGE_BUILD_TESTS)
     add_test(NAME tst_native_job_registry COMMAND tst_gui_model_lifecycle --native-jobs -o -,txt)
     add_test(NAME tst_gui_model_operations COMMAND tst_gui_model_lifecycle --model-operations -o -,txt)
     add_test(NAME tst_native_results_widget COMMAND tst_gui_model_lifecycle --native-results-widget -o -,txt)
+    add_test(NAME tst_planar_canvas COMMAND tst_gui_model_lifecycle --planar-canvas -o -,txt)
+    add_test(NAME tst_planar_edit COMMAND tst_gui_model_lifecycle --planar-edit -o -,txt)
     add_test(NAME tst_current_model_workflow COMMAND tst_gui_model_lifecycle --current-model-workflow -o -,txt)
     add_test(NAME tst_recovery_interaction COMMAND tst_gui_model_lifecycle --recovery-interaction -o -,txt)
     add_test(NAME tst_model_commit_recovery COMMAND tst_gui_model_lifecycle --model-commit-recovery -o -,txt)
@@ -926,7 +985,7 @@ if(RANGE_BUILD_TESTS)
         set_tests_properties(tst_native_results_widget PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endif()
-    set(_fea_lifecycle_environment_tests tst_gui_model_lifecycle tst_gui_host_context tst_solver_snapshot tst_extension_widget tst_project_session tst_native_job_registry tst_gui_model_operations)
+    set(_fea_lifecycle_environment_tests tst_planar_canvas tst_planar_edit tst_gui_model_lifecycle tst_gui_host_context tst_solver_snapshot tst_extension_widget tst_project_session tst_native_job_registry tst_gui_model_operations)
     if(RANGE_ENABLE_AGENT)
         list(APPEND _fea_lifecycle_environment_tests tst_agent_task_runner tst_agent_readonly_runner tst_agent_event_view tst_agent_conversation_widget)
     endif()

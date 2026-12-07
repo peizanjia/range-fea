@@ -127,9 +127,11 @@ void SubWindowManager::onModelRemoved(uint modelID)
     R_LOG_TRACE_OUT;
 }
 
-void SubWindowManager::onModelChanged(uint)
+void SubWindowManager::onModelChanged(uint modelID)
 {
-    R_LOG_TRACE;
+    const uint index = this->findWindow(modelID);
+    if (index < this->getNWindows())
+        this->subWindows[int(index)]->refreshViewportKind();
 }
 
 void SubWindowManager::onWindowClosed(uint modelID)

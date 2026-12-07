@@ -1,6 +1,18 @@
 #include <QFileDialog>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QLabel>
 #include <QGridLayout>
 #include <QMenu>
+#include <QPointer>
+#include <QStackedWidget>
+#include <QMessageBox>
+#include <cmath>
+
+#include "planar_canvas.h"
+#include "planar_edit.h"
 #include <QToolButton>
 #include <QWidgetAction>
 
@@ -32,13 +44,9 @@ void SubWindow::createSubWindow()
     gridLayoutSubwindow->setContentsMargins(0,0,0,0);
     gridLayoutSubwindow->setSpacing(0);
     this->glWidget = new GLWidget(this->getModelID());
-//    QSurfaceFormat format;
-//    format.setDepthBufferSize(24);
-//    format.setStencilBufferSize(8);
-//    format.setVersion(3, 2);
-//    format.setProfile(QSurfaceFormat::CoreProfile);
-//    this->glWidget->setFormat(format);
-    gridLayoutSubwindow->addWidget(this->glWidget, 0, 0, 1, 1);
+    this->viewports = new QStackedWidget(mainWidget);
+    this->viewports->addWidget(this->glWidget);
+    gridLayoutSubwindow->addWidget(this->viewports, 0, 0);
 
     int toolbarIconSize = 18;
     this->toolBar = new QToolBar(tr("Sub window toolbar"));
@@ -47,7 +55,18 @@ void SubWindow::createSubWindow()
     this->toolBar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     this->toolBar->setIconSize(QSize(toolbarIconSize,toolbarIconSize));
 
-    gridLayoutSubwindow->addWidget(toolBar, 1, 0, 1, 1);
+    // Keep the camera controls with the spatial viewport.
+    auto *viewControls = new QHBoxLayout;
+    viewControls->setContentsMargins(0,0,0,0);
+    gridLayoutSubwindow->addLayout(viewControls,1,0);
+    this->viewToggle = new QToolButton(mainWidget);
+    this->viewToggle->setObjectName("planarViewToggle");
+    viewControls->addWidget(this->viewToggle);
+    viewControls->addWidget(toolBar,1);
+    connect(this->viewToggle,&QToolButton::clicked,this,[this] {
+        this->preferSpatialView = !this->preferSpatialView;
+        this->updateViewport();
+    });
 
     QAction *actionResetO = new QAction(this);
     actionResetO->setText(tr("Fit"));
@@ -152,7 +171,149 @@ void SubWindow::createSubWindow()
                      &ApplicationSettings::toolbarIconSizeChanged,
                      this,
                      &SubWindow::onToolbarIconSizeChanged);
+    this->refreshViewportKind();
     R_LOG_TRACE_OUT;
+}
+
+void SubWindow::createPlanarCanvas()
+{
+    this->canvas = new PlanarCanvas(this->modelID,this->viewports);
+    this->canvas->setAnnotationsVisible(this->planarAnnotationsVisible);
+    this->viewports->addWidget(this->canvas);
+    connect(this->canvas,&PlanarCanvas::entityPicked,this,[this] { emit canvasEntityPicked(modelID); });
+    connect(this->canvas,&PlanarCanvas::sketchCommitted,this,[this](const QPainterPath &region) {
+        commitPlanarSketch(region);
+    });
+    connect(this->canvas,&PlanarCanvas::meshTargetPicked,this,[this](const QList<uint> &nodes) {
+        QPointer<SubWindow> window(this);
+        QString error;
+        const bool selected = PlanarEdit::selectMeshTarget(*Application::instance()->getSession(),modelID,nodes,&error);
+        if (!window) return;
+        if (selected)
+            emit canvasEntityPicked(modelID);
+        else
+            QMessageBox::warning(this,tr("Select mesh region"),error);
+    });
+}
+
+void SubWindow::commitPlanarSketch(const QPainterPath &path, double edgeLength, bool quadratic)
+{
+    QPointer<SubWindow> window(this);
+    QString error;
+    if (!PlanarEdit::appendSketch(*Application::instance()->getSession(),modelID,path,&error,edgeLength,quadratic))
+    {
+        if (window) QMessageBox::warning(window,tr("Generate 2D mesh"),error);
+        return;
+    }
+    if (!window) return;
+    window->canvas->clearSketch();
+    window->canvas->setTool(PlanarCanvas::Tool::Select);
+    window->canvas->fitModel();
+    emit window->canvasEntityPicked(window->getModelID());
+}
+
+void SubWindow::showPlanarMeshDialog()
+{
+    if (!planarGeometry)
+    {
+        QMessageBox::information(this,tr("Generate 2D mesh"),tr("This tool requires an XY surface or a new 2D sketch."));
+        return;
+    }
+    preferSpatialView = false;
+    setResultsWorkspace(false);
+    canvas->findChild<QAction *>("planarMesh")->setChecked(true);
+    const QPainterPath draft = canvas->sketchRegion();
+    auto *session = Application::instance()->getSession();
+    if (draft.isEmpty())
+    {
+        const Model &model = session->getModel(modelID);
+        uint linear = 0, quadratic = 0;
+        for (uint i = 0; i < model.getNElements(); ++i)
+        {
+            const auto type = model.getElement(i).getType();
+            linear += type == R_ELEMENT_TRI1;
+            quadratic += type == R_ELEMENT_TRI2;
+        }
+        QMessageBox::information(this,tr("Generate 2D mesh"),
+            tr("Current mesh: %1 nodes, %2 three-node triangles, %3 six-node triangles.\n\n"
+               "Draw a Rectangle, Circle or closed Polyline on the canvas. For an opening, select Subtract before drawing the circle. "
+               "Leave the sketch on the canvas and choose Generate 2D mesh… to set the element size and order.")
+                .arg(model.getNNodes()).arg(linear).arg(quadratic));
+        return;
+    }
+    const auto stamp = session->modelCommandStamp(modelID);
+    auto *dialog = new QDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowModality(Qt::WindowModal);
+    dialog->setWindowTitle(tr("Generate 2D mesh"));
+    auto *form = new QFormLayout(dialog);
+    auto *size = new QDoubleSpinBox(dialog);
+    size->setObjectName("planarTargetEdgeLength");
+    size->setDecimals(9);
+    size->setRange(1.e-9,1.e9);
+    const QRectF bounds = draft.boundingRect();
+    size->setValue(qMax(bounds.width(),bounds.height())/25.0);
+    size->setSingleStep(qMax(1.e-9,size->value()/10));
+    form->addRow(tr("Target edge length (m)"),size);
+    auto *order = new QComboBox(dialog);
+    order->setObjectName("planarElementOrder");
+    order->addItems({tr("Three-node triangle (TRI1)"),tr("Six-node triangle (TRI2)")});
+    form->addRow(tr("Element"),order);
+    form->addRow(new QLabel(tr("New surface: plane stress · thickness 1 mm"),dialog));
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,dialog);
+    form->addRow(buttons);
+    connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+    connect(buttons,&QDialogButtonBox::accepted,dialog,&QDialog::accept);
+    connect(dialog,&QDialog::accepted,this,[this,session,stamp,draft,size,order] {
+        if (session->modelCommandStamp(modelID) != stamp || canvas->sketchRegion() != draft)
+        {
+            QMessageBox::warning(this,tr("Generate 2D mesh"),tr("The model or sketch changed. Open the mesh settings again."));
+            return;
+        }
+        commitPlanarSketch(draft,size->value(),order->currentIndex() == 1);
+    });
+    dialog->open();
+}
+
+void SubWindow::refreshViewportKind()
+{
+    const Model &model = Application::instance()->getSession()->getModel(this->modelID);
+    // The sketch editor writes in XY. A spatial shell or an inclined surface keeps its 3D view.
+    bool xy = !model.getNVolumes() && (model.getNSurfaces() ||
+        (!model.getNNodes() && model.getProblemTaskTree().getProblemTypeMask() == R_PROBLEM_STRESS));
+    for (uint i=0; xy && i<model.getNNodes(); ++i)
+        xy = std::abs(model.getNode(i).getZ()) <= 1.e-12;
+    this->planarGeometry = xy;
+    this->updateViewport();
+}
+
+void SubWindow::setResultsWorkspace(bool active)
+{
+    this->resultsWorkspace = active;
+    this->updateViewport();
+}
+
+void SubWindow::setPlanarAnnotationsVisible(bool visible)
+{
+    this->planarAnnotationsVisible = visible;
+    if (this->canvas) this->canvas->setAnnotationsVisible(visible);
+}
+
+void SubWindow::updateViewport()
+{
+    const bool xy = this->planarGeometry && !this->preferSpatialView;
+    const bool showFields = this->resultsWorkspace &&
+        Application::instance()->getSession()->getModel(this->modelID).getNVariables() > 0;
+    const bool planar = xy && !showFields;
+    this->glWidget->setPlanarResultView(xy && showFields,
+        canvas ? canvas->includesHiddenGroups()
+               : Application::instance()->getSession()->getModel(modelID).getVisibleEntityIDs(modelID).isEmpty());
+    if (planar && !this->canvas)
+        this->createPlanarCanvas();
+    this->viewports->setCurrentWidget(planar ? static_cast<QWidget*>(canvas) : this->glWidget);
+    this->viewToggle->setVisible(this->planarGeometry && !this->resultsWorkspace);
+    this->viewToggle->setText(planar ? tr("Switch to 3D view") : tr("Switch to 2D canvas"));
+    this->toolBar->setVisible(!planar);
 }
 
 uint SubWindow::getModelID() const
@@ -166,6 +327,7 @@ void SubWindow::setModelID(uint modelID)
     R_LOG_TRACE_IN;
     this->modelID = modelID;
     this->glWidget->setModelID(modelID);
+    if (this->canvas) this->canvas->setModelID(modelID);
     R_LOG_TRACE_OUT;
 }
 
@@ -227,7 +389,10 @@ void SubWindow::onSessionScreenshot(uint modelID, const QString &fileName)
         return;
     }
 
-    this->glWidget->takeScreenShot(fileName);
+    if (this->canvas && this->viewports->currentWidget() == this->canvas)
+        this->glWidget->saveScreenShot(this->canvas->grab(),fileName);
+    else
+        this->glWidget->takeScreenShot(fileName);
     R_LOG_TRACE_OUT;
 }
 

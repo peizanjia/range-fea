@@ -1,15 +1,53 @@
 #include <QVBoxLayout>
+#include <QSet>
+#include <QSignalBlocker>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QLabel>
 #include <QHBoxLayout>
 #include <QDir>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 
 #include <rbl_logger.h>
+#include <rml_save_file.h>
+#include <rml_file_io.h>
+#include <rml_file_header.h>
 
 #include <rgl_message_box.h>
 
 #include "material_manager_tree.h"
 #include "application.h"
+#include "model_command_host.h"
+
+namespace
+{
+
+class EditLock
+{
+    Session &session;
+    bool owned = false;
+    bool accepted = false;
+public:
+    EditLock(Session &s, const QList<SessionEntityID> &ids) : session(s)
+    {
+        if (ModelCommandHost::isMutationBlocked() || !s.trylock()) return;
+        owned = true;
+        if (ModelCommandHost::isMutationBlocked()) return;
+        QSet<uint> checked;
+        for (const auto &id : ids)
+        {
+            if (checked.contains(id.getMid())) continue;
+            checked.insert(id.getMid());
+            if (!s.canMutateDocument(id.getMid())) return;
+        }
+        accepted = true;
+    }
+    ~EditLock() { release(); }
+    explicit operator bool() const { return accepted; }
+    void release() { if (owned) { owned = false; session.unlock(); } }
+};
+}
 
 MaterialManagerTree::MaterialManagerTree(QWidget *parent)
     : QWidget{parent}
@@ -23,6 +61,10 @@ MaterialManagerTree::MaterialManagerTree(QWidget *parent)
     QVBoxLayout *mainLayout = new QVBoxLayout;
     this->setLayout(mainLayout);
 
+    this->sourceHint = new QLabel(tr("Select an entity to edit its material, or select a library row to edit the local library."),this);
+    this->sourceHint->setObjectName("materialInspectorSource");
+    this->sourceHint->setWordWrap(true);
+    mainLayout->addWidget(this->sourceHint);
     this->treeWidget = new QTreeWidget;
     mainLayout->addWidget(this->treeWidget);
 
@@ -37,6 +79,8 @@ MaterialManagerTree::MaterialManagerTree(QWidget *parent)
     headerItem->setText(ColumnFile,tr("File"));
     this->treeWidget->setHeaderItem(headerItem);
     this->treeWidget->setRootIsDecorated(false);
+    this->treeWidget->setColumnHidden(ColumnFile,true);
+    this->treeWidget->setToolTip(tr("Check to assign material; uncheck to remove it from the selected entities."));
     this->treeWidget->resizeColumnToContents(ColumnName);
     this->treeWidget->resizeColumnToContents(ColumnFile);
 
@@ -49,6 +93,36 @@ MaterialManagerTree::MaterialManagerTree(QWidget *parent)
     this->deleteButton = new QPushButton(deleteIcon,tr("Delete"));
     this->deleteButton->setDisabled(true);
     buttonLayout->addWidget(this->deleteButton);
+    auto *unassign = new QPushButton(tr("Unassign"),this);
+    unassign->setToolTip(tr("Remove material assignments from selected entities."));
+    buttonLayout->addWidget(unassign);
+    connect(unassign,&QPushButton::clicked,this,[this] {
+        Session &session = *Application::instance()->getSession();
+        const auto ids = session.getSelectedEntityIDs();
+        EditLock lock(session,ids);
+        if (!lock) return;
+        QSet<uint> changed;
+        QList<SessionEntityID> changedEntities;
+        for (const auto &id : ids)
+        {
+            Model &model = session.getModel(id.getMid());
+            const uint gid = model.getElementGroupID(id.getType(),id.getEid());
+            if (gid == RConstants::eod) continue;
+            auto *group = model.getElementGroupPtr(gid);
+            if (group->getMaterial().getName().isEmpty()) continue;
+            if (!changed.contains(id.getMid()))
+            {
+                session.storeCurentModelVersion(id.getMid(),tr("Remove material assignment"));
+                changed.insert(id.getMid());
+            }
+            group->setMaterial(RMaterial());
+            changedEntities.append(id);
+        }
+        lock.release();
+        for (const auto &id : changedEntities) session.setMaterialChanged(id.getMid(),id.getType(),id.getEid());
+        for (uint mid : changed) session.setProblemChanged(mid);
+        this->onModelSelectionChanged(0);
+    });
 
     QObject::connect(this->treeWidget, &QTreeWidget::itemChanged, this, &MaterialManagerTree::onItemChanged);
     QObject::connect(this->treeWidget, &QTreeWidget::itemDoubleClicked, this, &MaterialManagerTree::onItemDoubleClicked);
@@ -58,6 +132,10 @@ MaterialManagerTree::MaterialManagerTree(QWidget *parent)
     QObject::connect(this->deleteButton, &QPushButton::clicked, this, &MaterialManagerTree::onMaterialDelete);
 
     QObject::connect(Application::instance()->getSession(), &Session::modelSelectionChanged, this, &MaterialManagerTree::onModelSelectionChanged);
+    QObject::connect(Application::instance()->getSession(), &Session::modelChanged, this,[this](uint id) {
+        if (this->editingLibrary) this->updateCheckStates();
+        else this->onModelSelectionChanged(id);
+    },Qt::QueuedConnection);
     // ModelIO attaches completed models on the GUI thread. BlockingQueued
     // deadlocks when sender and receiver already run on that same thread.
     QObject::connect(Application::instance()->getSession(), &Session::modelAdded, this, &MaterialManagerTree::onModelAdded);
@@ -74,66 +152,32 @@ MaterialManagerTree::MaterialManagerTree(QWidget *parent)
 
 void MaterialManagerTree::updateCheckStates()
 {
-    R_LOG_TRACE_IN;
-    QList<SessionEntityID> selectedEntityIDs = Application::instance()->getSession()->getSelectedEntityIDs();
-    QMap<QString,bool> selectedMaterialNames;
-
-    for (int i=0;i<selectedEntityIDs.size();i++)
+    const Session &session = *Application::instance()->getSession();
+    const auto ids = session.getSelectedEntityIDs();
+    const QSignalBlocker blocker(this->treeWidget);
+    for (int i = 0; i < this->treeWidget->topLevelItemCount(); ++i)
     {
-        QString materialName;
-        switch (selectedEntityIDs[i].getType())
+        auto *item = this->treeWidget->topLevelItem(i);
+        QString path = item->text(ColumnFile);
+        RMaterial saved;
+        try { saved = MaterialManagerTree::read(path); }
+        catch (const RError &) { continue; }
+        int eligible = 0, applied = 0;
+        for (const auto &id : ids)
         {
-            case R_ENTITY_GROUP_POINT:
-                materialName = Application::instance()->getSession()->getModel(selectedEntityIDs[i].getMid()).getPoint(selectedEntityIDs[i].getEid()).getMaterial().getName();
-                break;
-            case R_ENTITY_GROUP_LINE:
-                materialName = Application::instance()->getSession()->getModel(selectedEntityIDs[i].getMid()).getLine(selectedEntityIDs[i].getEid()).getMaterial().getName();
-                break;
-            case R_ENTITY_GROUP_SURFACE:
-                materialName = Application::instance()->getSession()->getModel(selectedEntityIDs[i].getMid()).getSurface(selectedEntityIDs[i].getEid()).getMaterial().getName();
-                break;
-            case R_ENTITY_GROUP_VOLUME:
-                materialName = Application::instance()->getSession()->getModel(selectedEntityIDs[i].getMid()).getVolume(selectedEntityIDs[i].getEid()).getMaterial().getName();
-                break;
-            default:
-                break;
+            const Model &model = session.getModel(id.getMid());
+            const uint gid = model.getElementGroupID(id.getType(),id.getEid());
+            if (gid == RConstants::eod) continue;
+            ++eligible;
+            const auto &assigned = model.getElementGroupPtr(gid)->getMaterial();
+            if (assigned.getID() == saved.getID() && assigned.getName() == saved.getName()
+                && assigned.propertiesEqual(saved)) ++applied;
         }
-        selectedMaterialNames[materialName] = true;
+        const Qt::CheckState state = applied == 0 ? Qt::Unchecked : applied == eligible ? Qt::Checked : Qt::PartiallyChecked;
+        item->setCheckState(ColumnName,state);
+        item->setData(ColumnFile,Qt::UserRole,state);
+        item->setToolTip(ColumnName,tr("Checked only when the selected entities use this exact library material and its saved properties. Check to assign library values."));
     }
-
-    Qt::CheckState state;
-    switch (selectedMaterialNames.size())
-    {
-        case 0:
-            state = Qt::Unchecked;
-            break;
-        case 1:
-            state = Qt::Checked;
-            break;
-        default:
-            state = Qt::PartiallyChecked;
-            break;
-    }
-
-    bool signalsBlockedOld = this->treeWidget->signalsBlocked();
-    this->treeWidget->blockSignals(true);
-
-    for (int i=0;i<this->treeWidget->topLevelItemCount();i++)
-    {
-        if (selectedMaterialNames.find(this->treeWidget->topLevelItem(i)->text(ColumnType::ColumnName)) == selectedMaterialNames.end())
-        {
-            this->treeWidget->topLevelItem(i)->setData(ColumnType::ColumnName,Qt::CheckStateRole,QVariant(Qt::Unchecked));
-            this->treeWidget->topLevelItem(i)->setData(ColumnType::ColumnFile,Qt::UserRole,QVariant(Qt::Unchecked));
-        }
-        else
-        {
-            this->treeWidget->topLevelItem(i)->setData(ColumnType::ColumnName,Qt::CheckStateRole,QVariant(state));
-            this->treeWidget->topLevelItem(i)->setData(ColumnType::ColumnFile,Qt::UserRole,QVariant(state));
-        }
-    }
-
-    this->treeWidget->blockSignals(signalsBlockedOld);
-    R_LOG_TRACE_OUT;
 }
 
 void MaterialManagerTree::updateProblemTypeMask()
@@ -185,7 +229,7 @@ void MaterialManagerTree::updateItem(QTreeWidgetItem *item, const RMaterial &mat
 {
     R_LOG_TRACE_IN;
 
-    bool signalsBlockedOld = this->signalsBlocked();
+    bool signalsBlockedOld = this->treeWidget->signalsBlocked();
     this->treeWidget->blockSignals(true);
     item->setText(ColumnType::ColumnName,material.getName());
     item->setData(ColumnType::ColumnName,Qt::UserRole,QVariant(material.getName()));
@@ -289,6 +333,16 @@ RMaterial MaterialManagerTree::read(QString &filePath)
     QString suggestedFilePath = MaterialManagerTree::buildFilePath(material);
     if (filePath != suggestedFilePath)
     {
+        Session &session = *Application::instance()->getSession();
+        EditLock lock(session,session.getSelectedEntityIDs());
+        if (!lock) return material;
+        if (QFileInfo::exists(suggestedFilePath))
+        {
+            RMaterial existing;
+            existing.read(suggestedFilePath);
+            if (existing.getID() != material.getID() || existing.getName() != material.getName() || !existing.propertiesEqual(material))
+                return material;
+        }
         RLogger::info("Converting material file \"%s\" to \"%s\".\n",
                       filePath.toUtf8().constData(),
                       suggestedFilePath.toUtf8().constData());
@@ -316,20 +370,93 @@ RMaterial MaterialManagerTree::read(QString &filePath)
 
 void MaterialManagerTree::write(const QString &fileName, const RMaterial &material)
 {
-    material.write(fileName);
+    // Legacy library files can remain unconverted while a model task owns the
+    // session. Preserve their format and check publication in every format.
+    const QString extension = QFileInfo(fileName).suffix().toLower();
+    if (extension == RMaterial::File::Ascii::extension || extension == RMaterial::File::Binary::extension)
+    {
+        const bool ascii = extension == RMaterial::File::Ascii::extension;
+        RSaveFile file(fileName,ascii ? RSaveFile::ASCII : RSaveFile::BINARY);
+        if (!file.open(QIODevice::WriteOnly | (ascii ? QIODevice::Text : QIODevice::NotOpen)))
+            throw RError(RError::Type::WriteFile,R_ERROR_REF,"Failed to open material: %s",file.errorString().toUtf8().constData());
+        const RFileHeader header(R_FILE_TYPE_MATERIAL,RMaterial::version);
+        if (ascii) { RFileIO::writeAscii(file,header); RFileIO::writeAscii(file,material); }
+        else { RFileIO::writeBinary(file,header); RFileIO::writeBinary(file,material); }
+        if (!file.commit()) throw RError(RError::Type::WriteFile,R_ERROR_REF,"Failed to save material: %s",file.errorString().toUtf8().constData());
+        return;
+    }
+    if (extension != RMaterial::File::Json::extension)
+        throw RError(RError::Type::InvalidFileName,R_ERROR_REF,"Unsupported material file extension.");
+    QSaveFile file(fileName);
+    const QByteArray data = QJsonDocument(material.toJson()).toJson();
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
+        throw RError(RError::Type::WriteFile,R_ERROR_REF,"Failed to save material: %s",file.errorString().toUtf8().constData());
 }
 
 void MaterialManagerTree::onMaterialChanged(const RMaterial &material)
 {
-    QString filePath = MaterialManagerTree::buildFilePath(material);
-    try
+    if (material.getName().isEmpty() || material.getID() != this->editingMaterialID) return;
+    Session &session = *Application::instance()->getSession();
+    const auto ids = session.getSelectedEntityIDs();
+    if (!this->editingLibrary && ids != this->editingTargets) return;
+    if (!this->editingLibrary)
+        for (auto it = this->editingDocuments.cbegin(); it != this->editingDocuments.cend(); ++it)
+            if (session.modelCommandStamp(it.key()) != it.value())
+            {
+                QMetaObject::invokeMethod(this,[this] { this->onModelSelectionChanged(0); },Qt::QueuedConnection);
+                return;
+            }
+    EditLock lock(session,ids);
+    if (!lock)
     {
-        MaterialManagerTree::write(filePath,material);
+        lock.release();
+        QMetaObject::invokeMethod(this,[this] { this->onModelSelectionChanged(0); },Qt::QueuedConnection);
+        return;
     }
-    catch (const RError &error)
+    if (this->editingLibrary)
     {
-        RLogger::error("Failed to write material file \"%s\". %s\n", filePath.toUtf8().constData(), error.getMessage().toUtf8().constData());
+        // Explicit library edits never rewrite model assignments. Rechecking
+        // the library row is the separate, visible assignment operation.
+        const QString path = this->editingLibraryPath;
+        try
+        {
+            RMaterial saved;
+            saved.read(path);
+            if (saved.getID() != this->editingMaterialID)
+                throw RError(RError::Type::Application,R_ERROR_REF,"The selected library file changed its material identity.");
+            MaterialManagerTree::write(path,material);
+        }
+        catch (const RError &error)
+        {
+            RLogger::error("Failed to save material: %s\n",error.getMessage().toUtf8().constData());
+            lock.release();
+            QMetaObject::invokeMethod(this,[this] { this->onItemSelectionChanged(); },Qt::QueuedConnection);
+        }
+        return;
     }
+    QSet<uint> changed;
+    QList<SessionEntityID> changedEntities;
+    for (const auto &id : ids)
+    {
+        Model &model = session.getModel(id.getMid());
+        const uint gid = model.getElementGroupID(id.getType(),id.getEid());
+        if (gid == RConstants::eod) continue;
+        auto *group = model.getElementGroupPtr(gid);
+        if (group->getMaterial().getID() != this->editingMaterialID) continue;
+        if (!changed.contains(id.getMid()))
+        {
+            session.storeCurentModelVersion(id.getMid(),tr("Change material"));
+            changed.insert(id.getMid());
+        }
+        group->setMaterial(material);
+        changedEntities.append(id);
+    }
+    lock.release();
+    for (const auto &id : changedEntities) session.setMaterialChanged(id.getMid(),id.getType(),id.getEid());
+    for (uint mid : changed) session.setProblemChanged(mid);
+    for (auto it = this->editingDocuments.begin(); it != this->editingDocuments.end(); ++it)
+        it.value() = session.modelCommandStamp(it.key());
+    this->updateCheckStates();
 }
 
 void MaterialManagerTree::onDirectoryChanged(const QString &path)
@@ -397,262 +524,80 @@ void MaterialManagerTree::onModelSelectionChanged(uint)
     R_LOG_TRACE_IN;
     this->updateProblemTypeMask();
     this->updateCheckStates();
+    const Session &session = *Application::instance()->getSession();
+    this->editingLibrary = false;
+    this->editingLibraryPath.clear();
+    this->editingTargets = session.getSelectedEntityIDs();
+    this->editingDocuments.clear();
+    for (const auto &id : this->editingTargets) this->editingDocuments.insert(id.getMid(),session.modelCommandStamp(id.getMid()));
+    { const QSignalBlocker blocker(this->treeWidget); this->treeWidget->clearSelection(); }
+    for (const auto &id : session.getSelectedEntityIDs())
+    {
+        const Model &model = session.getModel(id.getMid());
+        const uint gid = model.getElementGroupID(id.getType(),id.getEid());
+        if (gid != RConstants::eod && !model.getElementGroupPtr(gid)->getMaterial().getName().isEmpty())
+        {
+            this->editingMaterialID = model.getElementGroupPtr(gid)->getMaterial().getID();
+            this->sourceHint->setText(tr("Selected entity material: %1. Changes affect selected entities with this material identity.")
+                                      .arg(model.getElementGroupPtr(gid)->getMaterial().getName()));
+            emit this->materialSelected(model.getElementGroupPtr(gid)->getMaterial());
+            R_LOG_TRACE_OUT;
+            return;
+        }
+    }
+    this->editingMaterialID = QUuid();
+    this->sourceHint->setText(tr("No material assigned. Check a library row to assign one."));
+    emit this->materialSelected(RMaterial());
     R_LOG_TRACE_OUT;
 }
 
 void MaterialManagerTree::onModelAdded(uint modelID)
 {
-    R_LOG_TRACE_IN;
-    // These materials belong to an opened or generated verified artifact;
-    // database import reconciliation must not rewrite its scientific content.
-    if (Application::instance()->getSession()->isVerifiedArtifactPublication(modelID))
+    Session &session = *Application::instance()->getSession();
+    if (ModelCommandHost::isMutationBlocked() || session.isVerifiedArtifactPublication(modelID))
     {
         this->onProblemChanged(modelID);
-        R_LOG_TRACE_OUT;
         return;
     }
-    QMap<QString,RMaterial> unknownMaterials;
-    QMap<QString,RMaterial> differentMaterials;
-
-    // Loop over all element groups and check if it contains unknown material.
-    QList<RMaterial> materialList;
-
-    for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNPoints();j++)
+    const auto source = session.modelCommandStamp(modelID);
+    QMap<QString,RMaterial> unknown, different;
+    const Model &model = session.getModel(modelID);
+    for (uint gid = 0; gid < model.getNElementGroups(); ++gid)
     {
-        const RMaterial &material = Application::instance()->getSession()->getModel(modelID).getPoint(j).getMaterial();
-        if (!material.getName().isEmpty())
-        {
-            materialList.append(material);
-        }
+        const auto &material = model.getElementGroupPtr(gid)->getMaterial();
+        if (material.getName().isEmpty()) continue;
+        const int comparison = this->compareModelMaterial(material);
+        if (comparison < 0) unknown.insert(material.getName(),material);
+        else if (comparison > 0) different.insert(material.getName(),material);
     }
-    for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNLines();j++)
-    {
-        const RMaterial &material = Application::instance()->getSession()->getModel(modelID).getLine(j).getMaterial();
-        if (!material.getName().isEmpty())
+    const auto import = [this,&session,modelID,source](const QMap<QString,RMaterial> &materials, bool conflict) {
+        if (materials.isEmpty()) return;
+        QStringList names;
+        for (auto it = materials.cbegin(); it != materials.cend(); ++it) names << it.key().toHtmlEscaped();
+        const QString message = (conflict
+            ? tr("These model materials differ from the local library: %1. Add separate library copies?")
+            : tr("These model materials are absent from the local library: %1. Add them to the library?"))
+            .arg(names.join(", ")) + "<p>" + tr("The model keeps its assigned materials and property values.") + "</p>";
+        if (RMessageBox::question(this,conflict ? tr("Different materials") : tr("Unknown materials"),message) != RMessageBox::Yes) return;
+        if (session.modelCommandStamp(modelID) != source) return;
+        EditLock lock(session,{SessionEntityID(modelID,R_ENTITY_GROUP_NONE,0)});
+        if (!lock || session.modelCommandStamp(modelID) != source) return;
+        for (auto it = materials.cbegin(); it != materials.cend(); ++it)
         {
-            materialList.append(material);
+            RMaterial copy = it.value();
+            // A fresh identity prevents a same-ID source from overwriting the
+            // library entry whose properties caused the conflict.
+            copy.setID(QUuid::createUuid());
+            copy.setName(this->findAvailableName(it.key() + (conflict ? " - " + tr("Imported") : QString())));
+            try { MaterialManagerTree::write(MaterialManagerTree::buildFilePath(copy),copy); }
+            catch (const RError &error) { RLogger::error("Failed to import material: %s\n",error.getMessage().toUtf8().constData()); return; }
         }
-    }
-    for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNSurfaces();j++)
-    {
-        const RMaterial &material = Application::instance()->getSession()->getModel(modelID).getSurface(j).getMaterial();
-        if (!material.getName().isEmpty())
-        {
-            materialList.append(material);
-        }
-    }
-    for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNVolumes();j++)
-    {
-        const RMaterial &material = Application::instance()->getSession()->getModel(modelID).getVolume(j).getMaterial();
-        if (!material.getName().isEmpty())
-        {
-            materialList.append(material);
-        }
-    }
-
-    for (const RMaterial &material : materialList)
-    {
-        int retVal = this->compareModelMaterial(material);
-        if (retVal < 0)
-        {
-            unknownMaterials[material.getName()] = material;
-        }
-        else if (retVal > 0)
-        {
-            differentMaterials[material.getName()] = material;
-        }
-    }
-
-    bool addUnknown = false;
-    if (unknownMaterials.size() > 0)
-    {
-        QString materialNames;
-        QMap<QString,RMaterial>::const_iterator iter;
-        for (iter = unknownMaterials.constBegin(); iter != unknownMaterials.constEnd(); ++iter)
-        {
-            materialNames += "<li><b>" + iter.key() + "</b></li>";
-        }
-
-        QString question = "Following materials are not present in your database:<ol>"
-                         + materialNames
-                         + "</ol>Do you want to add them to the material list?";
-        addUnknown = RMessageBox::question(this,"Unknown materials",question) == RMessageBox::Yes;
-    }
-
-    if (addUnknown)
-    {
-        QMap<QString,RMaterial>::iterator iter;
-        for (iter = unknownMaterials.begin(); iter != unknownMaterials.end(); ++iter)
-        {
-            RMaterial &material = iter.value();
-            material.setName(MaterialManagerTree::findAvailableName(iter.key()));
-            QString filePath = MaterialManagerTree::buildFilePath(material);
-
-            try
-            {
-                MaterialManagerTree::write(filePath,material);
-            }
-            catch (const RError &error)
-            {
-                RLogger::error("Failed to write material file \"%s\". %s\n", filePath.toUtf8().constData(), error.getMessage().toUtf8().constData());
-            }
-        }
-    }
-    else
-    {
-        QMap<QString,RMaterial>::const_iterator iter;
-        for (iter = unknownMaterials.constBegin(); iter != unknownMaterials.constEnd(); ++iter)
-        {
-            // Remove unknown material from the model's element groups.
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNPoints();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getPoint(j).getMaterial().getName() == iter.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getPoint(j).setMaterial(RMaterial());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_POINT, j);
-                }
-            }
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNLines();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getLine(j).getMaterial().getName() == iter.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getLine(j).setMaterial(RMaterial());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_LINE, j);
-                }
-            }
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNSurfaces();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getSurface(j).getMaterial().getName() == iter.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getSurface(j).setMaterial(RMaterial());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_SURFACE, j);
-                }
-            }
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNVolumes();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getVolume(j).getMaterial().getName() == iter.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getVolume(j).setMaterial(RMaterial());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_VOLUME, j);
-                }
-            }
-        }
-    }
-
-    bool addDifferent = false;
-    if (differentMaterials.size() > 0)
-    {
-        QString materialNames;
-        QMap<QString,RMaterial>::const_iterator iter;
-        for (iter = differentMaterials.constBegin(); iter != differentMaterials.constEnd(); ++iter)
-        {
-            materialNames += "<li><b>" + iter.key() + "</b></li>";
-        }
-
-        QString question = "Model contains following materials which already exist in your database and have different properties:<ol>"
-                         + materialNames
-                         + "</ol>Do you want to add them to the material list with different names?<br/>If not material from database will be applied.";
-        addDifferent = RMessageBox::question(this,"Different materials",question) == RMessageBox::Yes;
-    }
-
-    if (addDifferent)
-    {
-        QMap<QString,RMaterial>::iterator iter;
-        for (iter = differentMaterials.begin(); iter != differentMaterials.end(); ++iter)
-        {
-            RMaterial &material = iter.value();
-            material.setName(MaterialManagerTree::findAvailableName(iter.key() + " - " + tr("Imported")));
-            QString filePath = MaterialManagerTree::buildFilePath(material);
-
-            try
-            {
-                MaterialManagerTree::write(filePath,material);
-            }
-            catch (const RError &error)
-            {
-                RLogger::error("Failed to write material file \"%s\". %s\n", filePath.toUtf8().constData(), error.getMessage().toUtf8().constData());
-            }
-        }
-
-        QMap<QString,RMaterial>::const_iterator citer;
-        for (citer = differentMaterials.constBegin(); citer != differentMaterials.constEnd(); ++citer)
-        {
-            // Remove unknown material from the model's element groups.
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNPoints();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getPoint(j).getMaterial().getName() == citer.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getPoint(j).setMaterial(citer.value());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_POINT, j);
-                }
-            }
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNLines();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getLine(j).getMaterial().getName() == citer.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getLine(j).setMaterial(citer.value());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_LINE, j);
-                }
-            }
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNSurfaces();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getSurface(j).getMaterial().getName() == citer.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getSurface(j).setMaterial(citer.value());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_SURFACE, j);
-                }
-            }
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNVolumes();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getVolume(j).getMaterial().getName() == citer.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getVolume(j).setMaterial(citer.value());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_VOLUME, j);
-                }
-            }
-        }
-    }
-    else
-    {
-        QMap<QString,RMaterial>::const_iterator iter;
-        for (iter = differentMaterials.constBegin(); iter != differentMaterials.constEnd(); ++iter)
-        {
-            // Remove unknown material from the model's element groups.
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNPoints();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getPoint(j).getMaterial().getName() == iter.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getPoint(j).setMaterial(RMaterial());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_POINT, j);
-                }
-            }
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNLines();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getLine(j).getMaterial().getName() == iter.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getLine(j).setMaterial(RMaterial());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_LINE, j);
-                }
-            }
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNSurfaces();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getSurface(j).getMaterial().getName() == iter.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getSurface(j).setMaterial(RMaterial());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_SURFACE, j);
-                }
-            }
-            for (uint j=0;j<Application::instance()->getSession()->getModel(modelID).getNVolumes();j++)
-            {
-                if (Application::instance()->getSession()->getModel(modelID).getVolume(j).getMaterial().getName() == iter.key())
-                {
-                    Application::instance()->getSession()->getModel(modelID).getVolume(j).setMaterial(RMaterial());
-                    Application::instance()->getSession()->setMaterialChanged(modelID, R_ENTITY_GROUP_VOLUME, j);
-                }
-            }
-        }
-    }
-    R_LOG_TRACE_OUT;
+    };
+    import(unknown,false);
+    // The first modal interaction can close or replace the source document.
+    if (session.modelCommandStamp(modelID) != source) return;
+    import(different,true);
+    this->onProblemChanged(modelID);
 }
 
 void MaterialManagerTree::onProblemChanged(uint)
@@ -664,85 +609,67 @@ void MaterialManagerTree::onProblemChanged(uint)
 
 void MaterialManagerTree::onItemChanged(QTreeWidgetItem *item, int column)
 {
-    R_LOG_TRACE_IN;
-
-    if (column != ColumnType::ColumnName)
+    if (!item || column != ColumnName) return;
+    Session &session = *Application::instance()->getSession();
+    const auto ids = session.getSelectedEntityIDs();
+    EditLock lock(session,ids);
+    if (!lock)
     {
-        R_LOG_TRACE_OUT;
+        const QSignalBlocker blocker(this->treeWidget);
+        item->setText(ColumnName,item->data(ColumnName,Qt::UserRole).toString());
+        this->updateCheckStates();
         return;
     }
-
-    QString oldName = item->data(ColumnType::ColumnName,Qt::UserRole).toString();
-    QString newName = item->text(ColumnType::ColumnName);
-    QString filePath = item->text(ColumnType::ColumnFile);
-
+    const QSignalBlocker blocker(this->treeWidget);
+    const QString oldName = item->data(ColumnName,Qt::UserRole).toString();
+    const QString newName = item->text(ColumnName);
+    QString path = item->text(ColumnFile);
     RMaterial material;
     try
     {
-        material = MaterialManagerTree::read(filePath);
-        item->setText(ColumnType::ColumnFile,filePath);
+        material = MaterialManagerTree::read(path);
+        if (oldName != newName)
+        {
+            material.setName(newName);
+            MaterialManagerTree::write(path,material);
+            item->setData(ColumnName,Qt::UserRole,newName);
+        }
     }
     catch (const RError &error)
     {
-        RLogger::error("Failed to read material file \"%s\". %s\n", filePath.toUtf8().constData(), error.getMessage().toUtf8().constData());
-
-        R_LOG_TRACE_OUT;
+        item->setText(ColumnName,oldName);
+        this->updateCheckStates();
+        RLogger::error("Failed to read or save material: %s\n",error.getMessage().toUtf8().constData());
         return;
     }
-
-    if (oldName != newName)
+    QSet<uint> changed;
+    QList<SessionEntityID> changedEntities;
+    const auto state = item->checkState(ColumnName);
+    const bool assignmentChanged = state != Qt::PartiallyChecked && state != Qt::CheckState(item->data(ColumnFile,Qt::UserRole).toInt());
+    if (assignmentChanged)
     {
-        material.setName(newName);
-        item->setData(ColumnType::ColumnName,Qt::UserRole,QVariant(newName));
-
-        try
+        for (const auto &id : ids)
         {
-            MaterialManagerTree::write(filePath,material);
-        }
-        catch (const RError &error)
-        {
-            RLogger::error("Failed to write material file \"%s\". %s\n", filePath.toUtf8().constData(), error.getMessage().toUtf8().constData());
-        }
-
-        emit this->materialSelected(material);
-    }
-
-    if (item->checkState(ColumnType::ColumnName) != Qt::PartiallyChecked &&
-        item->checkState(ColumnType::ColumnName) != Qt::CheckState(item->data(ColumnType::ColumnFile,Qt::UserRole).toInt()))
-    {
-        if (item->checkState(ColumnType::ColumnName) != Qt::Checked)
-        {
-            material = RMaterial();
-        }
-
-        QList<SessionEntityID> selectedEntityIDs = Application::instance()->getSession()->getSelectedEntityIDs();
-
-        for (int i=0;i<selectedEntityIDs.size();i++)
-        {
-            switch (selectedEntityIDs[i].getType())
+            Model &model = session.getModel(id.getMid());
+            const uint gid = model.getElementGroupID(id.getType(),id.getEid());
+            if (gid == RConstants::eod) continue;
+            auto *group = model.getElementGroupPtr(gid);
+            if (state == Qt::Unchecked && group->getMaterial().getID() != material.getID()) continue;
+            if (!changed.contains(id.getMid()))
             {
-                case R_ENTITY_GROUP_POINT:
-                    Application::instance()->getSession()->getModel(selectedEntityIDs[i].getMid()).getPoint(selectedEntityIDs[i].getEid()).setMaterial(material);
-                    break;
-                case R_ENTITY_GROUP_LINE:
-                    Application::instance()->getSession()->getModel(selectedEntityIDs[i].getMid()).getLine(selectedEntityIDs[i].getEid()).setMaterial(material);
-                    break;
-                case R_ENTITY_GROUP_SURFACE:
-                    Application::instance()->getSession()->getModel(selectedEntityIDs[i].getMid()).getSurface(selectedEntityIDs[i].getEid()).setMaterial(material);
-                    break;
-                case R_ENTITY_GROUP_VOLUME:
-                    Application::instance()->getSession()->getModel(selectedEntityIDs[i].getMid()).getVolume(selectedEntityIDs[i].getEid()).setMaterial(material);
-                    break;
-                default:
-                    continue;
+                session.storeCurentModelVersion(id.getMid(),tr("Change material assignment"));
+                changed.insert(id.getMid());
             }
-            Application::instance()->getSession()->setMaterialChanged(
-                selectedEntityIDs[i].getMid(), selectedEntityIDs[i].getType(), selectedEntityIDs[i].getEid());
+            group->setMaterial(assignmentChanged && state == Qt::Unchecked ? RMaterial() : material);
+            changedEntities.append(id);
         }
     }
+    lock.release();
+    for (const auto &id : changedEntities) session.setMaterialChanged(id.getMid(),id.getType(),id.getEid());
+    for (uint mid : changed) session.setProblemChanged(mid);
     this->updateCheckStates();
-
-    R_LOG_TRACE_OUT;
+    if (assignmentChanged) this->onModelSelectionChanged(0);
+    else this->onItemSelectionChanged();
 }
 
 void MaterialManagerTree::onItemDoubleClicked(QTreeWidgetItem *item, int column)
@@ -774,6 +701,10 @@ void MaterialManagerTree::onItemSelectionChanged()
 
     if (items.count() == 0)
     {
+        this->editingMaterialID = QUuid();
+        this->editingLibraryPath.clear();
+        this->editingTargets.clear();
+        this->editingDocuments.clear();
         emit this->materialSelected(RMaterial());
     }
     else
@@ -794,6 +725,11 @@ void MaterialManagerTree::onItemSelectionChanged()
                                error.getMessage().toUtf8().constData());
             }
 
+            this->editingLibrary = true;
+            this->editingLibraryPath = filePath;
+            this->editingTargets.clear();
+            this->editingMaterialID = material.getID();
+            this->sourceHint->setText(tr("Local library material: %1. Changes update this library entry; check its row to assign it to selected entities.").arg(material.getName()));
             emit this->materialSelected(material);
         }
     }
@@ -802,6 +738,9 @@ void MaterialManagerTree::onItemSelectionChanged()
 
 void MaterialManagerTree::onMaterialNew()
 {
+    Session &session = *Application::instance()->getSession();
+    EditLock lock(session,session.getSelectedEntityIDs());
+    if (!lock) return;
     R_LOG_TRACE_IN;
     RMaterial material = RMaterial::generateDefault();
     material.setName(MaterialManagerTree::findAvailableName(tr("New material")));
@@ -832,6 +771,9 @@ void MaterialManagerTree::onMaterialDelete()
 
         if (RMessageBox::question(this,tr("Remove material"),question) == RMessageBox::Yes)
         {
+            Session &session = *Application::instance()->getSession();
+            EditLock lock(session,session.getSelectedEntityIDs());
+            if (!lock) return;
             if (!QFile::remove(filePath))
             {
                 RLogger::error("Failed to delete material file \"%s\".\n", filePath.toUtf8().constData());

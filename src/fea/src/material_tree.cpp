@@ -80,7 +80,13 @@ void MaterialTree::populate()
         PushButton *buttonValues = new PushButton(int(this->material.get(i).getType()),tr("Edit temperature dependent values"));
         this->treeWidget->setItemWidget(child,ColumnType::ColumnName,buttonValues);
 
-        QObject::connect(lineEdit,&MaterialPropertyLineEdit::valueChanged,this,&MaterialTree::onValueChanged);
+        const auto materialID = this->material.getID();
+        const auto propertyType = this->material.get(i).getType();
+        connect(lineEdit,&QLineEdit::editingFinished,this,[this,lineEdit,materialID,propertyType] {
+            if (!lineEdit->isModified() || !lineEdit->hasAcceptableInput() || this->material.getID() != materialID) return;
+            lineEdit->setModified(false);
+            this->onValueChanged(propertyType,lineEdit->getValue());
+        });
         QObject::connect(buttonValues,&PushButton::clicked,this,&MaterialTree::onButtonValueClicked);
     }
 

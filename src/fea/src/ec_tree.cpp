@@ -1,153 +1,148 @@
-#include <QStandardItemModel>
-#include <QLineEdit>
-#include <QPushButton>
+#include <QHeaderView>
+#include <QLayout>
+#include <QSet>
 
 #include "application.h"
+#include "model_command_host.h"
 #include "ec_tree.h"
 #include "variable_value_edit.h"
 
-typedef enum _ECTreeColumn
+namespace
 {
-    EC_TREE_PROPERTY_NAME = 0,
-    EC_TREE_PROPERTY_VALUE,
-    EC_TREE_PROPERTY_UNITS,
-    EC_TREE_PROPERTY_TYPE,
-    EC_TREE_N_COLUMNS
-} ECTreeColumn;
 
-ECTree::ECTree(QWidget *parent) :
-    QTreeWidget(parent)
+class EditLock
+{
+    Session &session;
+    bool owned = false;
+    bool accepted = false;
+public:
+    EditLock(Session &s, const QList<SessionEntityID> &ids) : session(s)
+    {
+        if (ModelCommandHost::isMutationBlocked() || !s.trylock()) return;
+        owned = true;
+        if (ModelCommandHost::isMutationBlocked()) return;
+        QSet<uint> checked;
+        for (const auto &id : ids)
+        {
+            if (checked.contains(id.getMid())) continue;
+            checked.insert(id.getMid());
+            if (!s.canMutateDocument(id.getMid())) return;
+        }
+        accepted = true;
+    }
+    ~EditLock() { release(); }
+    explicit operator bool() const { return accepted; }
+    void release() { if (owned) { owned = false; session.unlock(); } }
+};
+
+QList<SessionEntityID> targets(const Session &session, REnvironmentConditionType type)
+{
+    QList<SessionEntityID> result;
+    if (type == R_ENVIRONMENT_CONDITION_NONE) return result;
+    for (const auto &id : session.getSelectedEntityIDs())
+    {
+        const Model &model = session.getModel(id.getMid());
+        const uint gid = model.getElementGroupID(id.getType(),id.getEid());
+        if (gid != RConstants::eod && (REnvironmentCondition::getProblemTypeMask(type) & model.getProblemTaskTree().getProblemTypeMask())
+            && model.getElementGroupPtr(gid)->hasEnvironmentCondition(type)) result.append(id);
+    }
+    return result;
+}
+}
+
+ECTree::ECTree(QWidget *parent) : QTreeWidget(parent)
 {
     this->setRootIsDecorated(false);
     this->setSelectionMode(QAbstractItemView::NoSelection);
-
-    this->setColumnCount(EC_TREE_N_COLUMNS);
-
-    QTreeWidgetItem* headerItem = new QTreeWidgetItem();
-    headerItem->setText(EC_TREE_PROPERTY_TYPE,tr("Property type"));
-    headerItem->setText(EC_TREE_PROPERTY_NAME,tr("Property name"));
-    headerItem->setText(EC_TREE_PROPERTY_VALUE,tr("Value"));
-    headerItem->setText(EC_TREE_PROPERTY_UNITS,tr("Units"));
-    this->setHeaderItem(headerItem);
-
-    this->setColumnHidden(EC_TREE_PROPERTY_TYPE,true);
-
-    this->populate();
+    this->setColumnCount(3);
+    this->setHeaderLabels({tr("Property"),tr("Value"),tr("Units")});
+    this->setMinimumWidth(0);
+    this->header()->setMinimumSectionSize(24);
+    this->header()->setSectionResizeMode(0,QHeaderView::Stretch);
+    this->header()->setSectionResizeMode(1,QHeaderView::Fixed);
+    this->header()->setSectionResizeMode(2,QHeaderView::ResizeToContents);
+    this->header()->resizeSection(1,this->fontMetrics().horizontalAdvance("-0.00000e+00") + 16);
 }
 
 void ECTree::populate()
 {
     this->clear();
-
-    for (uint i=0;i<this->ec.size();i++)
+    const Session &session = *Application::instance()->getSession();
+    const auto type = this->ec.getType();
+    const auto ids = targets(session,type);
+    QMap<uint,QString> documents;
+    for (const auto &id : ids) documents.insert(id.getMid(),session.modelCommandStamp(id.getMid()).first);
+    for (uint i = 0; i < this->ec.size(); ++i)
     {
-        RConditionComponent component = this->ec.getComponent(i);
-
-        QTreeWidgetItem *item = new QTreeWidgetItem(this);
-        item->setData(EC_TREE_PROPERTY_TYPE,Qt::DisplayRole,QVariant(component.getType()));
-        item->setText(EC_TREE_PROPERTY_NAME,component.getName());
-        item->setText(EC_TREE_PROPERTY_UNITS,component.getUnits());
-        VariableValueEdit *lineEdit = new VariableValueEdit(component.getType());
-        lineEdit->setValue(component.getValue(0));
-        this->setItemWidget(item,EC_TREE_PROPERTY_VALUE,lineEdit);
-
-        QObject::connect(lineEdit,&VariableValueEdit::valueChanged,this,&ECTree::onEcValueChanged);
-    }
-
-    this->resizeColumnToContents(EC_TREE_PROPERTY_NAME);
-    this->resizeColumnToContents(EC_TREE_PROPERTY_VALUE);
-    this->resizeColumnToContents(EC_TREE_PROPERTY_UNITS);
-}
-
-void ECTree::updateSelectedEntities() const
-{
-    QList<SessionEntityID> entityIDs = Application::instance()->getSession()->getSelectedEntityIDs();
-
-    for (int i=0;i<entityIDs.size();i++)
-    {
-        switch (entityIDs[i].getType())
+        const auto &component = this->ec.getComponent(i);
+        auto *item = new QTreeWidgetItem(this);
+        item->setText(0,component.getName());
+        item->setText(2,component.getUnits());
+        auto *edit = new VariableValueEdit(component.getType());
+        edit->layout()->setContentsMargins(0,2,0,2);
+        edit->setMinimumWidth(0);
+        if (!component.empty()) edit->setValue(component.getValue(0));
+        edit->setEnabled(component.getEnabled() && component.size() <= 1);
+        this->setItemWidget(item,1,edit);
+        if (auto *numeric = edit->findChild<ValueLineEdit *>())
         {
-            case R_ENTITY_GROUP_POINT:
-                Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getPoint(entityIDs[i].getEid()).addEnvironmentCondition(this->ec);
-                break;
-            case R_ENTITY_GROUP_LINE:
-                Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getLine(entityIDs[i].getEid()).addEnvironmentCondition(this->ec);
-                break;
-            case R_ENTITY_GROUP_SURFACE:
-                Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getSurface(entityIDs[i].getEid()).addEnvironmentCondition(this->ec);
-                break;
-            case R_ENTITY_GROUP_VOLUME:
-                Application::instance()->getSession()->getModel(entityIDs[i].getMid()).getVolume(entityIDs[i].getEid()).addEnvironmentCondition(this->ec);
-                break;
-            default:
-                break;
+            numeric->setMinimumWidth(0);
+            numeric->setAccessibleName(component.getName());
+            const auto variable = component.getType();
+            connect(numeric,&QLineEdit::editingFinished,this,[this,numeric,type,variable,ids,documents] {
+                const Session &current = *Application::instance()->getSession();
+                if (!numeric->isModified() || !numeric->hasAcceptableInput() || this->ec.getType() != type || ids != targets(current,type)) return;
+                for (auto it = documents.cbegin(); it != documents.cend(); ++it)
+                    if (current.modelCommandStamp(it.key()).first != it.value()) return;
+                numeric->setModified(false);
+                this->onEcValueChanged(variable,numeric->getValue());
+            });
         }
-        Application::instance()->getSession()->setEnvironmentConditionChanged(entityIDs[i].getMid(),
-                                                           entityIDs[i].getType(),
-                                                           entityIDs[i].getEid());
-    }
-
-    QList<uint> modelIDs = Application::instance()->getSession()->getSelectedModelIDs();
-    for (int i=0;i<modelIDs.size();i++)
-    {
-        Application::instance()->getSession()->setProblemChanged(modelIDs[i]);
+        else connect(edit,&VariableValueEdit::valueChanged,this,&ECTree::onEcValueChanged);
     }
 }
 
-void ECTree::onEcSelected(REnvironmentConditionType ecType, bool applied)
+void ECTree::onEcSelected(REnvironmentConditionType type, bool applied)
 {
     this->ec.setType(R_ENVIRONMENT_CONDITION_NONE);
-    if (applied)
+    const Session &session = *Application::instance()->getSession();
+    const auto ids = targets(session,type);
+    if (applied && !ids.isEmpty())
     {
-        const Session *session = Application::instance()->getSession();
-        const auto entityIDs = session->getSelectedEntityIDs();
-        for (const auto &entityID : entityIDs)
-        {
-            const Model &model = session->getModel(entityID.getMid());
-            const RElementGroup *group = nullptr;
-            switch (entityID.getType())
-            {
-                case R_ENTITY_GROUP_POINT:
-                    group = &model.getPoint(entityID.getEid());
-                    break;
-                case R_ENTITY_GROUP_LINE:
-                    group = &model.getLine(entityID.getEid());
-                    break;
-                case R_ENTITY_GROUP_SURFACE:
-                    group = &model.getSurface(entityID.getEid());
-                    break;
-                case R_ENTITY_GROUP_VOLUME:
-                    group = &model.getVolume(entityID.getEid());
-                    break;
-                default:
-                    continue;
-            }
-            if (!group->hasEnvironmentCondition(ecType))
-            {
-                this->ec.setType(R_ENVIRONMENT_CONDITION_NONE);
-                this->clear();
-                auto *message = new QTreeWidgetItem(this);
-                message->setFirstColumnSpanned(true);
-                message->setText(EC_TREE_PROPERTY_NAME, tr("Condition missing on selection"));
-                message->setToolTip(EC_TREE_PROPERTY_NAME,
-                    tr("One or more selected entities do not have this environment condition."));
-                return;
-            }
-            this->ec = group->getEnvironmentCondition(ecType);
-        }
+        const auto &id = ids.first();
+        const Model &model = session.getModel(id.getMid());
+        this->ec = model.getElementGroupPtr(model.getElementGroupID(id.getType(),id.getEid()))->getEnvironmentCondition(type);
     }
     this->populate();
 }
 
-void ECTree::onEcValueChanged(RVariableType variableType, double value)
+void ECTree::onEcValueChanged(RVariableType variable, double value)
 {
-    for (uint i=0;i<this->ec.size();i++)
+    Session &session = *Application::instance()->getSession();
+    const auto type = this->ec.getType();
+    QSet<uint> changed;
+    const auto ids = targets(session,type);
+    EditLock lock(session,ids);
+    if (!lock) { QMetaObject::invokeMethod(this,[this] { this->populate(); },Qt::QueuedConnection); return; }
+    QList<SessionEntityID> changedEntities;
+    for (const auto &id : ids)
     {
-        if (this->ec.getComponent(i).getType() == variableType)
+        Model &model = session.getModel(id.getMid());
+        auto &condition = model.getElementGroupPtr(model.getElementGroupID(id.getType(),id.getEid()))->getEnvironmentCondition(type);
+        const uint pos = condition.findComponentPosition(variable);
+        if (pos == RConstants::eod || !condition.getComponent(pos).getEnabled()) continue;
+        auto &component = condition.getComponent(pos);
+        if (component.size() > 1 || (!component.empty() && component.getValue(0) == value)) continue;
+        if (!changed.contains(id.getMid()))
         {
-            this->ec.getComponent(i).add(0,value);
+            session.storeCurentModelVersion(id.getMid(),tr("Change environment condition"));
+            changed.insert(id.getMid());
         }
+        component.add(0,value);
+        changedEntities.append(id);
     }
-
-    this->updateSelectedEntities();
+    lock.release();
+    for (const auto &id : changedEntities) session.setEnvironmentConditionChanged(id.getMid(),id.getType(),id.getEid());
+    // Notifications can rebuild this editor; do not touch its widgets afterwards.
+    for (uint mid : changed) session.setProblemChanged(mid);
 }

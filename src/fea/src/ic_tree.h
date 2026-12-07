@@ -24,9 +24,6 @@ class ICTree : public QTreeWidget
         //! Populate model.
         void populate();
 
-        //! Update selected entities with internal initial condition.
-        void updateSelectedEntities() const;
-
     signals:
 
     public slots:

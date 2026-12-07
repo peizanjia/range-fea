@@ -39,6 +39,12 @@ const double Model::SliverElementEdgeRatio = 30.0;
 namespace
 {
 
+bool canPickGroup(const REntityGroup *entity, REntityGroupType type, bool revealPlanarGroups)
+{
+    return entity && (entity->getData().getVisible() ||
+                      (revealPlanarGroups && REntityGroup::typeIsElementGroup(type)));
+}
+
 bool normalizeLegacyColorScalePath(QString &valueRangeName)
 {
     const QString legacyPrefix = QStringLiteral(":/pixmaps/colorscale/");
@@ -2896,7 +2902,7 @@ bool Model::elementIsOnEdge(uint elementID) const
     return false;
 }
 
-bool Model::findPickedElement(const RR3Vector &position, const RR3Vector &direction, double tolerance, PickItem &pickItem)
+bool Model::findPickedElement(const RR3Vector &position, const RR3Vector &direction, double tolerance, PickItem &pickItem, bool revealPlanarGroups)
 {
     R_LOG_TRACE_IN;
     double minDistance = 0.0;
@@ -2911,7 +2917,7 @@ bool Model::findPickedElement(const RR3Vector &position, const RR3Vector &direct
             continue;
         }
         const REntityGroup *pEntity = this->getEntityGroupPtr(i);
-        if (!pEntity || !pEntity->getData().getVisible())
+        if (!canPickGroup(pEntity,entityType,revealPlanarGroups))
         {
             continue;
         }
@@ -2938,7 +2944,7 @@ bool Model::findPickedElement(const RR3Vector &position, const RR3Vector &direct
                 continue;
             }
             const REntityGroup *pEntity = this->getEntityGroupPtr(i);
-            if (!pEntity || !pEntity->getData().getVisible())
+            if (!canPickGroup(pEntity,entityType,revealPlanarGroups))
             {
                 continue;
             }
@@ -2978,11 +2984,7 @@ bool Model::findPickedElement(const RR3Vector &position, const RR3Vector &direct
             uint entityID = this->getEntityGroupPosition(i);
 
             const REntityGroup *pEntity = this->getEntityGroupPtr(i);
-            if (!pEntity)
-            {
-                continue;
-            }
-            if (!pEntity->getData().getVisible())
+            if (!canPickGroup(pEntity,entityType,revealPlanarGroups))
             {
                 continue;
             }
@@ -3067,7 +3069,7 @@ bool Model::findPickedElement(const RR3Vector &position, const RR3Vector &direct
     R_LOG_TRACE_RETURN(found);
 }
 
-bool Model::findPickedNode(const RR3Vector &position, const RR3Vector &direction, double tolerance, PickItem &pickItem)
+bool Model::findPickedNode(const RR3Vector &position, const RR3Vector &direction, double tolerance, PickItem &pickItem, bool revealPlanarGroups)
 {
     R_LOG_TRACE_IN;
     double minDistance = 0.0;
@@ -3084,7 +3086,7 @@ bool Model::findPickedNode(const RR3Vector &position, const RR3Vector &direction
             continue;
         }
         const REntityGroup *pEntity = this->getEntityGroupPtr(i);
-        if (!pEntity || !pEntity->getData().getVisible())
+        if (!canPickGroup(pEntity,entityType,revealPlanarGroups))
         {
             continue;
         }
@@ -3111,7 +3113,7 @@ bool Model::findPickedNode(const RR3Vector &position, const RR3Vector &direction
                 continue;
             }
             const REntityGroup *pEntity = this->getEntityGroupPtr(i);
-            if (!pEntity || !pEntity->getData().getVisible())
+            if (!canPickGroup(pEntity,entityType,revealPlanarGroups))
             {
                 continue;
             }
@@ -3151,11 +3153,7 @@ bool Model::findPickedNode(const RR3Vector &position, const RR3Vector &direction
             uint entityID = this->getEntityGroupPosition(i);
 
             const REntityGroup *pEntity = this->getEntityGroupPtr(i);
-            if (!pEntity)
-            {
-                continue;
-            }
-            if (!pEntity->getData().getVisible())
+            if (!canPickGroup(pEntity,entityType,revealPlanarGroups))
             {
                 continue;
             }

@@ -4,6 +4,8 @@
 #include <QDialog>
 #include <QLineEdit>
 
+class QComboBox;
+
 class NewModelDialog : public QDialog
 {
     Q_OBJECT
@@ -14,6 +16,7 @@ class NewModelDialog : public QDialog
         QLineEdit *editName;
         //! Description editor.
         QLineEdit *editDesc;
+        QComboBox *space;
 
     public:
 

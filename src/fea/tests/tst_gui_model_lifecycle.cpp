@@ -267,6 +267,287 @@ class TestGuiModelLifecycle : public QObject
 {
     Q_OBJECT
 private slots:
+    void lineForceEditorAppliesValuesAndExplainsPerElementScope()
+    {
+        auto *application = Application::instance();
+        auto *session = application->getSession();
+        Model model;
+        model.setName("Per-element line force");
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        model.setNNodes(3);
+        for (uint i = 0; i < 3; ++i) model.setNode(i,RNode(i,0,0));
+        model.setNLines(1);
+        for (uint i = 0; i < 2; ++i)
+        {
+            RElement element(R_ELEMENT_TRUSS1);
+            element.setNodeId(0,i); element.setNodeId(1,i+1);
+            model.addElement(element,true,0);
+        }
+        session->addModel(model);
+        session->setEntitySelected(0,R_ENTITY_GROUP_LINE,0,true);
+        auto *manager = application->getMainWindow()->findChild<BCManagerTree *>();
+        auto *editor = application->getMainWindow()->findChild<BCTree *>();
+        QVERIFY(manager && editor);
+        QTRY_VERIFY(session->canMutateDocument(0));
+        manager->setAppliedOnly(false);
+        auto rows = manager->findItems(RBoundaryCondition::getName(R_BOUNDARY_CONDITION_FORCE),Qt::MatchExactly);
+        QCOMPARE(rows.size(),1);
+        rows.first()->setCheckState(0,Qt::Checked);
+        QVERIFY(session->getModel(0).getLine(0).hasBoundaryCondition(R_BOUNDARY_CONDITION_FORCE));
+        auto *hint = editor->findChild<QLabel *>("lineForceScopeHint");
+        QVERIFY(hint && hint->text().contains("per line element (N)") && hint->text().contains("2"));
+        QTRY_VERIFY(session->canMutateDocument(0));
+        auto *numeric = editor->findChild<QLineEdit *>();
+        QVERIFY(numeric);
+        numeric->setText("125"); numeric->setModified(true);
+        QVERIFY(QMetaObject::invokeMethod(numeric,"editingFinished",Qt::DirectConnection));
+        const auto &force = session->getModel(0).getLine(0).getBoundaryCondition(R_BOUNDARY_CONDITION_FORCE);
+        const uint component = force.findComponentPosition(R_VARIABLE_FORCE_X);
+        QVERIFY(component != RConstants::eod);
+        QCOMPARE(force.getComponent(component).getValue(0),125.0);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(session->canMutateDocument(0));
+        rows = manager->findItems(RBoundaryCondition::getName(R_BOUNDARY_CONDITION_FORCE),Qt::MatchExactly);
+        QCOMPARE(rows.size(),1);
+        rows.first()->setCheckState(0,Qt::Unchecked);
+        QVERIFY(!session->getModel(0).getLine(0).hasBoundaryCondition(R_BOUNDARY_CONDITION_FORCE));
+    }
+
+    void initialAndEnvironmentConditionsSupportEmptyGroupsAndBusySession()
+    {
+        auto *application = Application::instance();
+        auto *session = application->getSession();
+        Model model = fixture("Editable physics");
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        model.setNLines(1);
+        session->addModel(model);
+        session->setEntitySelected(0,R_ENTITY_GROUP_LINE,0,true);
+        QTreeWidget *initial = nullptr, *environment = nullptr;
+        for (auto *widget : application->getMainWindow()->findChildren<QTreeWidget *>())
+        {
+            if (QByteArray(widget->metaObject()->className()) == "ICManagerTree") initial = widget;
+            if (QByteArray(widget->metaObject()->className()) == "ECManagerTree") environment = widget;
+        }
+        QVERIFY(initial && environment);
+        const auto initialRows = initial->findItems(RInitialCondition::getName(R_INITIAL_CONDITION_DISPLACEMENT),Qt::MatchExactly);
+        QCOMPARE(initialRows.size(),1);
+        QTRY_VERIFY(session->canMutateDocument(0));
+        {
+            session->lock();
+            const auto unlock = qScopeGuard([session] { session->unlock(); });
+            initialRows.first()->setCheckState(0,Qt::Checked);
+            QVERIFY(!session->getModel(0).getLine(0).hasInitialCondition(R_INITIAL_CONDITION_DISPLACEMENT));
+            QVERIFY(!session->trylock()); // A failed guard must not release another owner's lock.
+        }
+        QCoreApplication::processEvents();
+        auto rows = initial->findItems(RInitialCondition::getName(R_INITIAL_CONDITION_DISPLACEMENT),Qt::MatchExactly);
+        QCOMPARE(rows.size(),1);
+        rows.first()->setCheckState(0,Qt::Checked);
+        QVERIFY(session->getModel(0).getLine(0).hasInitialCondition(R_INITIAL_CONDITION_DISPLACEMENT));
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(session->canMutateDocument(0));
+        rows = initial->findItems(RInitialCondition::getName(R_INITIAL_CONDITION_DISPLACEMENT),Qt::MatchExactly);
+        rows.first()->setCheckState(0,Qt::Unchecked);
+        QVERIFY(!session->getModel(0).getLine(0).hasInitialCondition(R_INITIAL_CONDITION_DISPLACEMENT));
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(session->canMutateDocument(0));
+        auto environmentRows = environment->findItems(REnvironmentCondition::getName(R_ENVIRONMENT_CONDITION_G_ACCELERATION),Qt::MatchExactly);
+        QCOMPARE(environmentRows.size(),1);
+        environmentRows.first()->setCheckState(0,Qt::Unchecked);
+        QVERIFY(!session->getModel(0).getLine(0).hasEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION));
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(session->canMutateDocument(0));
+        environmentRows = environment->findItems(REnvironmentCondition::getName(R_ENVIRONMENT_CONDITION_G_ACCELERATION),Qt::MatchExactly);
+        environmentRows.first()->setCheckState(0,Qt::Checked);
+        QVERIFY(session->getModel(0).getLine(0).hasEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION));
+    }
+
+    void materialImportKeepsAssignedProperties_data()
+    {
+        QTest::addColumn<bool>("existingLibrary");
+        QTest::addColumn<bool>("acceptImport");
+        QTest::addColumn<bool>("sameIdentity");
+        QTest::newRow("unknown-declined") << false << false << false;
+        QTest::newRow("same-name-different-id-declined") << true << false << false;
+        QTest::newRow("same-name-different-id-imported") << true << true << false;
+        QTest::newRow("same-name-same-id-declined") << true << false << true;
+        QTest::newRow("same-name-same-id-imported") << true << true << true;
+    }
+
+    void materialImportKeepsAssignedProperties()
+    {
+        QFETCH(bool,existingLibrary);
+        QFETCH(bool,acceptImport);
+        QFETCH(bool,sameIdentity);
+        auto *application = Application::instance();
+        auto *session = application->getSession();
+        const QString name = "Material-preservation-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const QDir directory(application->getApplicationSettings()->getMaterialsDir());
+        RMaterial assigned = RMaterial::generateDefault();
+        assigned.setName(name);
+        QVERIFY(assigned.size() > 0);
+        RMaterial library(assigned);
+        if (!sameIdentity) library.setID(QUuid::createUuid());
+        library.get(0).add(library.get(0).getKey(0),library.get(0).getValue(0)+17.0);
+        const QString libraryPath = directory.filePath(library.getID().toString(QUuid::WithoutBraces)+".json");
+        const auto cleanupMaterials = qScopeGuard([directory,name,application] {
+            for (const QString &path : directory.entryList({"*.json"},QDir::Files))
+            {
+                QFile file(directory.filePath(path));
+                if (!file.open(QIODevice::ReadOnly)) continue;
+                const auto object = QJsonDocument::fromJson(file.readAll()).object();
+                file.close();
+                if (object.value("name").toString().startsWith(name)) QFile::remove(file.fileName());
+            }
+            // Retire removed fixture rows before Session cleanup repaints the inspector.
+            for (auto *widget : application->getMainWindow()->findChildren<QWidget *>())
+                if (QByteArray(widget->metaObject()->className()) == "MaterialManagerTree")
+                    QMetaObject::invokeMethod(widget,"onDirectoryChanged",Qt::DirectConnection,Q_ARG(QString,directory.absolutePath()));
+        });
+        if (existingLibrary)
+        {
+            QSaveFile file(libraryPath);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            const auto data = QJsonDocument(library.toJson()).toJson();
+            QCOMPARE(file.write(data),data.size());
+            QVERIFY(file.commit());
+            QTest::qWait(80);
+        }
+        int questions = 0;
+        QTimer answer;
+        answer.setInterval(10);
+        connect(&answer,&QTimer::timeout,this,[&] {
+            for (auto *widget : QApplication::topLevelWidgets())
+            {
+                auto *dialog = qobject_cast<QDialog *>(widget);
+                if (!dialog || !dialog->isVisible() || (dialog->windowTitle() != "Unknown materials" && dialog->windowTitle() != "Different materials")) continue;
+                for (auto *button : dialog->findChildren<QPushButton *>())
+                {
+                    QString text = button->text(); text.remove('&');
+                    if (text == (acceptImport ? "Yes" : "No")) { ++questions; button->click(); return; }
+                }
+            }
+        });
+        answer.start();
+        Model model = fixture(name);
+        model.setNLines(1);
+        model.getLine(0).setMaterial(assigned);
+        session->addModel(model);
+        RMaterial otherMaterial(assigned);
+        if (!sameIdentity) otherMaterial.setID(QUuid::createUuid());
+        Model other = model;
+        other.setName(name+" other document");
+        other.getLine(0).setMaterial(otherMaterial);
+        session->addModel(other);
+        answer.stop();
+        QCOMPARE(questions,2);
+        QCOMPARE(session->getNModels(),2u);
+        const auto &actual = session->getModel(0).getLine(0).getMaterial();
+        QCOMPARE(actual.getName(),assigned.getName());
+        QCOMPARE(actual.getID(),assigned.getID());
+        QVERIFY(actual.propertiesEqual(assigned));
+        if (existingLibrary)
+        {
+            RMaterial saved; saved.read(libraryPath);
+            QVERIFY(saved.propertiesEqual(library));
+        }
+        QWidget *manager = nullptr;
+        for (auto *widget : application->getMainWindow()->findChildren<QWidget *>())
+            if (QByteArray(widget->metaObject()->className()) == "MaterialManagerTree") { manager = widget; break; }
+        QVERIFY(manager);
+        qRegisterMetaType<RMaterial>("RMaterial");
+        QSignalSpy selected(manager,SIGNAL(materialSelected(RMaterial)));
+        QVERIFY(selected.isValid());
+        // New documents preserve their default selected entities. Make the
+        // intended single-document edit scope explicit before testing isolation.
+        session->setModelSelected(0,false);
+        session->setModelSelected(1,false);
+        session->setEntitySelected(0,R_ENTITY_GROUP_LINE,0,true);
+        const auto selectedEntities = session->getSelectedEntityIDs();
+        QCOMPARE(selectedEntities.size(),1);
+        QCOMPARE(selectedEntities.first(),SessionEntityID(0,R_ENTITY_GROUP_LINE,0));
+        QVERIFY(!selected.isEmpty());
+        QVERIFY(selected.last().at(0).value<RMaterial>().propertiesEqual(assigned));
+        RMaterial edited(assigned);
+        edited.get(0).add(edited.get(0).getKey(0),edited.get(0).getValue(0)+31.0);
+        QTRY_VERIFY(session->canMutateDocument(0));
+        QVERIFY(QMetaObject::invokeMethod(manager,"onMaterialChanged",Qt::DirectConnection,Q_ARG(RMaterial,edited)));
+        QVERIFY(session->getModel(0).getLine(0).getMaterial().propertiesEqual(edited));
+        QVERIFY(session->getModel(1).getLine(0).getMaterial().propertiesEqual(otherMaterial));
+        QCOMPARE(session->getModel(1).getLine(0).getMaterial().getID(),otherMaterial.getID());
+        if (!existingLibrary) QVERIFY(!QFileInfo::exists(directory.filePath(assigned.getID().toString(QUuid::WithoutBraces)+".json")));
+        if (existingLibrary)
+        {
+            RMaterial saved; saved.read(libraryPath);
+            QVERIFY(saved.propertiesEqual(library)); // Entity edits never overwrite same-name or same-ID library data.
+            auto *tree = manager->findChild<QTreeWidget *>();
+            QVERIFY(tree);
+            const auto rows = tree->findItems(name,Qt::MatchExactly);
+            QVERIFY(!rows.isEmpty());
+            tree->setCurrentItem(rows.first(),0,QItemSelectionModel::ClearAndSelect);
+            QVERIFY(selected.last().at(0).value<RMaterial>().propertiesEqual(library));
+            auto *hint = manager->findChild<QLabel *>("materialInspectorSource");
+            QVERIFY(hint && hint->text().contains("Local library"));
+            RMaterial editedLibrary(library);
+            editedLibrary.get(0).add(editedLibrary.get(0).getKey(0),editedLibrary.get(0).getValue(0)+43.0);
+            QTRY_VERIFY(session->canMutateDocument(0));
+            QVERIFY(QMetaObject::invokeMethod(manager,"onMaterialChanged",Qt::DirectConnection,Q_ARG(RMaterial,editedLibrary)));
+            saved.read(libraryPath);
+            QVERIFY(saved.propertiesEqual(editedLibrary));
+            QVERIFY(session->getModel(0).getLine(0).getMaterial().propertiesEqual(edited));
+            QVERIFY(session->getModel(1).getLine(0).getMaterial().propertiesEqual(otherMaterial));
+            rows.first()->setCheckState(0,Qt::Checked);
+            QVERIFY(session->getModel(0).getLine(0).getMaterial().propertiesEqual(editedLibrary));
+            QCOMPARE(session->getModel(0).getLine(0).getMaterial().getID(),editedLibrary.getID());
+            QCoreApplication::processEvents();
+            QTRY_VERIFY(session->canMutateDocument(0));
+            const auto refreshedRows = tree->findItems(name,Qt::MatchExactly);
+            QCOMPARE(refreshedRows.size(),1);
+            refreshedRows.first()->setCheckState(0,Qt::Unchecked);
+            QVERIFY(session->getModel(0).getLine(0).getMaterial().getName().isEmpty());
+            QVERIFY(session->getModel(1).getLine(0).getMaterial().propertiesEqual(otherMaterial));
+        }
+    }
+
+    void verifiedMeshResultRejectsQueuedFileReplacement()
+    {
+        auto *session = Application::instance()->getSession();
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString path = directory.filePath("accepted.rbm");
+        auto original = fixture("Accepted mesh");
+        ModelIO::save(original,path,false);
+        QFile bytes(path);
+        QVERIFY(bytes.open(QIODevice::ReadOnly));
+        const QByteArray accepted = bytes.readAll();
+        bytes.close();
+        const QString hash = QString::fromLatin1(QCryptographicHash::hash(accepted,QCryptographicHash::Sha256).toHex());
+        const auto count = session->getNModels();
+        const auto run = [](ModelIO *job, bool success) {
+            QSignalSpy finished(job,&RJob::finished);
+            QSignalSpy failed(job,&RJob::failed);
+            RJobManager::getInstance().submit(job);
+            QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty() || !failed.isEmpty(),15000);
+            QCOMPARE(failed.isEmpty(),success);
+        };
+        auto *queued = ModelIO::openVerifiedResult(path,directory.path(),hash);
+        auto replacement = fixture("Replacement mesh");
+        ModelIO::save(replacement,path,false);
+        run(queued,false);
+        QCOMPARE(session->getNModels(),count);
+        QVERIFY(bytes.open(QIODevice::WriteOnly|QIODevice::Truncate));
+        QCOMPARE(bytes.write(accepted),accepted.size());
+        bytes.close();
+        run(ModelIO::openVerifiedResult(path,directory.path(),{}),false);
+        QCOMPARE(session->getNModels(),count);
+        run(ModelIO::openVerifiedResult(path,directory.path(),hash),true);
+        QCOMPARE(session->getNModels(),count + 1);
+        const auto &binding = session->getModel(count).getLoadedSourceBinding();
+        QVERIFY(binding);
+        QCOMPARE(binding->savedArtifactHash,hash);
+        QCOMPARE(binding->resolvedSourcePath,path);
+    }
+
     void courseworkStudyKeepsVerifiedSamplesWhenAReplacementFails()
     {
         QTemporaryDir directory;
@@ -3022,6 +3303,8 @@ int runProjectSessionTests(int argc, char **argv);
 int runNativeJobRegistryTests(int argc, char **argv);
 int runGuiModelOperationsTests(int argc, char **argv);
 int runNativeResultsWidgetTests(int argc, char **argv);
+int runPlanarCanvasTests(int argc, char **argv);
+int runPlanarEditTests(int argc, char **argv);
 int runCurrentModelWorkflowTests(int argc, char **argv);
 int runRecoveryInteractionTests(int argc, char **argv);
 int runModelCommitRecoveryTests(int argc, char **argv);
@@ -3149,6 +3432,8 @@ int main(int argc, char **argv)
     const bool nativeJobs = argc > 1 && QByteArray(argv[1]) == "--native-jobs";
     const bool modelOperations = argc > 1 && QByteArray(argv[1]) == "--model-operations";
     const bool nativeResults = argc > 1 && QByteArray(argv[1]) == "--native-results-widget";
+    const bool planarCanvas = argc > 1 && QByteArray(argv[1]) == "--planar-canvas";
+    const bool planarEdit = argc > 1 && QByteArray(argv[1]) == "--planar-edit";
     const bool currentModelWorkflow = argc > 1 && QByteArray(argv[1]) == "--current-model-workflow";
     const bool recoveryInteraction = argc > 1 && QByteArray(argv[1]) == "--recovery-interaction";
     const bool modelCommitRecovery = argc > 1 && QByteArray(argv[1]) == "--model-commit-recovery";
@@ -3157,7 +3442,7 @@ int main(int argc, char **argv)
     const bool piezoSolverRecovery = argc > 1 && QByteArray(argv[1]) == "--piezo-solver-recovery";
     bool selectedSuite = hostContext || taskPlans || runtimeControl || seriesWorkbench || geometryCommands
         || meshJobs || meshBinding || solverSnapshot || extensionWidget || projectSession
-        || nativeJobs || modelOperations || nativeResults || currentModelWorkflow || recoveryInteraction
+        || nativeJobs || modelOperations || nativeResults || planarCanvas || planarEdit || currentModelWorkflow || recoveryInteraction
         || modelCommitRecovery || piezoHistory || piezoWorkbench || piezoSolverRecovery;
 #if RANGE_ENABLE_AGENT
     selectedSuite = selectedSuite || agentRunner || agentReadOnly || agentHistory || observationBoundaries
@@ -3194,6 +3479,8 @@ int main(int argc, char **argv)
         : nativeJobs ? runNativeJobRegistryTests(argc, argv)
         : modelOperations ? runGuiModelOperationsTests(argc, argv)
         : nativeResults ? runNativeResultsWidgetTests(argc, argv)
+        : planarCanvas ? runPlanarCanvasTests(argc, argv)
+        : planarEdit ? runPlanarEditTests(argc, argv)
         : currentModelWorkflow ? runCurrentModelWorkflowTests(argc, argv)
         : recoveryInteraction ? runRecoveryInteractionTests(argc, argv)
         : modelCommitRecovery ? runModelCommitRecoveryTests(argc, argv)

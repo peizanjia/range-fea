@@ -30,9 +30,6 @@ class ICManagerTree : public QTreeWidget
         //! Populate tree.
         void populate();
 
-        //! Return map of applied initial conditions to number of occurences based on model ID list.
-        QMap<RInitialConditionType,uint> getIcMap(const QList<SessionEntityID> &entityIDs) const;
-
     signals:
 
         //! Initial condition was selected.

@@ -1,5 +1,6 @@
 #include <QVBoxLayout>
 #include <QFormLayout>
+#include <QComboBox>
 #include <QPushButton>
 #include <QDialogButtonBox>
 
@@ -32,6 +33,13 @@ NewModelDialog::NewModelDialog(QWidget *parent) :
     this->editDesc->setPlaceholderText(tr("New model description"));
     formLayout->addRow(tr("Description") + ":",this->editDesc);
 
+    this->space = new QComboBox(this);
+    this->space->setObjectName("newModelSpace");
+    this->space->addItem(tr("2D sketch (XY plane)"));
+    this->space->addItem(tr("3D model"));
+    this->space->setToolTip(tr("New XY surfaces use plane stress and a thickness of 1 mm. Edit surface thickness under Model > Geometry."));
+    formLayout->addRow(tr("Model space"), this->space);
+
     QDialogButtonBox *buttonBox = new QDialogButtonBox;
     mainLayout->addWidget(buttonBox);
 
@@ -59,6 +67,8 @@ int NewModelDialog::exec()
         Model *pNewModel = new Model;
         pNewModel->setName(this->editName->text());
         pNewModel->setDescription(this->editDesc->text());
+        if (this->space->currentIndex() == 0)
+            pNewModel->setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
         
         RJobManager::getInstance().submit(new ModelIO(MODEL_IO_ADD, QString(), pNewModel));
     }

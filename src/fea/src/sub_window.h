@@ -6,6 +6,11 @@
 
 #include "gl_widget.h"
 
+class PlanarCanvas;
+class QPainterPath;
+class QStackedWidget;
+class QToolButton;
+
 class SubWindow : public QMdiSubWindow
 {
 
@@ -15,6 +20,16 @@ class SubWindow : public QMdiSubWindow
 
         //! Create sub window.
         void createSubWindow();
+        void updateViewport();
+        void createPlanarCanvas();
+        void commitPlanarSketch(const QPainterPath &path, double edgeLength = 0, bool quadratic = false);
+        QStackedWidget *viewports;
+        PlanarCanvas *canvas = nullptr;
+        QToolButton *viewToggle;
+        bool planarGeometry = false;
+        bool preferSpatialView = false;
+        bool resultsWorkspace = false;
+        bool planarAnnotationsVisible = true;
 
     protected:
 
@@ -38,6 +53,10 @@ class SubWindow : public QMdiSubWindow
 
         //! Return pointer to GLWidget.
         GLWidget *getGlWidget() const;
+        void refreshViewportKind();
+        void showPlanarMeshDialog();
+        void setResultsWorkspace(bool active);
+        void setPlanarAnnotationsVisible(bool visible);
 
     protected:
 
@@ -48,6 +67,7 @@ class SubWindow : public QMdiSubWindow
 
         //! Closed signal.
         void closed(uint modelID);
+        void canvasEntityPicked(uint modelID);
 
     public slots:
 

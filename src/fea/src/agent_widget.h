@@ -27,6 +27,8 @@ class QNetworkReply;
 class QToolButton;
 class QVBoxLayout;
 class QDialog;
+class QAction;
+class QMenu;
 class RAgentConversationStore;
 
 struct AgentEvaluationSlotBinding
@@ -54,6 +56,8 @@ public:
                 AgentTaskRunner::EvaluationArm evaluationArm = AgentTaskRunner::EvaluationArm::Standard,
                 AgentEvaluationSlotBinding evaluationSlotBinding = {});
     ~AgentWidget() override;
+    void addWorkspaceAction(QAction *action);
+    bool prepareDiagnosticReview(const QString &question, const QJsonObject &sourceStamp);
     AgentTaskRunner *taskRunner() { return &runner; }
     void setProviderSettings(const RAgentSettings &settings);
     RAgentSettings getProviderSettings() const;
@@ -83,6 +87,8 @@ signals:
     void providerTurnTelemetry(const QJsonObject &event);
 
 private:
+    QMenu *workspaceActions = nullptr;
+    QJsonObject diagnosticReviewStamp;
     const AgentTaskRunner::AccessPolicy accessPolicy;
     const AgentTaskRunner::EvaluationArm evaluationArm;
     const AgentEvaluationSlotBinding evaluationSlotBinding;
