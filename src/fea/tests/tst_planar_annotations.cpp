@@ -82,6 +82,73 @@ private slots:
         QVERIFY(loadPixels(render(model,true),QRect(330,130,20,40)) > 0);
     }
 
+    void disconnectedFeetShowFixedSupportsButReleaseOfOneAxisDoesNot()
+    {
+        RModel model;
+        model.setNPoints(1);
+        model.setNNodes(3);
+        auto &feet = model.getPoint(0);
+        feet.getData().setVisible(true);
+        feet.removeAllEnvironmentConditions();
+        for (uint i = 0; i < 3; ++i)
+        {
+            model.setNode(i,RNode(-2.2 + 2.1*i,0,0));
+            RElement node(R_ELEMENT_POINT);
+            node.setNodeId(0,i);
+            model.addElement(node,true,0);
+        }
+        RBoundaryCondition bc(R_BOUNDARY_CONDITION_DISPLACEMENT);
+        for (uint i = 0; i < bc.size(); ++i)
+        {
+            bc.getComponent(i).setEnabled(true);
+            bc.getComponent(i).add(0,0);
+        }
+        feet.addBoundaryCondition(bc);
+        const auto fixed = render(model);
+        // A grounded support has hatching below each foot (screen Y grows down).
+        const auto hasHatch = [](const QImage &image,int x) {
+            for (int y = 153; y <= 156; ++y)
+                for (int dx = -7; dx <= 7; ++dx)
+                {
+                    const QColor color = image.pixelColor(x+dx,y);
+                    if (color.blue()>145 && color.red()<80 && color.green()<135) return true;
+                }
+            return false;
+        };
+        for (int x : {120,330,540}) QVERIFY(hasHatch(fixed,x));
+        bc.getComponent(bc.findComponentPosition(R_VARIABLE_DISPLACEMENT_X)).setEnabled(false);
+        feet.addBoundaryCondition(bc);
+        QVERIFY(!hasHatch(render(model),120));
+    }
+
+    void gravityOnSeparatedPointsIsAnchoredToAMember()
+    {
+        RModel model;
+        model.setNPoints(1);
+        model.setNNodes(2);
+        auto &group = model.getPoint(0);
+        group.getData().setVisible(true);
+        group.removeAllEnvironmentConditions();
+        for (uint i = 0; i < 2; ++i)
+        {
+            model.setNode(i,RNode(-1.8+3.6*i,0,0));
+            RElement node(R_ELEMENT_POINT);
+            node.setNodeId(0,i);
+            model.addElement(node,true,0);
+        }
+        REnvironmentCondition gravity(R_ENVIRONMENT_CONDITION_G_ACCELERATION);
+        for (uint i = 0; i < gravity.size(); ++i)
+        {
+            auto &component = gravity.getComponent(i);
+            component.add(0,component.getType()==R_VARIABLE_G_ACCELERATION_Y ? -9.81 : 0);
+        }
+        group.addEnvironmentCondition(gravity);
+        const auto image = render(model);
+        const QColor shaft = image.pixelColor(160,130);
+        QVERIFY(shaft.red()>100 && shaft.green()<175 && shaft.blue()<110);
+        QCOMPARE(image.pixelColor(340,140),QColor(Qt::white));
+    }
+
     void emptyModelLeavesCanvasClear()
     {
         const QImage image = render(RModel());

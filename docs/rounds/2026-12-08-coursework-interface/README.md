@@ -42,6 +42,15 @@
 3. 点 **Study → Check and solve**，查看预检并在原生确认窗点 **Start solver**；若要求存盘，选择本次练习目录。完成后打开 **Results → Contours** 看位移或应力。位移模值和竖向位移是不同字段，选孔指标使用梁顶的 `−Uy`。试样 A 的粗网格参考值为 0.945942 mm。
 4. **Study → Residual diagnostics** 查看对应文档和修订的作业、残差历史及失败原因。**Results → Reliability** 核对可用的验证量。带恢复信息的作业可以打开修复预览，检查后重新运行。课堂无孔网格的实际竖向支反力为 1203.000000 N，等于 840 N 机柜荷载加 363 N 自重。验算用支座节点内力减去分配到支座节点的外载。正式细网格的梁顶位移单独用于孔位比较。
 
+## 在旧 walkthrough 里核对柱脚和重力
+
+原生草图生成的框架可按三条柱脚线选取。导入的 walkthrough 把三处柱底的 51 个支座节点合成了一个点组，梁、柱连续体则是另一个面组。打开完成版 `practice-ready.rbm` 或启动器里的 `01-frame-141.rbm`，按下列顺序检查。
+
+1. **检查固支。** 点 **Physics → Boundary conditions**。展开左树 **Points**，直接点 **Clamped feet (y = 0)** 的文字。也可在画布把 **Auto pick** 切到 **Points**，单击任一柱脚底部的节点。点右栏已有勾选的 **Displacement** 文字，下方 **Applied to** 应显示该点组，X、Y、Z 均勾选且为 0 m。打开 **Viewport annotations** 可看蓝色固支符号。[柱脚实拍](../../../artifacts/walkthrough-supports-20261208/gui/01-ready-clamped-feet-xyz.png)
+2. **检查自重。** 点 **Physics → Environment**，展开左树 **Surfaces**，单击 **Double-span frame, TRI2 continuum** 的文字，再点右栏 **Gravitational acceleration**。X、Y、Z 应为 **(0, −9.81, 0) m/s²**。只选该面即可读取整个框架的重力。面上的位移条件只启用 Z，用于平面模型。[框架面实拍](../../../artifacts/walkthrough-supports-20261208/gui/02-ready-frame-gravity.png)
+3. **比较柱脚点组。** 保持在 **Environment**，单击 **Clamped feet (y = 0)** 并读取同一行。点组保存的环境加速度是 **(0, 0, −9.80665) m/s²**。这个点组体积为零，也没有附加重量；这些点贡献约束，框架的结构自重由面组产生。[点组实拍](../../../artifacts/walkthrough-supports-20261208/gui/03-ready-feet-gravity-default.png)
+4. **补齐练习起点。** `practice-start.rbm` 对应启动器里的 `02-assign-conditions.rbm`。这里柱脚的 **Displacement** 尚未勾选，框架面重力是 **(0, 0, 0)**。选上述点组，必要时勾 **Show available conditions**，勾 **Displacement** 并启用 X、Y、Z，三项均填 0。随后单选框架面，在 **Environment** 中把重力 Y 改为 **−9.81**，按 Enter，另存练习副本。[起点的柱脚](../../../artifacts/walkthrough-supports-20261208/gui/05-start-clamped-feet-before.png) · [起点的面重力](../../../artifacts/walkthrough-supports-20261208/gui/06-start-frame-gravity-before.png)
+
 ## 在五阶段导航中演示扩展功能
 
 - **Mesh → Adaptive refinement**。打开启动器打印的已求解三节点孔板 `region-solve-final/solve-00000.rbm`，再开加密窗口。设百分比目标，点 **Start adaptive**。检查每轮网格、指标和停止原因，最后确认选用哪一版。受力失衡指标用于定位细化区。该路径支持指定范围内的静力线弹性 TRI1 网格。

@@ -47,6 +47,7 @@
 #include "action.h"
 #include "bc_manager_tree.h"
 #include "bc_tree.h"
+#include "ec_tree.h"
 #include "coursework_study_widget.h"
 #include "series_plot_widget.h"
 #include "model_command_host.h"
@@ -360,6 +361,77 @@ private slots:
         environmentRows = environment->findItems(REnvironmentCondition::getName(R_ENVIRONMENT_CONDITION_G_ACCELERATION),Qt::MatchExactly);
         environmentRows.first()->setCheckState(0,Qt::Checked);
         QVERIFY(session->getModel(0).getLine(0).hasEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION));
+    }
+
+    void environmentInspectorIdentifiesValueSourceAndEditTargets()
+    {
+        auto *session = Application::instance()->getSession();
+        Model model;
+        model.setName("Gravity scope");
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        model.setNSurfaces(1);
+        model.setNVolumes(1);
+        model.getSurface(0).setName("Outer shell");
+        model.getVolume(0).setName("Solid core");
+        REnvironmentCondition gravity(R_ENVIRONMENT_CONDITION_G_ACCELERATION);
+        const uint x = gravity.findComponentPosition(R_VARIABLE_G_ACCELERATION_X);
+        QVERIFY(x != RConstants::eod);
+        gravity.getComponent(x).add(0,1.25);
+        model.getSurface(0).addEnvironmentCondition(gravity);
+        gravity.getComponent(x).add(0,2.5);
+        const uint y = gravity.findComponentPosition(R_VARIABLE_G_ACCELERATION_Y);
+        QVERIFY(y != RConstants::eod);
+        gravity.getComponent(y).setEnabled(false);
+        model.getVolume(0).addEnvironmentCondition(gravity);
+        session->addModel(model);
+        session->setEntitySelected(0,R_ENTITY_GROUP_SURFACE,0,true);
+        session->setEntitySelected(0,R_ENTITY_GROUP_VOLUME,0,true);
+        auto *editor = Application::instance()->getMainWindow()->findChild<ECTree *>();
+        QVERIFY(editor);
+        editor->onEcSelected(R_ENVIRONMENT_CONDITION_G_ACCELERATION,true);
+        auto *hint = qobject_cast<QLabel *>(editor->itemWidget(editor->topLevelItem(0),0));
+        QVERIFY(hint);
+        const QStringList lines = hint->text().split('\n');
+        QCOMPARE(lines.size(),2);
+        QVERIFY(lines[0].contains("surface group \"Outer shell\""));
+        QVERIFY(!lines[0].contains("Solid core"));
+        QVERIFY(lines[1].contains("surface group \"Outer shell\""));
+        QVERIFY(lines[1].contains("volume group \"Solid core\""));
+        QVERIFY(lines[1].contains("Selected with this condition"));
+        for (const QString &axis : {QString("X"),QString("Y"),QString("Z")})
+        {
+            const auto rows = editor->findItems(axis,Qt::MatchExactly);
+            QCOMPARE(rows.size(),1);
+            QVERIFY(rows.first()->toolTip(0).contains(axis));
+            QVERIFY(rows.first()->toolTip(0).size() > axis.size());
+        }
+        auto *numeric = editor->itemWidget(editor->findItems("X",Qt::MatchExactly).first(),1)->findChild<QLineEdit *>();
+        QVERIFY(numeric);
+        QCOMPARE(QLocale().toDouble(numeric->text()),1.25);
+        QVERIFY(numeric->accessibleName().contains("Gravitational"));
+        QTRY_VERIFY(session->canMutateDocument(0));
+        numeric->setText("3.75");
+        numeric->setModified(true);
+        QVERIFY(QMetaObject::invokeMethod(numeric,"editingFinished",Qt::DirectConnection));
+        QCOMPARE(session->getModel(0).getSurface(0).getEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION).getComponent(x).getValue(0),3.75);
+        QCOMPARE(session->getModel(0).getVolume(0).getEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION).getComponent(x).getValue(0),3.75);
+        editor->onEcSelected(R_ENVIRONMENT_CONDITION_G_ACCELERATION,true);
+        auto *editY = editor->itemWidget(editor->findItems("Y",Qt::MatchExactly).first(),1)->findChild<QLineEdit *>();
+        QVERIFY(editY);
+        editY->setText("-9.81");
+        editY->setModified(true);
+        QVERIFY(QMetaObject::invokeMethod(editY,"editingFinished",Qt::DirectConnection));
+        QCOMPARE(session->getModel(0).getSurface(0).getEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION).getComponent(y).getValue(0),-9.81);
+        const auto &disabledY = session->getModel(0).getVolume(0).getEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION).getComponent(y);
+        QVERIFY(!disabledY.getEnabled());
+        QCOMPARE(disabledY.getValue(0),0.);
+        session->setEntitySelected(0,R_ENTITY_GROUP_SURFACE,0,false);
+        editor->onEcSelected(R_ENVIRONMENT_CONDITION_G_ACCELERATION,true);
+        hint = qobject_cast<QLabel *>(editor->itemWidget(editor->topLevelItem(0),0));
+        QVERIFY(hint && hint->text().startsWith("Values from: volume group \"Solid core\""));
+        QVERIFY(!hint->text().contains("Outer shell"));
+        editor->onEcSelected(R_ENVIRONMENT_CONDITION_G_ACCELERATION,false);
+        QCOMPARE(editor->topLevelItemCount(),0);
     }
 
     void materialImportKeepsAssignedProperties_data()

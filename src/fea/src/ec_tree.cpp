@@ -1,5 +1,6 @@
 #include <QHeaderView>
 #include <QLayout>
+#include <QLabel>
 #include <QSet>
 
 #include "application.h"
@@ -72,13 +73,52 @@ void ECTree::populate()
     const auto ids = targets(session,type);
     QMap<uint,QString> documents;
     for (const auto &id : ids) documents.insert(id.getMid(),session.modelCommandStamp(id.getMid()).first);
+    if (!ids.isEmpty())
+    {
+        QStringList scope;
+        for (const auto &id : ids)
+        {
+            const auto &model = session.getModel(id.getMid());
+            const auto *group = model.getElementGroupPtr(model.getElementGroupID(id.getType(),id.getEid()));
+            QString name = tr("%1 group \"%2\"").arg(REntityGroup::getTypeName(id.getType()),group->getName());
+            if (documents.size() > 1) name += tr(" (%1)").arg(model.getName());
+            scope.append(name);
+        }
+        auto *item = new QTreeWidgetItem(this);
+        item->setFirstColumnSpanned(true);
+        QString summary = tr("Values from: %1").arg(scope.first());
+        if (scope.size() > 1)
+            summary += scope.size() <= 3 ? tr("\nSelected with this condition: %1").arg(scope.join(", "))
+                                         : tr("\n%1 selected groups have this condition.").arg(scope.size());
+        auto *hint = new QLabel(summary,this);
+        hint->setObjectName("environmentConditionScopeHint");
+        hint->setTextFormat(Qt::PlainText);
+        hint->setWordWrap(true);
+        hint->setContentsMargins(3,4,3,4);
+        hint->setToolTip(QStringLiteral("<p>") + scope.join("\n").toHtmlEscaped().replace('\n',QStringLiteral("<br>")) +
+                         QStringLiteral("</p><p>") + tr("An edit changes the enabled, single-value components in these groups.").toHtmlEscaped() +
+                         QStringLiteral("</p>"));
+        this->setItemWidget(item,0,hint);
+    }
     for (uint i = 0; i < this->ec.size(); ++i)
     {
         const auto &component = this->ec.getComponent(i);
         auto *item = new QTreeWidgetItem(this);
         item->setText(0,component.getName());
+        if (type == R_ENVIRONMENT_CONDITION_G_ACCELERATION)
+        {
+            switch (component.getType())
+            {
+                case R_VARIABLE_G_ACCELERATION_X: item->setText(0,tr("X")); break;
+                case R_VARIABLE_G_ACCELERATION_Y: item->setText(0,tr("Y")); break;
+                case R_VARIABLE_G_ACCELERATION_Z: item->setText(0,tr("Z")); break;
+                default: break;
+            }
+        }
+        item->setToolTip(0,component.getName());
         item->setText(2,component.getUnits());
         auto *edit = new VariableValueEdit(component.getType());
+        edit->setToolTip(component.getName());
         edit->layout()->setContentsMargins(0,2,0,2);
         edit->setMinimumWidth(0);
         if (!component.empty()) edit->setValue(component.getValue(0));

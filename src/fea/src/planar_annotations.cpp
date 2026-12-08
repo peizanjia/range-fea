@@ -5,6 +5,7 @@
 #include <QPainter>
 #include <QSet>
 #include <QMap>
+#include <QRegion>
 #include <QStringList>
 #include <rml_model.h>
 
@@ -100,6 +101,38 @@ QString values(const RCondition &condition)
         list << name + "=" + QString::number(c.getValue(0),'g',4) + " " + c.getUnits();
     }
     return list.join(", ");
+}
+
+bool fixesAllTranslations(const RBoundaryCondition &bc)
+{
+    if (bc.getType() != R_BOUNDARY_CONDITION_DISPLACEMENT) return false;
+    for (auto variable : {R_VARIABLE_DISPLACEMENT_X,R_VARIABLE_DISPLACEMENT_Y,R_VARIABLE_DISPLACEMENT_Z})
+    {
+        const uint index = bc.findComponentPosition(variable);
+        if (index == RConstants::eod) return false;
+        const auto &component = bc.getComponent(index);
+        if (!component.getEnabled() || component.empty()) return false;
+        for (uint i = 0; i < component.size(); ++i)
+            if (component.getValue(i) != 0) return false;
+    }
+    return true;
+}
+
+QString gravityLabel(const REnvironmentCondition &gravity, REntityGroupType groupType)
+{
+    QStringList components;
+    for (auto variable : {R_VARIABLE_G_ACCELERATION_X,R_VARIABLE_G_ACCELERATION_Y,R_VARIABLE_G_ACCELERATION_Z})
+    {
+        const uint index = gravity.findComponentPosition(variable);
+        QString value = QStringLiteral("—");
+        if (index != RConstants::eod)
+        {
+            const auto &component = gravity.getComponent(index);
+            if (component.getEnabled() && !component.empty()) value = QString::number(component.getValue(0),'g',8);
+        }
+        components << value;
+    }
+    return QObject::tr("%1 g (X,Y,Z) = (%2) m/s²").arg(REntityGroup::getTypeName(groupType),components.join(", "));
 }
 
 struct Sample
@@ -236,15 +269,15 @@ void glyph(QPainter &painter, QPointF p, const RCondition &condition, const QTra
 }
 
 bool label(QPainter &painter, QPointF anchor, const QString &text, const QColor &color,
-           const QRectF &viewport, QVector<QRectF> &occupied)
+           const QRectF &viewport, QVector<QRectF> &occupied, const QRegion &supportMarks)
 {
     if (occupied.size() >= 48) return false;
     const QString shortText = painter.fontMetrics().elidedText(text,Qt::ElideRight,290);
     const QSizeF size(painter.fontMetrics().horizontalAdvance(shortText)+12,painter.fontMetrics().height()+6);
-    for (const auto offset : {QPointF(12,-25),QPointF(12,12),QPointF(-size.width()-12,-25),QPointF(12,36)})
+    for (const auto offset : {QPointF(12,-25),QPointF(12,12),QPointF(-size.width()-12,-25),QPointF(-size.width()-12,12),QPointF(12,36),QPointF(-size.width()-12,36)})
     {
         const QRectF rect(anchor+offset,size);
-        if (!viewport.adjusted(5,5,-5,-5).contains(rect)) continue;
+        if (!viewport.adjusted(5,5,-5,-5).contains(rect) || supportMarks.intersects(rect.toAlignedRect())) continue;
         bool intersects = false;
         for (const auto &previous : occupied) if (previous.adjusted(-3,-3,3,3).intersects(rect)) { intersects = true; break; }
         if (intersects) continue;
@@ -274,6 +307,8 @@ void PlanarAnnotations::paint(QPainter &painter, const RModel &model, const QTra
     const QStringList categoryNames{QObject::tr("Material"),QObject::tr("Support / prescribed displacement"),QObject::tr("Load / other BC"),QObject::tr("Initial condition"),QObject::tr("Environment condition")};
     const QColor colors[]{materialColor,supportColor,loadColor,initialColor,environmentColor};
     QSet<int> categories;
+    QVector<QPointF> fixedSymbols;
+    QRegion supportMarks;
     for (uint gid = 0; gid < model.getNElementGroups(); ++gid)
     {
         const auto *group = model.getElementGroupPtr(gid);
@@ -284,6 +319,18 @@ void PlanarAnnotations::paint(QPainter &painter, const RModel &model, const QTra
             const auto &bc = group->getBoundaryCondition(i);
             if (!hasEnabled(bc)) continue;
             const auto type = bc.getType();
+            if (fixesAllTranslations(bc))
+            {
+                for (const auto &sample : samples(model,*group,worldToScreen,viewport))
+                {
+                    if (fixedSymbols.size() >= 160) break;
+                    if (std::any_of(fixedSymbols.cbegin(),fixedSymbols.cend(),[&](const QPointF &p) {
+                            return QLineF(p,sample.position).length() < 28;
+                        })) continue;
+                    fixedSymbols.append(sample.position);
+                    supportMarks += QRectF(sample.position-QPointF(10,1),QSizeF(20,19)).toAlignedRect();
+                }
+            }
             categories.insert(type == R_BOUNDARY_CONDITION_DISPLACEMENT || type == R_BOUNDARY_CONDITION_DISPLACEMENT_NORMAL
                 || type == R_BOUNDARY_CONDITION_DISPLACEMENT_ROLLER || type == R_BOUNDARY_CONDITION_ROTATION ? 1 : 2);
         }
@@ -319,6 +366,16 @@ void PlanarAnnotations::paint(QPainter &painter, const RModel &model, const QTra
     }
     QSet<QString> labelKeys;
     QMap<int,QVector<QPointF>> conditionPoints;
+    // Label separate feet even if a single point set carries their condition.
+    QVector<QPointF> fixedLabels;
+    for (const auto &p : fixedSymbols)
+    {
+        if (std::any_of(fixedLabels.cbegin(),fixedLabels.cend(),[&](const QPointF &previous) {
+                return QLineF(previous,p).length() < 150;
+            })) continue;
+        if (label(painter,p,QObject::tr("Fixed: Ux=Uy=Uz=0 m"),supportColor,viewport,occupied,supportMarks))
+            fixedLabels.append(p);
+    }
     const auto spaced = [](const QPointF &p, QVector<QPointF> &positions, qreal spacing = 28) {
         if (positions.size() >= 160) return false;
         for (const auto &previous : positions) if (QLineF(p,previous).length() < spacing) return false;
@@ -334,14 +391,16 @@ void PlanarAnnotations::paint(QPainter &painter, const RModel &model, const QTra
         QPointF center;
         for (const auto &p : points) center += p.position;
         center /= points.size();
+        const auto groupType = model.getEntityGroupType(gid,true);
         const QString materialKey = "M: "+group->getMaterial().getName();
         if (!group->getMaterial().getName().isEmpty() && !labelKeys.contains(materialKey)
-            && label(painter,center,materialKey,materialColor,viewport,occupied)) labelKeys.insert(materialKey);
+            && label(painter,center,materialKey,materialColor,viewport,occupied,supportMarks)) labelKeys.insert(materialKey);
         for (uint i = 0; i < group->getNBoundaryConditions(); ++i)
         {
             const auto &bc = group->getBoundaryCondition(i);
             if (!hasEnabled(bc)) continue;
             const auto type = bc.getType();
+            if (fixesAllTranslations(bc)) continue;
             const bool constraint = type == R_BOUNDARY_CONDITION_DISPLACEMENT || type == R_BOUNDARY_CONDITION_DISPLACEMENT_NORMAL
                 || type == R_BOUNDARY_CONDITION_DISPLACEMENT_ROLLER || type == R_BOUNDARY_CONDITION_ROTATION;
             const QColor color = constraint ? supportColor : loadColor;
@@ -366,7 +425,7 @@ void PlanarAnnotations::paint(QPainter &painter, const RModel &model, const QTra
                 + (lineGroup && type == R_BOUNDARY_CONDITION_DISPLACEMENT_ROLLER ? QObject::tr(" (transverse hold; tangent free)") : QString())
                 + ": " + values(displayed)
                 + (missingDirection ? QObject::tr(" (direction unavailable)") : QString());
-            if (!labelKeys.contains(key) && label(painter,points.first().position,key,color,viewport,occupied)) labelKeys.insert(key);
+            if (!labelKeys.contains(key) && label(painter,points.first().position,key,color,viewport,occupied,supportMarks)) labelKeys.insert(key);
         }
         for (uint i = 0; i < group->getNInitialConditions(); ++i)
         {
@@ -376,18 +435,32 @@ void PlanarAnnotations::paint(QPainter &painter, const RModel &model, const QTra
             if (spaced(center,conditionPoints[1000+int(ic.getType())],64))
                 glyph(painter,center,ic,worldToScreen,false,false);
             const QString key = "IC "+RInitialCondition::getName(ic.getType())+": "+values(ic);
-            if (!labelKeys.contains(key) && label(painter,center,key,initialColor,viewport,occupied)) labelKeys.insert(key);
+            if (!labelKeys.contains(key) && label(painter,center,key,initialColor,viewport,occupied,supportMarks)) labelKeys.insert(key);
         }
         for (uint i = 0; i < group->getNEnvironmentConditions(); ++i)
         {
             const auto &ec = group->getEnvironmentCondition(i);
             if (!hasEnabled(ec)) continue;
+            const bool isGravity = ec.getType() == R_ENVIRONMENT_CONDITION_G_ACCELERATION;
+            QPointF anchor = center+QPointF(0,18);
+            if (isGravity)
+            {
+                // An average of support nodes can lie in an empty bay. Anchor
+                // the field to an actual element of the applicable group.
+                const auto nearest = std::min_element(points.cbegin(),points.cend(),[&](const Sample &a, const Sample &b) {
+                    return QLineF(a.position,center).length() < QLineF(b.position,center).length();
+                });
+                anchor = nearest->position;
+            }
             painter.setPen(QPen(environmentColor,1.8)); painter.setBrush(Qt::NoBrush);
-            if (spaced(center+QPointF(0,18),conditionPoints[2000+int(ec.getType())],64))
-                glyph(painter,center+QPointF(0,18),ec,worldToScreen,false,false);
-            const QString key = "EC "+REnvironmentCondition::getName(ec.getType())+": "+values(ec);
-            if (!labelKeys.contains(key) && label(painter,center+QPointF(0,18),key,environmentColor,viewport,occupied)) labelKeys.insert(key);
+            if (spaced(anchor,conditionPoints[2000+int(ec.getType())],64))
+                glyph(painter,anchor,ec,worldToScreen,false,false);
+            const QString key = isGravity ? gravityLabel(ec,groupType) : "EC "+REnvironmentCondition::getName(ec.getType())+": "+values(ec);
+            if (!labelKeys.contains(key) && label(painter,anchor,key,environmentColor,viewport,occupied,supportMarks)) labelKeys.insert(key);
         }
     }
+    painter.setPen(QPen(supportColor,2));
+    painter.setBrush(Qt::NoBrush);
+    for (const auto &p : fixedSymbols) support(painter,p,QPointF(0,1),false);
     painter.restore();
 }
