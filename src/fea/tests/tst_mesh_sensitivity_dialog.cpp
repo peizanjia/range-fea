@@ -18,6 +18,7 @@
 #include <cmath>
 #include <array>
 #include <map>
+#include <limits>
 #include <set>
 #include <rbl_error.h>
 #include <rsolver.h>
@@ -267,6 +268,80 @@ std::array<double, 3> boundaryResultant(const RModel &model)
         }
     }
     return result;
+}
+
+QJsonArray namedCourseGroups(const RModel &model)
+{
+    QJsonArray rows;
+    const auto bounds = [&](const RElementGroup &group) {
+        double xmin = std::numeric_limits<double>::max(), ymin = xmin, xmax = -xmin, ymax = -xmin;
+        for (uint i = 0; i < group.size(); ++i)
+        {
+            const auto &cell = model.getElement(group.get(i));
+            for (uint n = 0; n < cell.size(); ++n)
+            {
+                const auto &p = model.getNode(cell.getNodeId(n));
+                xmin = std::min(xmin, p.getX()); xmax = std::max(xmax, p.getX());
+                ymin = std::min(ymin, p.getY()); ymax = std::max(ymax, p.getY());
+            }
+        }
+        return QJsonArray{xmin, ymin, xmax, ymax};
+    };
+    for (uint g = 0; g < model.getNLines(); ++g)
+    {
+        const auto &line = model.getLine(g);
+        const bool foot = line.getName().startsWith("Foot ");
+        const bool cabinet = line.getName().startsWith("Cabinet ");
+        if (!foot && !cabinet && !line.hasCadCircle()) continue;
+        QJsonObject row{{"kind", foot ? "foot" : cabinet ? "cabinet" : "circle"},
+            {"name", line.getName()}, {"physicalId", int(line.getPhysicalId())},
+            {"elements", int(line.size())}, {"boundsM", bounds(line)}};
+        if (foot)
+        {
+            bool clamped = line.hasBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT);
+            if (clamped)
+            {
+                const auto &bc = line.getBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT);
+                for (auto type : {R_VARIABLE_DISPLACEMENT_X, R_VARIABLE_DISPLACEMENT_Y, R_VARIABLE_DISPLACEMENT_Z})
+                {
+                    const auto &c = bc.getComponent(bc.findComponentPosition(type));
+                    clamped = clamped && c.getEnabled() && c.getValue(0) == 0;
+                }
+            }
+            row.insert("xyzClamped", clamped);
+        }
+        if (cabinet)
+        {
+            double fy = 0;
+            if (line.hasBoundaryCondition(R_BOUNDARY_CONDITION_FORCE))
+            {
+                const auto &bc = line.getBoundaryCondition(R_BOUNDARY_CONDITION_FORCE);
+                const auto &c = bc.getComponent(bc.findComponentPosition(R_VARIABLE_FORCE_Y));
+                if (c.getEnabled()) fy = line.size() * c.getValue(0);
+            }
+            row.insert("forceY_N", fy);
+        }
+        if (line.hasCadCircle())
+        {
+            const auto &c = line.getCadCircleCenter();
+            row.insert("cadCircle", QJsonArray{c[0], c[1], c[2], line.getCadCircleRadius()});
+        }
+        rows.append(row);
+    }
+    for (uint g = 0; g < model.getNSurfaces(); ++g)
+    {
+        const auto &surface = model.getSurface(g);
+        const auto &material = surface.getMaterial();
+        const auto property = [&](RMaterialProperty::Type type) { return material.get(material.findPosition(type)).getValue(0); };
+        const auto &gravity = surface.getEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION);
+        rows.append(QJsonObject{{"kind", "surface"}, {"name", surface.getName()},
+            {"physicalId", int(surface.getPhysicalId())}, {"elements", int(surface.size())}, {"boundsM", bounds(surface)},
+            {"material", material.getName()}, {"modulusPa", property(RMaterialProperty::ModulusOfElasiticity)},
+            {"poissonRatio", property(RMaterialProperty::PoissonRatio)}, {"densityKgM3", property(RMaterialProperty::Density)},
+            {"thicknessM", surface.getThickness()},
+            {"gravityY_Ms2", gravity.getComponent(gravity.findComponentPosition(R_VARIABLE_G_ACCELERATION_Y)).getValue(0)}});
+    }
+    return rows;
 }
 
 QJsonObject readJson(const QString &path)
@@ -969,6 +1044,8 @@ private slots:
         RModel source;
         source.read(path);
         source.removeAllVariables();
+        const QJsonArray originalGroups = namedCourseGroups(source);
+        QCOMPARE(originalGroups.size(), 10); // three feet, four cabinets, two circles, one material surface
         const auto &cg = source.getMatrixSolverConf(RMatrixSolverConf::CG);
         qInfo() << "Saved GUI source CG outer iterations" << cg.getNOuterIterations()
                 << "tolerance" << cg.getSolverCvgValue();
@@ -1010,6 +1087,7 @@ private slots:
         QVERIFY(attempts.size() <= MeshSensitivityDialog::maximumAttempts);
         QCOMPARE(receipt.value("levels").toArray().size(), attempts.size());
         QVERIFY(adaptive.value("estimates").toArray().size() >= 2);
+        QJsonArray groupLevels;
         for (qsizetype i = 0; i < attempts.size(); ++i)
         {
             const auto attempt = attempts[i].toObject();
@@ -1018,6 +1096,30 @@ private slots:
             RModel solved;
             solved.read(directory + "/" + attempt.value("directory").toString() + "/run-00000.rbm");
             const auto metrics = courseMetrics(solved);
+            const auto groups = namedCourseGroups(solved);
+            QCOMPARE(groups.size(), originalGroups.size());
+            for (qsizetype g = 0; g < groups.size(); ++g)
+            {
+                const auto now = groups[g].toObject(), before = originalGroups[g].toObject();
+                QCOMPARE(now.value("name"), before.value("name"));
+                QCOMPARE(now.value("physicalId"), before.value("physicalId"));
+                QCOMPARE(now.value("kind"), before.value("kind"));
+                QVERIFY(now.value("elements").toInt() > 0);
+                if (now.value("kind") != "circle")
+                {
+                    const auto a = now.value("boundsM").toArray(), b = before.value("boundsM").toArray();
+                    QCOMPARE(a.size(), b.size());
+                    for (qsizetype axis = 0; axis < a.size(); ++axis)
+                        QVERIFY(std::abs(a[axis].toDouble() - b[axis].toDouble()) < 1e-12);
+                }
+                if (now.value("kind") == "foot") QVERIFY(now.value("xyzClamped").toBool());
+                if (now.value("kind") == "cabinet") QVERIFY(std::abs(now.value("forceY_N").toDouble() + 210) < 1e-8);
+                if (now.value("kind") == "circle") QCOMPARE(now.value("cadCircle"), before.value("cadCircle"));
+                if (now.value("kind") == "surface")
+                    for (const char *key : {"material", "modulusPa", "poissonRatio", "densityKgM3", "thicknessM", "gravityY_Ms2"})
+                        QCOMPARE(now.value(key), before.value(key));
+            }
+            groupLevels.append(QJsonObject{{"level", int(i)}, {"groups", groups}});
             QVERIFY(std::abs(metrics.cabinetY + 840) < 1e-8);
             QVERIFY(std::abs(metrics.reactionY + metrics.cabinetY + metrics.gravityY) < 0.02);
             QVERIFY(metrics.maximumSupportDisplacement < 1e-12);
@@ -1027,6 +1129,10 @@ private slots:
                     << "topDownMm" << metrics.topDownMm << "mDownMm" << metrics.mDownMm
                     << "gravityY_N" << metrics.gravityY << "reactionY_N" << metrics.reactionY;
         }
+        QFile groupReport(artifacts.path() + "/group-identity.json");
+        QVERIFY(groupReport.open(QIODevice::WriteOnly));
+        groupReport.write(QJsonDocument(QJsonObject{{"source", path}, {"sourceGroups", originalGroups}, {"levels", groupLevels}}).toJson());
+        groupReport.close();
         auto *preview = dialog.findChild<QWidget *>("meshSensitivityMarkingPreview");
         auto *caption = dialog.findChild<QLabel *>("meshSensitivityMarkingCaption");
         QVERIFY(preview); QVERIFY(preview->isVisible());
