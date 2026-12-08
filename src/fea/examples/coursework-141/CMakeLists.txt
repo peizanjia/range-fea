@@ -8,6 +8,7 @@ install(FILES
     models/05-adaptive-plate-solved.rbm
     models/06-fine-baseline.rbm
     models/07-fine-opened.rbm
+    models/08-gmsh-adaptive-seed-A.rbm
     DESTINATION ${demo_dir}/models COMPONENT Application)
 install(FILES adaptive/l-base.rbm adaptive/l-adaptive-2.rbm
     DESTINATION ${demo_dir}/adaptive COMPONENT Application)

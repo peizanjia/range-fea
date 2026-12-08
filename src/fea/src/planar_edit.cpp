@@ -167,6 +167,14 @@ bool selectGroups(Session &session, const QString &identity, REntityGroupType ty
 bool PlanarEdit::appendSketch(Session &session, uint modelId, const QPainterPath &region, QString *error,
                               double targetEdgeLengthM, bool quadratic)
 {
+    return appendSketch(session, modelId, region, error, targetEdgeLengthM,
+                        quadratic ? PlanarRegion::ElementFamily::Tri2 : PlanarRegion::ElementFamily::Tri1);
+}
+
+bool PlanarEdit::appendSketch(Session &session, uint modelId, const QPainterPath &region, QString *error,
+                              double targetEdgeLengthM, PlanarRegion::ElementFamily family, PlanarRegion::Backend backend,
+                              const std::vector<QRectF> &authoredCircleCuts)
+{
     try
     {
         RModel candidate;
@@ -174,7 +182,7 @@ bool PlanarEdit::appendSketch(Session &session, uint modelId, const QPainterPath
         if (!capture(session, modelId, candidate, stamp, error)) return false;
         if (!separatedFromMesh(candidate, region, error)) return false;
         const uint firstSurface = candidate.getNSurfaces();
-        if (!PlanarRegion::append(candidate, region, error, targetEdgeLengthM, quadratic)) return false;
+        if (!PlanarRegion::append(candidate, region, error, targetEdgeLengthM, family, backend, authoredCircleCuts)) return false;
         QList<uint> faces;
         for (uint i = firstSurface; i < candidate.getNSurfaces(); ++i)
             faces.append(candidate.getSurface(i).getPhysicalId());

@@ -5,6 +5,7 @@
 #include <QToolBar>
 
 #include "gl_widget.h"
+#include "planar_region.h"
 
 class PlanarCanvas;
 class QPainterPath;
@@ -22,7 +23,9 @@ class SubWindow : public QMdiSubWindow
         void createSubWindow();
         void updateViewport();
         void createPlanarCanvas();
-        void commitPlanarSketch(const QPainterPath &path, double edgeLength = 0, bool quadratic = false);
+        void commitPlanarSketch(const QPainterPath &path, double edgeLength = 0,
+                                PlanarRegion::ElementFamily family = PlanarRegion::ElementFamily::Tri1,
+                                PlanarRegion::Backend backend = PlanarRegion::Backend::Native);
         QStackedWidget *viewports;
         PlanarCanvas *canvas = nullptr;
         QToolButton *viewToggle;

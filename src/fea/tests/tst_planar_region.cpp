@@ -1,7 +1,10 @@
 #include <QtTest>
 #include <QElapsedTimer>
+#include <QTemporaryDir>
+#include <rmesh_sensitivity.h>
 #include <rml_model.h>
 #include "planar_region.h"
+#include "planar_gmsh.h"
 #include <array>
 #include <cmath>
 #include <map>
@@ -18,9 +21,11 @@ double surfaceArea(const RModel &model)
     for (uint i=0;i<model.getNElements();++i)
     {
         const auto &element=model.getElement(i);
-        if (element.getType() != R_ELEMENT_TRI1 && element.getType() != R_ELEMENT_TRI2) continue;
-        const QPointF a=point(model,element.getNodeId(0)),b=point(model,element.getNodeId(1)),c=point(model,element.getNodeId(2));
-        area+=cross(b-a,c-a)/2;
+        const bool quad=element.getType()==R_ELEMENT_QUAD1;
+        if (element.getType() != R_ELEMENT_TRI1 && element.getType() != R_ELEMENT_TRI2 && !quad) continue;
+        const QPointF a=point(model,element.getNodeId(0));
+        for (uint j=1;j<(quad ? 3u : 2u);++j)
+            area+=cross(point(model,element.getNodeId(j))-a,point(model,element.getNodeId(j+1))-a)/2;
     }
     return area;
 }
@@ -62,9 +67,11 @@ void verifyMesh(const RModel &model,const QPainterPath &region)
     for (uint i=0;i<model.getNElements();++i)
     {
         const auto &element=model.getElement(i);
-        if (element.getType() != R_ELEMENT_TRI1 && element.getType() != R_ELEMENT_TRI2) continue;
-        std::array<QPointF,3> p;
-        for (uint j=0;j<3;++j)
+        const bool quad=element.getType()==R_ELEMENT_QUAD1;
+        if (element.getType() != R_ELEMENT_TRI1 && element.getType() != R_ELEMENT_TRI2 && !quad) continue;
+        const uint count=quad ? 4 : 3;
+        std::array<QPointF,4> p;
+        for (uint j=0;j<count;++j)
         {
             p[j]=point(model,element.getNodeId(j)); surfaceNodes.insert(element.getNodeId(j));
             if (element.getType()==R_ELEMENT_TRI2)
@@ -73,16 +80,29 @@ void verifyMesh(const RModel &model,const QPainterPath &region)
                 ++edges[std::minmax(element.getNodeId(j),middle)];
                 ++edges[std::minmax(middle,element.getNodeId((j+1)%3))];
             }
-            else ++edges[std::minmax(element.getNodeId(j),element.getNodeId((j+1)%3))];
+            else ++edges[std::minmax(element.getNodeId(j),element.getNodeId((j+1)%count))];
         }
-        QVERIFY(cross(p[1]-p[0],p[2]-p[0]) > 0);
-        // Interior quadrature samples detect triangles crossing a hole or notch.
-        for (int a=1;a<7;++a) for (int b=1;a+b<8;++b)
+        if (quad)
         {
-            const QPointF sample=(p[0]*a+p[1]*b+p[2]*(8-a-b))/8;
-            QVERIFY2(classification.contains((sample-bounds.topLeft())*scale),qPrintable(QStringLiteral("Triangle %1 enters excluded region at (%2,%3); vertices (%4,%5),(%6,%7),(%8,%9)")
-                .arg(i).arg(sample.x(),0,'g',16).arg(sample.y(),0,'g',16)
-                .arg(p[0].x(),0,'g',16).arg(p[0].y(),0,'g',16).arg(p[1].x(),0,'g',16).arg(p[1].y(),0,'g',16).arg(p[2].x(),0,'g',16).arg(p[2].y(),0,'g',16)));
+            for (uint j=0;j<4;++j) QVERIFY(cross(p[(j+1)%4]-p[j],p[(j+3)%4]-p[j])>0);
+            for (int u=1;u<8;++u) for (int v=1;v<8;++v)
+            {
+                const double a=u/8.,b=v/8.;
+                const QPointF sample=(1-a)*(1-b)*p[0]+a*(1-b)*p[1]+a*b*p[2]+(1-a)*b*p[3];
+                QVERIFY2(classification.contains((sample-bounds.topLeft())*scale),"Quad enters excluded region");
+            }
+        }
+        else
+        {
+            QVERIFY(cross(p[1]-p[0],p[2]-p[0]) > 0);
+            // Interior quadrature samples detect triangles crossing a hole or notch.
+            for (int a=1;a<7;++a) for (int b=1;a+b<8;++b)
+            {
+                const QPointF sample=(p[0]*a+p[1]*b+p[2]*(8-a-b))/8;
+                QVERIFY2(classification.contains((sample-bounds.topLeft())*scale),qPrintable(QStringLiteral("Triangle %1 enters excluded region at (%2,%3); vertices (%4,%5),(%6,%7),(%8,%9)")
+                    .arg(i).arg(sample.x(),0,'g',16).arg(sample.y(),0,'g',16)
+                    .arg(p[0].x(),0,'g',16).arg(p[0].y(),0,'g',16).arg(p[1].x(),0,'g',16).arg(p[1].y(),0,'g',16).arg(p[2].x(),0,'g',16).arg(p[2].y(),0,'g',16)));
+            }
         }
     }
     QVERIFY(!surfaceNodes.empty());
@@ -114,7 +134,7 @@ void verifyMesh(const RModel &model,const QPainterPath &region)
             if (n == edge.first.first || n == edge.first.second) continue;
             const QPointF v=point(model,n)-a;
             const double t=QPointF::dotProduct(v,d)/QPointF::dotProduct(d,d);
-            QVERIFY2(!(t>1e-8 && t<1-1e-8 && std::abs(cross(d,v))<1e-10*QPointF::dotProduct(d,d)),"Hanging node on triangle edge");
+            QVERIFY2(!(t>1e-8 && t<1-1e-8 && std::abs(cross(d,v))<1e-10*QPointF::dotProduct(d,d)),"Hanging node on surface edge");
         }
     }
 }
@@ -474,6 +494,218 @@ private slots:
         QVERIFY(model.getLine(0).hasBoundaryCondition(R_BOUNDARY_CONDITION_FORCE));
         for (uint g=1;g<model.getNLines();++g) QVERIFY(!model.getLine(g).hasBoundaryCondition(R_BOUNDARY_CONDITION_FORCE));
         verifyMesh(model,region);
+    }
+    void gmshSketchBackend_data()
+    {
+        QTest::addColumn<bool>("quadratic");
+        QTest::newRow("TRI1-circle-cut")<<false;
+        QTest::newRow("TRI2-circle-cut")<<true;
+    }
+    void gmshSketchBackend()
+    {
+        QFETCH(bool,quadratic);
+        if (!PlanarGmsh::available()) QSKIP("Gmsh backend is unavailable in this build/environment");
+        QPainterPath outer,hole; outer.addRect(0,0,.1,.04);
+        const QRectF circularCut(.045,.015,.01,.01); hole.addEllipse(circularCut);
+        const QPainterPath region=PlanarRegion::subtract(outer,hole);
+        RModel model; QString error;
+        const auto family=quadratic ? PlanarRegion::ElementFamily::Tri2 : PlanarRegion::ElementFamily::Tri1;
+        QVERIFY2(PlanarRegion::append(model,region,&error,.008,family,PlanarRegion::Backend::Gmsh,{circularCut}),qPrintable(error));
+        QCOMPARE(model.getNSurfaces(),1u); QCOMPARE(model.getNLines(),5u); QCOMPARE(model.getNPoints(),4u);
+        QVERIFY(std::abs(surfaceArea(model)-(.004-std::acos(-1.)*.005*.005))<1e-6);
+        uint holeGroups=0;
+        for (uint g=0;g<model.getNLines();++g)
+        {
+            const bool opening=model.getLine(g).getName().contains("hole edge");
+            if (opening) ++holeGroups;
+            QCOMPARE(model.getLine(g).hasCadCircle(),opening && quadratic);
+            if (model.getLine(g).hasCadCircle())
+            {
+                const auto &center=model.getLine(g).getCadCircleCenter();
+                QVERIFY(std::abs(center[0]-circularCut.center().x())<1e-14);
+                QVERIFY(std::abs(center[1]-circularCut.center().y())<1e-14);
+                QCOMPARE(center[2],0.);
+                QVERIFY(std::abs(model.getLine(g).getCadCircleRadius()-.005)<1e-14);
+            }
+            for (uint e=0;e<model.getLine(g).size();++e)
+            {
+                const auto &edge=model.getElement(model.getLine(g).get(e));
+                QCOMPARE(edge.getType(),quadratic ? R_ELEMENT_TRUSS2 : R_ELEMENT_TRUSS1);
+                if (quadratic && !opening)
+                {
+                    const auto &a=model.getNode(edge.getNodeId(0)),&b=model.getNode(edge.getNodeId(1)),&mid=model.getNode(edge.getNodeId(2));
+                    QCOMPARE(mid.getX(),a.getX()/2+b.getX()/2);
+                    QCOMPARE(mid.getY(),a.getY()/2+b.getY()/2);
+                }
+                if (opening)
+                    for (uint n=0;n<edge.size();++n)
+                    {
+                        const QPointF p=point(model,edge.getNodeId(n))-circularCut.center();
+                        QVERIFY(std::abs(std::hypot(p.x(),p.y())-.005)<1e-10);
+                    }
+            }
+        }
+        QCOMPARE(holeGroups,1u);
+        verifyMesh(model,region);
+    }
+    void gmshCircularCadPersistenceAndMarkedRefinement_data()
+    {
+        QTest::addColumn<bool>("binary");
+        QTest::newRow("binary")<<true;
+        QTest::newRow("ascii")<<false;
+    }
+    void gmshCircularCadPersistenceAndMarkedRefinement()
+    {
+        QFETCH(bool,binary);
+        if (!PlanarGmsh::available()) QSKIP("Gmsh backend is unavailable in this build/environment");
+        QPainterPath outer,hole; outer.addRect(.01,.02,.1,.04);
+        const QRectF circularCut(.055,.035,.01,.01); hole.addEllipse(circularCut);
+        const QPainterPath region=PlanarRegion::subtract(outer,hole);
+        RModel original; QString error;
+        original.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        QVERIFY2(PlanarRegion::append(original,region,&error,.008,PlanarRegion::ElementFamily::Tri2,
+                                     PlanarRegion::Backend::Gmsh,{circularCut}),qPrintable(error));
+        RMaterial material(RMaterial::Solid);
+        RMaterialProperty elasticity(RMaterialProperty::ModulusOfElasiticity);
+        elasticity.add(293.15,2.1e11); material.add(elasticity);
+        RMaterialProperty poisson(RMaterialProperty::PoissonRatio);
+        poisson.add(293.15,.3); material.add(poisson);
+        RMaterialProperty density(RMaterialProperty::Density);
+        density.add(293.15,7800); material.add(density);
+        original.getSurface(0).setMaterial(material);
+        uint opening=original.getNLines();
+        for (uint g=0;g<original.getNLines();++g) if (original.getLine(g).hasCadCircle()) opening=g;
+        QVERIFY(opening<original.getNLines());
+        const uint identity=original.getLine(opening).getPhysicalId();
+        QTemporaryDir directory; QVERIFY(directory.isValid());
+        const QString path=original.write(directory.filePath("circular-cad."+RModel::getDefaultFileExtension(binary)),false);
+        RModel restored; restored.read(path);
+        QCOMPARE(restored.getLine(opening).getPhysicalId(),identity);
+        QVERIFY(restored.getLine(opening).hasCadCircle());
+        for (uint pass=0;pass<3;++pass)
+        {
+            const auto &line=restored.getLine(opening);
+            QVERIFY(line.hasCadCircle());
+            QCOMPARE(line.getPhysicalId(),identity);
+            const auto &center=line.getCadCircleCenter();
+            QVERIFY(std::abs(center[0]-circularCut.center().x())<1e-14);
+            QVERIFY(std::abs(center[1]-circularCut.center().y())<1e-14);
+            QVERIFY(std::abs(line.getCadCircleRadius()-.005)<1e-14);
+            std::set<std::pair<uint,uint>> boundaryEdges;
+            for (uint j=0;j<line.size();++j)
+            {
+                const auto &edge=restored.getElement(line.get(j));
+                QCOMPARE(edge.getType(),R_ELEMENT_TRUSS2);
+                boundaryEdges.insert(std::minmax(edge.getNodeId(0),edge.getNodeId(1)));
+                for (uint n=0;n<edge.size();++n)
+                {
+                    const QPointF delta=point(restored,edge.getNodeId(n))-circularCut.center();
+                    QVERIFY2(std::abs(std::hypot(delta.x(),delta.y())-.005)<1e-12,
+                             qPrintable(QString("Circle radius drifted after %1 marked passes").arg(pass)));
+                }
+            }
+            const QString reason=RMeshSensitivity::eligibility(restored);
+            QVERIFY2(reason.isEmpty(),qPrintable(reason));
+            if (pass==2) break;
+            std::vector<uint> marks;
+            for (uint j=0;j<restored.getSurface(0).size();++j)
+            {
+                const uint id=restored.getSurface(0).get(j); const auto &cell=restored.getElement(id);
+                for (uint side=0;side<3;++side)
+                    if (boundaryEdges.count(std::minmax(cell.getNodeId(side),cell.getNodeId((side+1)%3))))
+                    { marks.push_back(id); break; }
+            }
+            QVERIFY(!marks.empty());
+            const uint oldSize=line.size();
+            restored=RMeshSensitivity::refineMarked(restored,marks,200000);
+            QCOMPARE(restored.getLine(opening).size(),oldSize*2);
+        }
+        verifyMesh(restored,region);
+    }
+    void quadrilateralMesh_data()
+    {
+        QTest::addColumn<int>("geometry");
+        QTest::newRow("rectangle")<<0;
+        QTest::newRow("two-circular-holes")<<1;
+        QTest::newRow("concave-notch-and-island")<<2;
+        QTest::newRow("authored-collinear-boundary")<<3;
+    }
+    void quadrilateralMesh()
+    {
+        QFETCH(int,geometry);
+        QPainterPath region; region.addRect(0,0,.1,.04);
+        if (geometry==1)
+        {
+            QPainterPath holes;
+            holes.addEllipse(QPointF(.03,.02),.005,.005);
+            holes.addEllipse(QPointF(.07,.02),.005,.005);
+            region=PlanarRegion::subtract(region,holes);
+        }
+        if (geometry==2)
+        {
+            QPainterPath notch; notch.addRect(.04,.02,.06,.02);
+            region=PlanarRegion::subtract(region,notch); region.addRect(.12,0,.02,.02);
+        }
+        if (geometry==3)
+        {
+            region=QPainterPath(QPointF(0,0));
+            region.lineTo(.05,0); region.lineTo(.1,0); region.lineTo(.1,.04);
+            region.lineTo(0,.04); region.closeSubpath();
+        }
+        RModel triangle,model; QString error;
+        QVERIFY2(PlanarRegion::append(triangle,region,&error,.01),qPrintable(error));
+        QVERIFY2(PlanarRegion::append(model,region,&error,.01,PlanarRegion::ElementFamily::Quad1),qPrintable(error));
+        QCOMPARE(model.getNSurfaces(),triangle.getNSurfaces());
+        QCOMPARE(model.getNLines(),triangle.getNLines()); QCOMPARE(model.getNPoints(),triangle.getNPoints());
+        QVERIFY(std::abs(surfaceArea(model)-surfaceArea(triangle))<1e-14);
+        uint quads=0; double minimumScaledJacobian=1;
+        for (uint e=0;e<model.getNElements();++e)
+        {
+            const auto &element=model.getElement(e);
+            QVERIFY(element.getType()!=R_ELEMENT_TRI1 && element.getType()!=R_ELEMENT_TRI2);
+            if (element.getType()!=R_ELEMENT_QUAD1) continue;
+            ++quads;
+            for (uint j=0;j<4;++j)
+            {
+                const QPointF a=point(model,element.getNodeId(j));
+                const QPointF ab=point(model,element.getNodeId((j+1)%4))-a;
+                const QPointF ad=point(model,element.getNodeId((j+3)%4))-a;
+                minimumScaledJacobian=std::min(minimumScaledJacobian,cross(ab,ad)/(std::hypot(ab.x(),ab.y())*std::hypot(ad.x(),ad.y())));
+            }
+        }
+        QCOMPARE(quads,triangle.getSurface(0).size()*3+(geometry==2 ? triangle.getSurface(1).size()*3 : 0));
+        QVERIFY2(minimumScaledJacobian>.1,qPrintable(QString::number(minimumScaledJacobian)));
+        for (uint g=0;g<model.getNLines();++g)
+        {
+            QCOMPARE(model.getLine(g).getName(),triangle.getLine(g).getName());
+            QCOMPARE(model.getLine(g).size(),triangle.getLine(g).size()*2);
+        }
+        for (uint g=0;g<model.getNSurfaces();++g)
+        {
+            QCOMPARE(model.getSurface(g).getStructuralFormulation(),RElementFormulation::PlaneStress);
+            QCOMPARE(model.getSurface(g).getThickness(),.001);
+        }
+        verifyMesh(model,region);
+    }
+    void quadrilateralSizingAndAtomicFailure()
+    {
+        QPainterPath region; region.addRect(0,0,.1,.04);
+        RModel coarse,fine; QString error;
+        QVERIFY2(PlanarRegion::append(coarse,region,&error,.02,PlanarRegion::ElementFamily::Quad1),qPrintable(error));
+        QVERIFY2(PlanarRegion::append(fine,region,&error,.01,PlanarRegion::ElementFamily::Quad1),qPrintable(error));
+        QVERIFY(fine.getNNodes()>coarse.getNNodes());
+        QVERIFY(fine.getSurface(0).size()>coarse.getSurface(0).size());
+        const uint nodes=coarse.getNNodes(),elements=coarse.getNElements();
+        for (double size : {-1.,1e-300})
+        {
+            QVERIFY(!PlanarRegion::append(coarse,region,&error,size,PlanarRegion::ElementFamily::Quad1));
+            QVERIFY(!error.isEmpty()); QCOMPARE(coarse.getNNodes(),nodes); QCOMPARE(coarse.getNElements(),elements);
+        }
+        const double origin=std::ldexp(1.,52);
+        QPainterPath unrepresentable(QPointF(origin,0));
+        unrepresentable.lineTo(origin+1,1); unrepresentable.lineTo(origin,2); unrepresentable.closeSubpath();
+        QVERIFY(!PlanarRegion::append(coarse,unrepresentable,&error,5,PlanarRegion::ElementFamily::Quad1));
+        QCOMPARE(coarse.getNNodes(),nodes); QCOMPARE(coarse.getNElements(),elements);
     }
     void quadraticMeshSharesMidsideNodesAndPreservesHole()
     {

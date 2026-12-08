@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <set>
 
 #include <QComboBox>
 #include <QCryptographicHash>
@@ -18,6 +19,8 @@
 #include <QJsonDocument>
 #include <QLabel>
 #include <QPushButton>
+#include <QPainter>
+#include <QPainterPath>
 #include <QProcessEnvironment>
 #include <QSaveFile>
 #include <QTableWidget>
@@ -36,6 +39,107 @@ namespace
 constexpr int solverTimeoutMs = 120000;
 constexpr int adaptiveTotalMs = 180000;
 constexpr double adaptiveMarkingFraction = 0.5;
+
+QJsonObject meshInfo(const RModel &model)
+{
+    uint count=0; std::set<RElementType> types;
+    for (uint g=0;g<model.getNSurfaces();++g)
+        for (uint j=0;j<model.getSurface(g).size();++j)
+        {
+            ++count; types.insert(model.getElement(model.getSurface(g).get(j)).getType());
+        }
+    QString family=QStringLiteral("mixed");
+    if (types.size()==1)
+    {
+        const auto type=*types.begin();
+        family=type==R_ELEMENT_TRI1 ? QStringLiteral("TRI1") : type==R_ELEMENT_TRI2 ? QStringLiteral("TRI2")
+            : type==R_ELEMENT_QUAD1 ? QStringLiteral("QUAD1") : QStringLiteral("unsupported");
+    }
+    return {{QStringLiteral("family"),family},{QStringLiteral("surfaceCells"),int(count)}};
+}
+
+QPointF cellCenter(const RModel &model,const RElement &cell)
+{
+    const auto &origin=model.getNode(cell.getNodeId(0));
+    QPointF center(origin.getX(),origin.getY());
+    const uint count=cell.getType()==R_ELEMENT_QUAD1 ? 4 : cell.getType()==R_ELEMENT_TRI2 ? 6 : 3;
+    for (uint j=0;j<count;++j)
+    {
+        const auto &node=model.getNode(cell.getNodeId(j));
+        const double weight=cell.getType()==R_ELEMENT_TRI2 ? (j<3 ? -1.0/9 : 4.0/9) : 1.0/count;
+        center+=weight*QPointF(node.getX()-origin.getX(),node.getY()-origin.getY());
+    }
+    return center;
+}
+
+class MarkingPreview : public QWidget
+{
+public:
+    explicit MarkingPreview(QWidget *parent):QWidget(parent)
+    {
+        setObjectName(QStringLiteral("meshSensitivityMarkingPreview"));
+        setAccessibleName(tr("Marked surface cells in XY coordinates"));
+        setMinimumHeight(145);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    }
+    void setMesh(const RModel &model,const std::vector<uint> &marks,uint total)
+    {
+        background={}; highlighted={}; bounds={};
+        constexpr uint meshLimit=5000,markLimit=3000;
+        const uint stride=std::max(1u,(total+meshLimit-1)/meshLimit);
+        uint index=0; displayed=0;
+        for (uint n=0;n<model.getNNodes();++n)
+        {
+            const auto &p=model.getNode(n); const QPointF xy(p.getX(),p.getY());
+            if (n==0) bounds=QRectF(xy,QSizeF(0,0));
+            else bounds=QRectF(QPointF(std::min(bounds.left(),xy.x()),std::min(bounds.top(),xy.y())),
+                               QPointF(std::max(bounds.right(),xy.x()),std::max(bounds.bottom(),xy.y())));
+        }
+        const auto outline=[&](uint id) {
+            QPainterPath path; const auto &cell=model.getElement(id);
+            const uint count=cell.getType()==R_ELEMENT_QUAD1 ? 4 : 3;
+            const auto point=[&](uint k) { const auto &p=model.getNode(cell.getNodeId(k)); return QPointF(p.getX(),p.getY()); };
+            path.moveTo(point(0));
+            for (uint k=0;k<count;++k)
+            {
+                const auto a=point(k),b=point((k+1)%count);
+                if (cell.getType()==R_ELEMENT_TRI2) path.quadTo(2*point(3+k)-(a+b)/2,b);
+                else path.lineTo(b);
+            }
+            path.closeSubpath(); return path;
+        };
+        for (uint g=0;g<model.getNSurfaces();++g)
+            for (uint j=0;j<model.getSurface(g).size();++j)
+                if (index++%stride==0) { background.addPath(outline(model.getSurface(g).get(j))); ++displayed; }
+        const size_t markStride=std::max<size_t>(1,(marks.size()+markLimit-1)/markLimit);
+        shownMarks=0;
+        for (size_t j=0;j<marks.size();j+=markStride) { highlighted.addPath(outline(marks[j])); ++shownMarks; }
+        partial=displayed<total || shownMarks<marks.size();
+        setAccessibleDescription(tr("Marking preview: %1 of %2 mesh cells and %3 of %4 marked cells drawn. Conforming closure can refine additional cells.")
+            .arg(displayed).arg(total).arg(shownMarks).arg(qulonglong(marks.size())));
+        setToolTip(accessibleDescription()); update();
+    }
+    bool isPartial() const { return partial; }
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing);
+        const bool dark=palette().color(QPalette::Window).lightness()<128;
+        painter.fillRect(rect(),dark ? QColor("#1a1a19") : QColor("#fcfcfb"));
+        if (bounds.width()<=0 || bounds.height()<=0) return;
+        const double scale=std::min((width()-24)/bounds.width(),(height()-24)/bounds.height());
+        painter.translate(rect().center()); painter.scale(scale,-scale); painter.translate(-bounds.center());
+        QPen gray(dark ? QColor("#666666") : QColor("#b5b5b5")); gray.setWidthF(.6); gray.setCosmetic(true);
+        painter.setPen(gray); painter.drawPath(background);
+        const QColor accent(dark ? "#3987e5" : "#2a78d6"); QPen pen(accent); pen.setWidthF(1.5); pen.setCosmetic(true);
+        painter.setPen(pen); painter.setBrush(QBrush(accent,Qt::BDiagPattern)); painter.drawPath(highlighted);
+    }
+private:
+    QPainterPath background,highlighted;
+    QRectF bounds;
+    uint displayed=0,shownMarks=0;
+    bool partial=false;
+};
 
 QString digestOpenedFile(QFile &file)
 {
@@ -185,6 +289,17 @@ bool sameStaticPhysics(const RModel &input, const RModel &result)
             if (x.get(j).getType() != y.get(j).getType() || !sameTable(x.get(j), y.get(j)))
                 return false;
     }
+    if (input.getNLines() != result.getNLines()) return false;
+    for (uint i = 0; i < input.getNLines(); ++i)
+    {
+        const auto &a = input.getLine(i);
+        const auto &b = result.getLine(i);
+        if (a.hasCadCircle() != b.hasCadCircle()) return false;
+        if (!a.hasCadCircle()) continue;
+        if (!sameNumber(a.getCadCircleRadius(), b.getCadCircleRadius())) return false;
+        for (uint axis = 0; axis < 3; ++axis)
+            if (!sameNumber(a.getCadCircleCenter()[axis], b.getCadCircleCenter()[axis])) return false;
+    }
     for (uint i = 0; i < input.getNSurfaces(); ++i)
     {
         const auto &a = input.getSurface(i);
@@ -305,6 +420,14 @@ MeshSensitivityDialog::MeshSensitivityDialog(const RModel &source, QString solve
     adaptiveSummary->setWordWrap(true);
     adaptiveSummary->hide();
     layout->addWidget(adaptiveSummary);
+    adaptivePreview = new MarkingPreview(this);
+    adaptivePreview->hide();
+    adaptivePreviewCaption = new QLabel(this);
+    adaptivePreviewCaption->setObjectName(QStringLiteral("meshSensitivityMarkingCaption"));
+    adaptivePreviewCaption->setWordWrap(true);
+    adaptivePreviewCaption->hide();
+    layout->addWidget(adaptivePreview, 3);
+    layout->addWidget(adaptivePreviewCaption);
     auto *adaptiveRow = new QHBoxLayout;
     auto *adaptiveLabel = new QLabel(tr("Adaptive target"), this);
     adaptiveTolerance = new QDoubleSpinBox(this);
@@ -387,6 +510,7 @@ MeshSensitivityDialog::MeshSensitivityDialog(const RModel &source, QString solve
     }
     catch (const RError &error) { invalidReason = error.getMessage(); }
     catch (const std::exception &error) { invalidReason = errorMessage(error); }
+    refreshMeshInfo();
     refresh();
 }
 
@@ -507,6 +631,21 @@ QString MeshSensitivityDialog::statusCode() const
                                                   : QStringLiteral("above_tolerance");
 }
 
+void MeshSensitivityDialog::refreshMeshInfo()
+{
+    if (!invalidReason.isEmpty())
+    {
+        meshFamily.clear();
+        surfaceCells = 0;
+        adaptiveProblem = invalidReason;
+        return;
+    }
+    const auto info=meshInfo(current);
+    meshFamily=info.value(QStringLiteral("family")).toString();
+    surfaceCells=uint(info.value(QStringLiteral("surfaceCells")).toInt());
+    adaptiveProblem=RMeshAdaptivity::eligibility(current);
+}
+
 void MeshSensitivityDialog::refresh()
 {
     const QString state = statusCode();
@@ -534,13 +673,14 @@ void MeshSensitivityDialog::refresh()
         text += QStringLiteral("\n") + lastMessage;
     status->setText(text);
     const bool editable = !pending && !adaptiveActive && invalidReason.isEmpty() && sourceCurrent() && decision.isEmpty();
-    const QString adaptiveProblem = !sourceCurrent()
+    const QString availabilityProblem = !sourceCurrent()
         ? tr("The source model is busy or has changed. Reopen the study for the current document.")
-        : !invalidReason.isEmpty() ? invalidReason : RMeshAdaptivity::eligibility(current);
-    adaptiveAvailability->setText(adaptiveProblem.isEmpty()
-        ? tr("Uses a heuristic energy indicator for TRI3 membranes; the target is not a certified error bound.")
-        : tr("Adaptive refinement unavailable: %1").arg(adaptiveProblem));
-    adaptiveStartButton->setEnabled(editable && adaptiveProblem.isEmpty() && QFileInfo(solverPath).isExecutable());
+        : adaptiveProblem;
+    adaptiveAvailability->setText(availabilityProblem.isEmpty()
+        ? tr("%1 · %2 surface cells. The residual indicator marks cells carrying 50% of estimated error energy; conforming closure can refine more cells. The estimate is not a certified error bound.")
+            .arg(meshFamily).arg(surfaceCells)
+        : tr("Adaptive refinement unavailable: %1").arg(availabilityProblem));
+    adaptiveStartButton->setEnabled(editable && availabilityProblem.isEmpty() && QFileInfo(solverPath).isExecutable());
     adaptiveTolerance->setEnabled(editable);
     const bool automaticStudy = !adaptiveStatus.isEmpty();
     if (automaticStudy)
@@ -558,8 +698,11 @@ void MeshSensitivityDialog::refresh()
             summary += tr(" Estimated energy error: %1% · Target: %2%")
                 .arg(100.0 * latest.value(QStringLiteral("relativeError")).toDouble(), 0, 'g', 4)
                 .arg(adaptiveTolerancePercent, 0, 'g', 4);
-            if (adaptiveActive && latest.value(QStringLiteral("relativeError")).toDouble() > adaptiveTolerancePercent / 100.0)
-                summary += tr(" · Marked triangles: %1").arg(latest.value(QStringLiteral("markedCount")).toInt());
+            summary += tr(" · Marked cells: %1 / %2 (%3%) · %4")
+                .arg(latest.value(QStringLiteral("markedCount")).toInt())
+                .arg(latest.value(QStringLiteral("surfaceCells")).toInt())
+                .arg(100*latest.value(QStringLiteral("markedFraction")).toDouble(),0,'g',3)
+                .arg(latest.value(QStringLiteral("family")).toString());
             if (pending && !attempts.isEmpty())
                 summary += tr(" · Candidate elements: %1").arg(
                     attempts.last().toObject().value(QStringLiteral("candidateElements")).toInt());
@@ -571,11 +714,15 @@ void MeshSensitivityDialog::refresh()
                 locations.append(tr("(%1, %2)").arg(xy.at(0).toDouble(), 0, 'g', 4).arg(xy.at(1).toDouble(), 0, 'g', 4));
             }
             adaptiveSummary->setToolTip(locations.isEmpty() ? QString() :
-                tr("Leading marked triangle centers (m): %1").arg(locations.join(QStringLiteral(", "))));
+                tr("Leading marked cell centers (m): %1").arg(locations.join(QStringLiteral(", "))));
         }
+        summary += tr("\nLimits: %1 solves · %2 total elements · %3 s total · minimum new edge %4 m.")
+            .arg(maximumAttempts).arg(maximumElements).arg(adaptiveTotalMs/1000).arg(adaptiveMinimumEdgeM,0,'g',4);
         adaptiveSummary->setText(summary);
     }
     adaptiveSummary->setVisible(automaticStudy);
+    adaptivePreview->setVisible(automaticStudy && !adaptiveEstimates.isEmpty());
+    adaptivePreviewCaption->setVisible(automaticStudy && !adaptiveEstimates.isEmpty());
     manualControls->setVisible(!automaticStudy);
     refineButton->setVisible(!automaticStudy);
     refineButton->setEnabled(editable && !automaticStudy && budget && QFileInfo(solverPath).isExecutable());
@@ -603,6 +750,10 @@ void MeshSensitivityDialog::refresh()
     const auto previous = levels.size() > 1
         ? levels.at(levels.size()-2).toObject().value(QStringLiteral("points")).toArray() : QJsonArray();
     table->setRowCount(int(values.size()));
+    table->setMaximumHeight(automaticStudy
+        ? table->horizontalHeader()->height() + table->verticalHeader()->defaultSectionSize()
+            * std::clamp(table->rowCount(), 1, 4) + 2 * table->frameWidth() + 8
+        : QWIDGETSIZE_MAX);
     if (table->currentRow() < 0 && !values.isEmpty()) table->selectRow(0);
     const auto pairText = [this](const QJsonObject &v) {
         return tr("%1 / %2").arg(component(v, "uxMm"), 0, 'g', 7).arg(component(v, "uyMm"), 0, 'g', 7);
@@ -632,6 +783,8 @@ QJsonObject MeshSensitivityDialog::evidence(const QString &state) const
                      {QStringLiteral("toleranceMm"), tolerance->value()},
                      {QStringLiteral("method"), QStringLiteral("nested h-refinement, fixed XY displacement probes")},
                      {QStringLiteral("levels"), levels},
+                     {QStringLiteral("family"), meshFamily},
+                     {QStringLiteral("surfaceCells"), int(surfaceCells)},
                      {QStringLiteral("baselineProof"), baselineProof},
                      {QStringLiteral("attempts"), attempts},
                      {QStringLiteral("maximumAttempts"), maximumAttempts},
@@ -667,9 +820,10 @@ void MeshSensitivityDialog::appendLevel(const QJsonArray &values, const QString 
     if (values.isEmpty() || (!levels.isEmpty() &&
         levels.first().toObject().value(QStringLiteral("points")).toArray().size() != values.size()))
         throw std::runtime_error("The fixed displacement probes could not all be read.");
-    QJsonObject level{{QStringLiteral("nodes"), int(current.getNNodes())},
-                      {QStringLiteral("elements"), int(current.getNElements())},
-                      {QStringLiteral("points"), values}};
+    QJsonObject level=meshInfo(current);
+    level.insert(QStringLiteral("nodes"), int(current.getNNodes()));
+    level.insert(QStringLiteral("elements"), int(current.getNElements()));
+    level.insert(QStringLiteral("points"), values);
     if (!fileName.isEmpty())
     {
         const QFileInfo file(fileName);
@@ -713,7 +867,7 @@ bool MeshSensitivityDialog::startAdaptive(double tolerancePercent)
     if (isRunning() || !decision.isEmpty() ||
         !sourceCurrent() || !std::isfinite(tolerancePercent) || tolerancePercent <= 0 || tolerancePercent > 100)
         return false;
-    const QString problem = invalidReason.isEmpty() ? RMeshAdaptivity::eligibility(current) : invalidReason;
+    const QString problem = adaptiveProblem;
     if (!problem.isEmpty())
     {
         lastMessage = problem;
@@ -770,16 +924,14 @@ void MeshSensitivityDialog::advanceAdaptive()
             {
                 const uint id = estimate.markedElements[i];
                 const auto &cell = current.getElement(id);
-                double x = 0.0, y = 0.0;
-                for (uint j = 0; j < 3; ++j)
-                {
-                    const auto &node = current.getNode(cell.getNodeId(j));
-                    x += node.getX() / 3.0;
-                    y += node.getY() / 3.0;
-                }
+                const auto center=cellCenter(current,cell);
                 leadingCells.append(QJsonObject{{QStringLiteral("elementPhysicalId"), double(current.getElementPhysicalId(id))},
-                                               {QStringLiteral("centerM"), QJsonArray{x,y}}});
+                                               {QStringLiteral("centerM"), QJsonArray{center.x(),center.y()}}});
             }
+            static_cast<MarkingPreview *>(adaptivePreview)->setMesh(current,estimate.markedElements,surfaceCells);
+            adaptivePreviewCaption->setText(tr("Marking preview · estimated mesh level %1 · actual XY geometry · gray mesh, hatched blue marked cells. Conforming closure may refine additional cells.%2")
+                .arg(levels.size()-1).arg(static_cast<MarkingPreview *>(adaptivePreview)->isPartial()
+                    ? tr(" Drawing sampled for large meshes; counts include all cells.") : QString()));
             adaptiveEstimates.append(QJsonObject{
                 {QStringLiteral("level"), int(levels.size()-1)},
                 {QStringLiteral("leadingCells"), leadingCells},
@@ -787,6 +939,10 @@ void MeshSensitivityDialog::advanceAdaptive()
                 {QStringLiteral("indicatorEnergy"), estimate.indicatorEnergy},
                 {QStringLiteral("strainEnergy"), estimate.strainEnergy},
                 {QStringLiteral("markedCount"), int(estimate.markedElements.size())},
+                {QStringLiteral("family"), meshFamily},
+                {QStringLiteral("surfaceCells"), int(surfaceCells)},
+                {QStringLiteral("markingFraction"), adaptiveMarkingFraction},
+                {QStringLiteral("markedFraction"), surfaceCells ? double(estimate.markedElements.size())/surfaceCells : 0.0},
                 {QStringLiteral("elements"), int(current.getNElements())}});
             if (estimate.relativeError <= adaptiveTolerancePercent / 100.0)
             {
@@ -882,6 +1038,9 @@ void MeshSensitivityDialog::refineOnce()
                             {QStringLiteral("candidateNodes"), int(candidate.getNNodes())},
                             {QStringLiteral("startedUtc"), timestamp()},
                             {QStringLiteral("status"), QStringLiteral("running")}};
+        const auto candidateInfo=meshInfo(candidate);
+        attempt.insert(QStringLiteral("family"),candidateInfo.value(QStringLiteral("family")));
+        attempt.insert(QStringLiteral("surfaceCells"),candidateInfo.value(QStringLiteral("surfaceCells")));
         if (scope == QStringLiteral("local"))
         {
             attempt.insert(QStringLiteral("pointM"), QJsonArray{point[0], point[1], point[2]});
@@ -1001,6 +1160,7 @@ void MeshSensitivityDialog::finishRefinement(int exitCode, QProcess::ExitStatus 
                 baselineProof = QStringLiteral("recomputed");
                 positions = newPositions;
             }
+            refreshMeshInfo();
             outcome = QStringLiteral("complete");
         }
     }

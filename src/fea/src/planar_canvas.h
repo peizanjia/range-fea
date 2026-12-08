@@ -2,6 +2,7 @@
 #define PLANAR_CANVAS_H
 
 #include <QPainterPath>
+#include <vector>
 #include <QTransform>
 #include <QWidget>
 #include <QLineF>
@@ -34,6 +35,7 @@ public:
     QTransform worldTransform() const;
     QRectF canvasRect() const;
     QPainterPath sketchRegion() const;
+    std::vector<QRectF> authoredCircleCuts() const;
     void setTool(Tool tool);
     void setSelectionMode(SelectionMode mode);
     void setBooleanOperation(BooleanOperation operation);

@@ -20,6 +20,7 @@ qt_add_executable(fea
     src/study_diagnostics_widget.cpp
     src/study_diagnostics_widget.h
     src/planar_region.cpp
+    src/planar_gmsh.cpp
     src/central_tab_widget.cpp
     src/clipping_plane_widget.cpp
     src/coarsen_surface_dialog.cpp
@@ -377,6 +378,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 add_dependencies(fea range-base-lib range-model-lib range-solver-lib range-cloud-lib range-gui-lib)
+if(RANGE_GMSH_ROOT)
+    add_subdirectory(tools)
+    set_target_properties(range-gmsh-sketch PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    add_dependencies(fea range-gmsh-sketch)
+    install(TARGETS range-gmsh-sketch RUNTIME DESTINATION bin COMPONENT Application)
+endif()
+target_include_directories(fea PRIVATE "${CMAKE_SOURCE_DIR}/range-application-lib/include")
 
 target_sources(fea PRIVATE src/model_command_host.cpp src/model_command_host.h)
 target_sources(fea PRIVATE src/geometry_command_widget.cpp src/geometry_command_widget.h)
@@ -706,6 +714,13 @@ qt_add_translations(fea
 if(RANGE_BUILD_TESTS)
     foreach(name IN ITEMS planar_region planar_annotations)
         qt_add_executable(tst_${name} tests/tst_${name}.cpp src/${name}.cpp)
+        if(name STREQUAL "planar_region")
+            target_sources(tst_${name} PRIVATE src/planar_gmsh.cpp)
+            target_link_libraries(tst_${name} PRIVATE range-application-lib)
+            if(TARGET range-gmsh-sketch)
+                add_dependencies(tst_${name} range-gmsh-sketch)
+            endif()
+        endif()
         target_include_directories(tst_${name} PRIVATE src)
         target_link_libraries(tst_${name} PRIVATE range-model-lib Qt6::Gui Qt6::Test)
         set_target_properties(tst_${name} PROPERTIES WIN32_EXECUTABLE FALSE MACOSX_BUNDLE FALSE)

@@ -16,6 +16,7 @@
 
 #include "application.h"
 #include "planar_canvas.h"
+#include "planar_gmsh.h"
 #include "session.h"
 #include "sub_window.h"
 #include "model_tree.h"
@@ -538,23 +539,28 @@ private slots:
         QCOMPARE(scope.last().first().toString(),QStringLiteral("Load segment boundary edge 19"));
     }
 
-    void mdiMeshRouteCommitsQuadraticDraft_data()
+    void mdiMeshRouteCommitsElementFamilyDraft_data()
     {
-        QTest::addColumn<bool>("hole");
-        QTest::newRow("rectangle")<<false;
-        QTest::newRow("circular-opening")<<true;
+        QTest::addColumn<bool>("hole"); QTest::addColumn<int>("familyIndex"); QTest::addColumn<bool>("gmsh");
+        QTest::newRow("TRI2-rectangle")<<false<<1<<false;
+        QTest::newRow("TRI2-circular-opening")<<true<<1<<false;
+        QTest::newRow("QUAD1-rectangle")<<false<<2<<false;
+        QTest::newRow("QUAD1-circular-opening")<<true<<2<<false;
+        QTest::newRow("Gmsh-TRI2-CAD-opening")<<true<<1<<true;
     }
 
-    void mdiMeshRouteCommitsQuadraticDraft()
+    void mdiMeshRouteCommitsElementFamilyDraft()
     {
-        QFETCH(bool,hole);
+        QFETCH(bool,hole); QFETCH(int,familyIndex); QFETCH(bool,gmsh);
+        if (gmsh && !PlanarGmsh::available()) QSKIP("Gmsh backend is unavailable in this build/environment");
+        const bool quad=familyIndex==2;
         auto *application=Application::instance();
         auto *session=application->getSession();
         auto *main=application->getMainWindow();
         const bool wasVisible=main->isVisible(); const QSize previousSize=main->size();
         const auto restore=qScopeGuard([=] { main->resize(previousSize); if (!wasVisible) main->hide(); });
         main->resize(1280,900); main->show();
-        Model model; model.setName(QStringLiteral("MDI quadratic sketch mesh"));
+        Model model; model.setName(QStringLiteral("MDI element family sketch mesh"));
         model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
         session->addModel(model);
         SubWindow *window=nullptr;
@@ -571,6 +577,7 @@ private slots:
             clickWorld(*canvas,{0.5,0.3}); clickWorld(*canvas,{0.6,0.3});
         }
         const QPainterPath draft=canvas->sketchRegion(); QVERIFY(!draft.isEmpty());
+        QCOMPARE(canvas->authoredCircleCuts().size(),hole ? size_t(1) : size_t(0));
         if (hole) QVERIFY(!draft.contains({0.5,0.3}));
         auto *meshRoute=main->findChild<QToolButton *>(QStringLiteral("workspaceMesh"));
         auto *generate=main->findChild<QToolButton *>(QStringLiteral("workspaceGeneratePlanarMesh"));
@@ -580,9 +587,21 @@ private slots:
         auto *size=window->findChild<QDoubleSpinBox *>(QStringLiteral("planarTargetEdgeLength"));
         auto *order=window->findChild<QComboBox *>(QStringLiteral("planarElementOrder"));
         QVERIFY(size); QVERIFY(order);
-        size->setValue(0.05); order->setCurrentIndex(1);
+        size->setValue(0.05); order->setCurrentIndex(familyIndex);
+        auto *backend=window->findChild<QComboBox *>(QStringLiteral("planarMeshBackend"));
+        QVERIFY(backend); QCOMPARE(backend->isEnabled(),!quad);
+        if (gmsh)
+        {
+            const int gmshIndex=backend->findData(int(PlanarRegion::Backend::Gmsh));
+            QVERIFY(gmshIndex>=0); backend->setCurrentIndex(gmshIndex);
+        }
         auto *dialog=qobject_cast<QDialog *>(size->window()); QVERIFY(dialog);
         auto *buttons=dialog->findChild<QDialogButtonBox *>(); QVERIFY(buttons);
+        if (gmsh)
+        {
+            const QString screenshot=qEnvironmentVariable("RANGE_TEST_MESH_DIALOG_SCREENSHOT");
+            if (!screenshot.isEmpty()) { QTest::qWait(25); QVERIFY(dialog->grab().save(screenshot)); }
+        }
         QString rejected;
         QTimer warningDriver;
         connect(&warningDriver,&QTimer::timeout,this,[&] {
@@ -602,17 +621,29 @@ private slots:
         {
             const auto &element=mesh.getElement(i);
             QVERIFY(element.getType()!=R_ELEMENT_TRI1);
-            QVERIFY(element.getType()!=R_ELEMENT_TRUSS1);
-            if (element.getType()==R_ELEMENT_TRI2)
+            QVERIFY(element.getType()!=(quad ? R_ELEMENT_TRI2 : R_ELEMENT_QUAD1));
+            QVERIFY(element.getType()!=(quad ? R_ELEMENT_TRUSS2 : R_ELEMENT_TRUSS1));
+            if (element.getType()==(quad ? R_ELEMENT_QUAD1 : R_ELEMENT_TRI2))
             {
                 ++triangles;
                 QPointF center;
-                for (uint n=0;n<3;++n) center+=QPointF(mesh.getNode(element.getNodeId(n)).getX(),mesh.getNode(element.getNodeId(n)).getY())/3;
+                const uint corners=quad ? 4 : 3;
+                for (uint n=0;n<corners;++n) center+=QPointF(mesh.getNode(element.getNodeId(n)).getX(),mesh.getNode(element.getNodeId(n)).getY())/corners;
                 QVERIFY(draft.contains(center));
             }
-            if (element.getType()==R_ELEMENT_TRUSS2) ++boundaries;
+            if (element.getType()==(quad ? R_ELEMENT_TRUSS1 : R_ELEMENT_TRUSS2)) ++boundaries;
         }
         QVERIFY(triangles>0); QVERIFY(boundaries>0);
+        uint cadCircles=0;
+        for (uint g=0;g<mesh.getNLines();++g)
+            if (mesh.getLine(g).hasCadCircle())
+            {
+                ++cadCircles;
+                QVERIFY(std::abs(mesh.getLine(g).getCadCircleRadius()-.1)<1e-12);
+                const auto &center=mesh.getLine(g).getCadCircleCenter();
+                QVERIFY(std::abs(center[0]-.5)<1e-12); QVERIFY(std::abs(center[1]-.3)<1e-12);
+            }
+        QCOMPARE(cadCircles,gmsh ? 1u : 0u);
     }
 };
 

@@ -248,13 +248,23 @@ QJsonObject fullGroupState(const RModel &model, uint groupId)
         });
         for (const auto &entry : ordered) pointMembers.append(entry.second);
     }
-    return {{QStringLiteral("id"), QStringLiteral("g:%1").arg(group->getPhysicalId())},
+    QJsonObject state{{QStringLiteral("id"), QStringLiteral("g:%1").arg(group->getPhysicalId())},
             {QStringLiteral("type"), REntityGroup::getTypeName(type)},
             {QStringLiteral("label"), group->getName()},
             {QStringLiteral("elementCount"), static_cast<double>(group->size())},
             {QStringLiteral("material"), group->getMaterial().toJson()},
             {QStringLiteral("boundaryConditions"), conditions},
             {QStringLiteral("pointMembers"), pointMembers}};
+    if (type == R_ENTITY_GROUP_LINE)
+    {
+        const auto &line = model.getLine(model.getEntityGroupPosition(groupId, true));
+        if (line.hasCadCircle())
+        {
+            const auto &center = line.getCadCircleCenter();
+            state.insert(QStringLiteral("cadCircle"), QJsonArray{center[0], center[1], center[2], line.getCadCircleRadius()});
+        }
+    }
+    return state;
 }
 
 QString resultFingerprint(const RModel &model, const RModel &candidate,
@@ -852,6 +862,11 @@ QString analysisFingerprint(const RModel &model, bool complete)
             entry.insert("section",QJsonArray{line.getCrossArea(),line.getSecondMomentY(),line.getSecondMomentZ(),
                 line.getTorsionalConstant(),line.getSectionModulusY(),line.getSectionModulusZ(),
                 line.getTorsionalSectionModulus(),axis[0],axis[1],axis[2]});
+            if (line.hasCadCircle())
+            {
+                const auto &center=line.getCadCircleCenter();
+                entry.insert("cadCircle",QJsonArray{center[0],center[1],center[2],line.getCadCircleRadius()});
+            }
         }
         if (complete && model.getEntityGroupType(g,true)==R_ENTITY_GROUP_SURFACE)
         {
@@ -870,7 +885,7 @@ QString analysisFingerprint(const RModel &model, bool complete)
     RSaveFile output(path, RSaveFile::BINARY);
     // Preserve the persisted journal hash for models with the default continuation setup.
     const auto fingerprintVersion = setup.getStructuralStaticContinuationSetup() == RStructuralStaticContinuationSetup{}
-        ? RVersion(1,3,24) : RModel::version;
+        ? RVersion(1,3,24) : RVersion(1,3,25);
     output.setVersion(fingerprintVersion);
     if (!output.open(QIODevice::WriteOnly)) throw std::runtime_error("Cannot write rebinding history verification.");
     RFileIO::writeBinary(output, model.getProblemTaskTree());

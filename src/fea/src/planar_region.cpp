@@ -1,4 +1,6 @@
 #include "planar_region.h"
+#include "planar_gmsh.h"
+#include <rplanar_triangle_geometry.h>
 
 #include <rml_model.h>
 #include <QTransform>
@@ -208,7 +210,7 @@ QPainterPath combine(const QPainterPath &left,const QPainterPath &right,Operatio
     result=preserveCurveOrigins(result,lines);
     return mapPath(result,[&](QPointF p) { return origin+p/scale; });
 }
-struct Segment { QPointF a, b; size_t contour; };
+struct Segment { QPointF a, b; size_t contour; bool curveDerived=false; };
 using Triangle = std::array<uint,3>;
 using Edge = std::pair<uint,uint>;
 double cross(const QPointF &a, const QPointF &b) { return a.x()*b.y()-a.y()*b.x(); }
@@ -522,10 +524,23 @@ QPainterPath PlanarRegion::subtract(const QPainterPath &left,const QPainterPath 
 
 bool PlanarRegion::append(RModel &model,const QPainterPath &region,QString *error,double targetEdgeLengthM,bool quadratic)
 {
+    return append(model,region,error,targetEdgeLengthM,quadratic ? ElementFamily::Tri2 : ElementFamily::Tri1);
+}
+
+bool PlanarRegion::append(RModel &model,const QPainterPath &region,QString *error,double targetEdgeLengthM,
+                          ElementFamily family,Backend backend,const std::vector<QRectF> &authoredCircleCuts)
+{
+    const bool quadratic=family==ElementFamily::Tri2, quadrilateral=family==ElementFamily::Quad1;
     if (error) error->clear();
     const auto fail = [error](const QString &message) { if (error) *error = message; return false; };
     try
     {
+        if (family!=ElementFamily::Tri1 && family!=ElementFamily::Tri2 && family!=ElementFamily::Quad1)
+            return fail(QStringLiteral("Unsupported planar element family."));
+        if (backend!=Backend::Native && backend!=Backend::Gmsh)
+            return fail(QStringLiteral("Unsupported planar meshing backend."));
+        if (quadrilateral && backend==Backend::Gmsh)
+            return fail(QStringLiteral("Gmsh sketch generation currently supports TRI1 and TRI2; select Native for QUAD1."));
         if (!std::isfinite(targetEdgeLengthM) || targetEdgeLengthM<0)
             return fail(QStringLiteral("The target edge length must be finite and positive, or zero for automatic sizing."));
         if (region.isEmpty()) return fail(QStringLiteral("Draw a nonempty closed region first."));
@@ -606,7 +621,7 @@ bool PlanarRegion::append(RModel &model,const QPainterPath &region,QString *erro
                 const QPointF a = polygon[i],b = polygon[i+1];
                 if (close(a,b)) continue;
                 boundaryGroups.push_back(smooth ? smoothGroup : segments.size());
-                segments.push_back({a,b,contour});
+                segments.push_back({a,b,contour,smooth});
                 if (!smooth) corners.push_back(a);
             }
             ++contour;
@@ -617,7 +632,20 @@ bool PlanarRegion::append(RModel &model,const QPainterPath &region,QString *erro
         domain.setFillRule(Qt::OddEvenFill);
         for (const auto &polygon : polygons) domain.addPolygon(polygon);
         Mesh mesh;
-        triangulateRegion(mesh,segments,boundaryGroups,domain,spacing,quadratic ? 4000 : 16000);
+        PlanarGmsh::Mesh generated;
+        if (backend==Backend::Gmsh)
+        {
+            std::vector<PlanarGmsh::Segment> gmshSegments;
+            for (const auto &segment : segments) gmshSegments.push_back({segment.a,segment.b,segment.contour,segment.curveDerived});
+            std::vector<QRectF> normalizedCircles;
+            for (const auto &circle : authoredCircleCuts)
+                normalizedCircles.emplace_back((circle.topLeft()-bounds.topLeft())/extent,circle.size()/extent);
+            if (!PlanarGmsh::generate(gmshSegments,normalizedCircles,spacing,quadratic,generated,error)) return false;
+            mesh.nodes=std::move(generated.nodes); mesh.triangles=std::move(generated.triangles);
+            for (uint i=0;i<mesh.nodes.size();++i)
+                mesh.nodeIds[{std::llround(mesh.nodes[i].x()/tolerance),std::llround(mesh.nodes[i].y()/tolerance)}]=i;
+        }
+        else triangulateRegion(mesh,segments,boundaryGroups,domain,spacing,(quadratic || quadrilateral) ? 4000 : 16000);
         if (mesh.triangles.empty()) return fail(QStringLiteral("Region has no meshable area."));
 
         std::map<Edge,EdgeUse> edges;
@@ -639,6 +667,15 @@ bool PlanarRegion::append(RModel &model,const QPainterPath &region,QString *erro
                 }
             }
         }
+        if (backend==Backend::Gmsh)
+        {
+            for (const auto &tag : generated.boundarySegments)
+            {
+                const auto edge=edges.find(tag.first);
+                if (tag.second>=segments.size() || edge==edges.end() || edge->second.count!=1)
+                    return fail(QStringLiteral("Gmsh tagged an internal or nonexistent edge as a sketch boundary."));
+            }
+        }
         std::vector<std::vector<EdgeUse>> boundary(segments.size());
         std::vector<double> contourArea(contour,0);
         for (const auto &entry : edges)
@@ -647,7 +684,15 @@ bool PlanarRegion::append(RModel &model,const QPainterPath &region,QString *erro
             if (edge.count != 1) continue;
             const QPointF a=mesh.nodes[edge.a],b=mesh.nodes[edge.b],middle=(a+b)/2;
             bool found=false;
-            for (size_t s=0;s<segments.size();++s)
+            if (backend==Backend::Gmsh)
+            {
+                const auto segment=generated.boundarySegments.find(entry.first);
+                if (segment==generated.boundarySegments.end())
+                    return fail(QStringLiteral("Gmsh mesh boundary is missing its sketch tag."));
+                const size_t s=segment->second;
+                boundary[s].push_back(edge); contourArea[segments[s].contour]+=cross(a,b); found=true;
+            }
+            for (size_t s=0;backend==Backend::Native && !found && s<segments.size();++s)
             {
                 const QPointF direction=segments[s].b-segments[s].a;
                 const double length=std::hypot(direction.x(),direction.y());
@@ -660,7 +705,7 @@ bool PlanarRegion::append(RModel &model,const QPainterPath &region,QString *erro
             }
             if (!found) return fail(QStringLiteral("Region mesh has an unmatched boundary."));
         }
-        for (size_t s=0;s<segments.size();++s)
+        for (size_t s=0;backend==Backend::Native && s<segments.size();++s)
         {
             double covered=0;
             for (const auto &edge : boundary[s]) covered+=std::sqrt(squaredLength(mesh.nodes[edge.b]-mesh.nodes[edge.a]));
@@ -690,20 +735,56 @@ bool PlanarRegion::append(RModel &model,const QPainterPath &region,QString *erro
                 return fail(QStringLiteral("Region coordinates cannot represent a nondegenerate mesh at this location."));
         }
         std::map<Edge,uint> quadraticNodes;
-        if (quadratic)
+        if (quadratic || quadrilateral)
         {
             for (const auto &entry : edges)
             {
                 const auto &a=candidate.getNode(firstNode+entry.first.first);
                 const auto &b=candidate.getNode(firstNode+entry.first.second);
-                const double x=a.getX()/2+b.getX()/2,y=a.getY()/2+b.getY()/2;
+                const auto curvedMiddle=generated.midsides.find(entry.first);
+                const auto boundarySegment=generated.boundarySegments.find(entry.first);
+                const auto circle=boundarySegment==generated.boundarySegments.end()
+                    ? generated.circles.end() : generated.circles.find(boundarySegment->second);
+                const bool straightBoundary=boundarySegment!=generated.boundarySegments.end() && circle==generated.circles.end();
+                const bool hasCurvedMiddle=backend==Backend::Gmsh && !straightBoundary && curvedMiddle!=generated.midsides.end();
+                QPointF localMiddle=hasCurvedMiddle ? curvedMiddle->second : QPointF();
+                if (backend==Backend::Gmsh && circle!=generated.circles.end())
+                {
+                    if (!hasCurvedMiddle)
+                        return fail(QStringLiteral("A CAD circle boundary is missing its quadratic midpoint."));
+                    // Gmsh's arc parameters are iterative approximations. Bind
+                    // the initial P2 trace to the same minor-arc half point used
+                    // by subsequent CAD-aware refinement, without moving corners.
+                    const QPointF center=circle->second.center();
+                    const QPointF da=mesh.nodes[entry.first.first]-center,db=mesh.nodes[entry.first.second]-center;
+                    const double an=std::hypot(da.x(),da.y()),bn=std::hypot(db.x(),db.y());
+                    const double sweep=std::atan2(cross(da,db),QPointF::dotProduct(da,db));
+                    if (!(an>0) || !(bn>0) || std::abs(sweep)>std::acos(-1.)/2+1e-10)
+                        return fail(QStringLiteral("A CAD circle boundary has a degenerate or unsupported long arc."));
+                    const QPointF sum=da/an+db/bn;
+                    const double norm=std::hypot(sum.x(),sum.y());
+                    if (!std::isfinite(norm) || norm<=64*std::numeric_limits<double>::epsilon())
+                        return fail(QStringLiteral("A CAD circle boundary has an ambiguous arc midpoint."));
+                    localMiddle=center+(circle->second.width()/2)*sum/norm;
+                }
+                // Explicit straight boundary curves use an exact arithmetic
+                // midpoint, as required by native distributed load carriers.
+                const double x=hasCurvedMiddle ? bounds.left()+localMiddle.x()*extent : a.getX()/2+b.getX()/2;
+                const double y=hasCurvedMiddle ? bounds.top()+localMiddle.y()*extent : a.getY()/2+b.getY()/2;
                 // World-coordinate rounding can move the midside node off the chord,
                 // even when it remains distinct from both endpoints.
                 const double dx=b.getX()-a.getX(),dy=b.getY()-a.getY();
                 const double midpointError=std::hypot((x-a.getX())-.5*dx,(y-a.getY())-.5*dy);
-                if (midpointError>tolerance*std::hypot(dx,dy)
-                    || (x==a.getX() && y==a.getY()) || (x==b.getX() && y==b.getY()))
-                    return fail(QStringLiteral("Quadratic edge midpoints cannot be represented at this model scale."));
+                if (hasCurvedMiddle)
+                {
+                    const QPointF expected=localMiddle-mesh.nodes[entry.first.first];
+                    const double mappingError=std::hypot((x-a.getX())/extent-expected.x(),(y-a.getY())/extent-expected.y());
+                    if (mappingError>tolerance*std::hypot(dx/extent,dy/extent))
+                        return fail(QStringLiteral("Curved edge midpoints cannot be represented at this model scale."));
+                }
+                if ((!hasCurvedMiddle && midpointError>tolerance*std::hypot(dx,dy))
+                    || !std::isfinite(x) || !std::isfinite(y) || (x==a.getX() && y==a.getY()) || (x==b.getX() && y==b.getY()))
+                    return fail(QStringLiteral("Mesh edge midpoints cannot be represented at this model scale."));
                 quadraticNodes[entry.first]=candidate.getNNodes();
                 candidate.addNode(RNode(x,y,0));
             }
@@ -731,12 +812,54 @@ bool PlanarRegion::append(RModel &model,const QPainterPath &region,QString *erro
                 surface.addBoundaryCondition(planar);
                 candidate.addSurface(surface); surfaces[component]=id;
             }
-            RElement element(quadratic ? R_ELEMENT_TRI2 : R_ELEMENT_TRI1);
-            for (uint i=0;i<3;++i) element.setNodeId(i,firstNode+mesh.triangles[t][i]);
-            if (quadratic)
+            const auto &triangle=mesh.triangles[t];
+            if (quadrilateral)
+            {
+                // A shared midpoint on every precursor edge makes the subdivision
+                // conforming, including hole boundaries and neighbouring triangles.
+                const QPointF center=(mesh.nodes[triangle[0]]+mesh.nodes[triangle[1]]+mesh.nodes[triangle[2]])/3;
+                const uint centerNode=candidate.getNNodes();
+                candidate.addNode(RNode(bounds.left()+center.x()*extent,bounds.top()+center.y()*extent,0));
                 for (uint i=0;i<3;++i)
-                    element.setNodeId(3+i,quadraticNodes.at(std::minmax(mesh.triangles[t][i],mesh.triangles[t][(i+1)%3])));
-            candidate.addElement(element,true,surfaces[component]);
+                {
+                    const std::array<uint,4> ids{{firstNode+triangle[i],
+                        quadraticNodes.at(std::minmax(triangle[i],triangle[(i+1)%3])),centerNode,
+                        quadraticNodes.at(std::minmax(triangle[(i+2)%3],triangle[i]))}};
+                    // A bilinear quad has positive Jacobian throughout its natural
+                    // square if all four corner Jacobians are positive. Check in
+                    // world coordinates too, where rounding can collapse a cell.
+                    for (uint j=0;j<4;++j)
+                    {
+                        const auto &a=candidate.getNode(ids[j]),&b=candidate.getNode(ids[(j+1)%4]),&c=candidate.getNode(ids[(j+3)%4]);
+                        const QPointF ab((b.getX()-a.getX())/extent,(b.getY()-a.getY())/extent);
+                        const QPointF ac((c.getX()-a.getX())/extent,(c.getY()-a.getY())/extent);
+                        if (!std::isfinite(cross(ab,ac)) || cross(ab,ac)<=tolerance*tolerance)
+                            return fail(QStringLiteral("Quad corner Jacobians cannot be represented positively at this model scale."));
+                    }
+                    RElement element(R_ELEMENT_QUAD1);
+                    for (uint j=0;j<4;++j) element.setNodeId(j,ids[j]);
+                    candidate.addElement(element,true,surfaces[component]);
+                }
+            }
+            else
+            {
+                RElement element(quadratic ? R_ELEMENT_TRI2 : R_ELEMENT_TRI1);
+                for (uint i=0;i<3;++i) element.setNodeId(i,firstNode+triangle[i]);
+                if (quadratic)
+                {
+                    for (uint i=0;i<3;++i)
+                        element.setNodeId(3+i,quadraticNodes.at(std::minmax(triangle[i],triangle[(i+1)%3])));
+                    std::array<std::array<double,2>,6> xy;
+                    for (uint i=0;i<6;++i)
+                    {
+                        const auto &node=candidate.getNode(element.getNodeId(i));
+                        xy[i]={{node.getX(),node.getY()}};
+                    }
+                    if (!RPlanarTriangleGeometry::valid(xy))
+                        return fail(QStringLiteral("A quadratic triangle Jacobian folds or degenerates at this model location and scale."));
+                }
+                candidate.addElement(element,true,surfaces[component]);
+            }
         }
         std::map<size_t,uint> lineGroups;
         for (size_t s=0;s<segments.size();++s)
@@ -747,6 +870,15 @@ bool PlanarRegion::append(RModel &model,const QPainterPath &region,QString *erro
             {
                 const uint group=candidate.getNLines();
                 RLine line; line.setCrossArea(0);
+                if (backend==Backend::Gmsh && quadratic)
+                {
+                    const auto circle=generated.circles.find(s);
+                    if (circle!=generated.circles.end())
+                    {
+                        const QPointF center=bounds.topLeft()+circle->second.center()*extent;
+                        line.setCadCircle(RR3Vector(center.x(),center.y(),0),circle->second.width()*extent/2);
+                    }
+                }
                 line.getData().setVisible(true);
                 line.setName(QStringLiteral("Planar region %1 %2 edge %3").arg(face+1)
                              .arg(contourArea[segments[s].contour] < 0 ? QStringLiteral("hole") : QStringLiteral("outer")).arg(lineGroups.size()+1));
@@ -755,10 +887,23 @@ bool PlanarRegion::append(RModel &model,const QPainterPath &region,QString *erro
             const uint group=lineGroups[boundaryGroups[s]];
             for (const EdgeUse &edge : boundary[s])
             {
-                RElement element(quadratic ? R_ELEMENT_TRUSS2 : R_ELEMENT_TRUSS1);
-                element.setNodeId(0,firstNode+edge.a); element.setNodeId(1,firstNode+edge.b);
-                if (quadratic) element.setNodeId(2,quadraticNodes.at(std::minmax(edge.a,edge.b)));
-                candidate.addElement(element,true,group);
+                if (quadrilateral)
+                {
+                    const uint midpoint=quadraticNodes.at(std::minmax(edge.a,edge.b));
+                    for (const auto &part : {std::make_pair(firstNode+edge.a,midpoint),std::make_pair(midpoint,firstNode+edge.b)})
+                    {
+                        RElement element(R_ELEMENT_TRUSS1);
+                        element.setNodeId(0,part.first); element.setNodeId(1,part.second);
+                        candidate.addElement(element,true,group);
+                    }
+                }
+                else
+                {
+                    RElement element(quadratic ? R_ELEMENT_TRUSS2 : R_ELEMENT_TRUSS1);
+                    element.setNodeId(0,firstNode+edge.a); element.setNodeId(1,firstNode+edge.b);
+                    if (quadratic) element.setNodeId(2,quadraticNodes.at(std::minmax(edge.a,edge.b)));
+                    candidate.addElement(element,true,group);
+                }
             }
         }
         for (const QPointF &corner : corners)

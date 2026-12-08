@@ -47,6 +47,7 @@ signals:
     void openResultRequested(const QString &path, const QString &artifactRoot, const QString &sha256);
 
 private:
+    void refreshMeshInfo();
     void refineOnce();
     void advanceAdaptive();
     void finishAdaptive(const QString &outcome, const QString &message = {});
@@ -88,7 +89,12 @@ private:
     QJsonArray adaptiveEstimates;
     QJsonArray adaptiveHistory;
     std::vector<uint> adaptiveMarks;
+    QString adaptiveProblem;
+    QString meshFamily;
+    uint surfaceCells = 0;
     QLabel *adaptiveSummary;
+    QWidget *adaptivePreview;
+    QLabel *adaptivePreviewCaption;
     QDoubleSpinBox *adaptiveTolerance;
     QPushButton *adaptiveStartButton;
     QLabel *adaptiveAvailability;

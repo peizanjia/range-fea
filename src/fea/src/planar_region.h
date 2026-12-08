@@ -3,11 +3,14 @@
 
 #include <QPainterPath>
 #include <QString>
+#include <vector>
 
 class RModel;
 
 namespace PlanarRegion
 {
+enum class ElementFamily { Tri1, Tri2, Quad1 };
+enum class Backend { Native, Gmsh };
 // Scale-aware Boolean operations preserve small curved contours in SI units.
 // Each contour is resolved at 1024 Qt units, up to a total extent of 1e8 units.
 QPainterPath unite(const QPainterPath &left, const QPainterPath &right);
@@ -28,6 +31,12 @@ QPainterPath subtract(const QPainterPath &left, const QPainterPath &right);
 // Quadratic order shares one midside node per edge across TRI2 and TRUSS2.
 bool append(RModel &model, const QPainterPath &region, QString *error = nullptr,
             double targetEdgeLengthM = 0, bool quadratic = false);
+// QUAD1 splits each conforming triangle into three convex bilinear quads,
+// sharing edge midpoints and splitting boundary lines. This is an unstructured
+// all-quad subdivision, not a mapped or recombined mesh.
+bool append(RModel &model, const QPainterPath &region, QString *error,
+            double targetEdgeLengthM, ElementFamily family, Backend backend = Backend::Native,
+            const std::vector<QRectF> &authoredCircleCuts = {});
 }
 
 #endif

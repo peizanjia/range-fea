@@ -13,6 +13,7 @@
 
 #include "planar_canvas.h"
 #include "planar_edit.h"
+#include "planar_gmsh.h"
 #include <QToolButton>
 #include <QWidgetAction>
 
@@ -196,11 +197,12 @@ void SubWindow::createPlanarCanvas()
     });
 }
 
-void SubWindow::commitPlanarSketch(const QPainterPath &path, double edgeLength, bool quadratic)
+void SubWindow::commitPlanarSketch(const QPainterPath &path, double edgeLength,
+                                    PlanarRegion::ElementFamily family, PlanarRegion::Backend backend)
 {
     QPointer<SubWindow> window(this);
     QString error;
-    if (!PlanarEdit::appendSketch(*Application::instance()->getSession(),modelID,path,&error,edgeLength,quadratic))
+    if (!PlanarEdit::appendSketch(*Application::instance()->getSession(),modelID,path,&error,edgeLength,family,backend,canvas->authoredCircleCuts()))
     {
         if (window) QMessageBox::warning(window,tr("Generate 2D mesh"),error);
         return;
@@ -227,18 +229,19 @@ void SubWindow::showPlanarMeshDialog()
     if (draft.isEmpty())
     {
         const Model &model = session->getModel(modelID);
-        uint linear = 0, quadratic = 0;
+        uint linear = 0, quadratic = 0, quads = 0;
         for (uint i = 0; i < model.getNElements(); ++i)
         {
             const auto type = model.getElement(i).getType();
             linear += type == R_ELEMENT_TRI1;
             quadratic += type == R_ELEMENT_TRI2;
+            quads += type == R_ELEMENT_QUAD1;
         }
         QMessageBox::information(this,tr("Generate 2D mesh"),
-            tr("Current mesh: %1 nodes, %2 three-node triangles, %3 six-node triangles.\n\n"
+            tr("Current mesh: %1 nodes, %2 three-node triangles, %3 six-node triangles, %4 four-node quadrilaterals.\n\n"
                "Draw a Rectangle, Circle or closed Polyline on the canvas. For an opening, select Subtract before drawing the circle. "
-               "Leave the sketch on the canvas and choose Generate 2D mesh… to set the element size and order.")
-                .arg(model.getNNodes()).arg(linear).arg(quadratic));
+               "Leave the sketch on the canvas and choose Generate 2D mesh… to set the element size and family.")
+                .arg(model.getNNodes()).arg(linear).arg(quadratic).arg(quads));
         return;
     }
     const auto stamp = session->modelCommandStamp(modelID);
@@ -257,20 +260,42 @@ void SubWindow::showPlanarMeshDialog()
     form->addRow(tr("Target edge length (m)"),size);
     auto *order = new QComboBox(dialog);
     order->setObjectName("planarElementOrder");
-    order->addItems({tr("Three-node triangle (TRI1)"),tr("Six-node triangle (TRI2)")});
+    order->addItem(tr("Three-node triangle (TRI1)"),int(PlanarRegion::ElementFamily::Tri1));
+    order->addItem(tr("Six-node triangle (TRI2)"),int(PlanarRegion::ElementFamily::Tri2));
+    order->addItem(tr("Four-node quadrilateral (QUAD1)"),int(PlanarRegion::ElementFamily::Quad1));
     form->addRow(tr("Element"),order);
+    auto *backend = new QComboBox(dialog);
+    backend->setObjectName("planarMeshBackend");
+    backend->addItem(tr("Native"),int(PlanarRegion::Backend::Native));
+    if (PlanarGmsh::available()) backend->addItem(tr("Gmsh"),int(PlanarRegion::Backend::Gmsh));
+    else backend->setToolTip(tr("Gmsh requires the bundled SDK helper or a gmsh executable on PATH."));
+    form->addRow(tr("Mesher"),backend);
+    auto *description = new QLabel(dialog);
+    description->setWordWrap(true);
+    const auto updateFamily = [order,backend,description] {
+        const bool quad = order->currentData().toInt()==int(PlanarRegion::ElementFamily::Quad1);
+        if (quad) backend->setCurrentIndex(0);
+        backend->setEnabled(!quad);
+        description->setText(quad
+            ? tr("All-quad subdivision of refined triangles. Shared edge midpoints preserve openings and boundary groups. Quads are typically smaller than the target edge length.")
+            : tr("Conforming triangles with shared boundary nodes. Native uses short chords for curved boundaries; Gmsh can retain complete circular cuts drawn in this sketch."));
+    };
+    connect(order,qOverload<int>(&QComboBox::currentIndexChanged),dialog,updateFamily);
+    updateFamily();
+    form->addRow(description);
     form->addRow(new QLabel(tr("New surface: plane stress · thickness 1 mm"),dialog));
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,dialog);
     form->addRow(buttons);
     connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
     connect(buttons,&QDialogButtonBox::accepted,dialog,&QDialog::accept);
-    connect(dialog,&QDialog::accepted,this,[this,session,stamp,draft,size,order] {
+    connect(dialog,&QDialog::accepted,this,[this,session,stamp,draft,size,order,backend] {
         if (session->modelCommandStamp(modelID) != stamp || canvas->sketchRegion() != draft)
         {
             QMessageBox::warning(this,tr("Generate 2D mesh"),tr("The model or sketch changed. Open the mesh settings again."));
             return;
         }
-        commitPlanarSketch(draft,size->value(),order->currentIndex() == 1);
+        commitPlanarSketch(draft,size->value(),PlanarRegion::ElementFamily(order->currentData().toInt()),
+                           PlanarRegion::Backend(backend->currentData().toInt()));
     });
     dialog->open();
 }

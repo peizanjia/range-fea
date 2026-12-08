@@ -195,7 +195,7 @@ PlanarCanvas::PlanarCanvas(uint modelID, QWidget *parent)
     connect(clearAction, &QAction::triggered, this, &PlanarCanvas::clearSketch);
     applyAction = bottomBar->addAction(tr("Apply"));
     applyAction->setObjectName(QStringLiteral("planarApply"));
-    applyAction->setToolTip(tr("Generate the final filled region with the default three-node triangle mesh (TRI1). For element size and order, use Mesh → Generate 2D mesh…"));
+    applyAction->setToolTip(tr("Generate the final filled region with the default three-node triangle mesh (TRI1). For element size and family, use Mesh → Generate 2D mesh…"));
     connect(applyAction, &QAction::triggered, this, [this]
     {
         // A synchronous host may clear the draft; later signal observers must
@@ -849,6 +849,15 @@ void PlanarCanvas::appendContour(const QPainterPath &path)
 {
     if (path.isEmpty() || path.boundingRect().width()<=1.0e-12 || path.boundingRect().height()<=1.0e-12) return;
     contours.append({path,booleanOperation,tool}); combinedRegion=sketchRegion(); updateDraftActions();
+}
+
+std::vector<QRectF> PlanarCanvas::authoredCircleCuts() const
+{
+    std::vector<QRectF> circles;
+    for (const auto &contour : contours)
+        if (contour.shape==Tool::Circle && contour.operation==BooleanOperation::Subtract)
+            circles.push_back(contour.path.boundingRect());
+    return circles;
 }
 
 QPainterPath PlanarCanvas::sketchRegion() const

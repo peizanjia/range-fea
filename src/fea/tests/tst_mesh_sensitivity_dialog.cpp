@@ -16,6 +16,9 @@
 #include <QToolButton>
 
 #include <cmath>
+#include <array>
+#include <map>
+#include <set>
 #include <rbl_error.h>
 #include <rsolver.h>
 #include <rmesh_adaptivity.h>
@@ -102,6 +105,170 @@ RModel strip(bool triangular = false)
     return model;
 }
 
+// Independent XY quadrature oracle: integrate the actual quadratic geometry,
+// rather than approximating a TRI2 by its three corner nodes.
+struct CourseMetrics
+{
+    double area = 0, cabinetY = 0, gravityY = 0, reactionY = 0;
+    double maximumSupportDisplacement = 0, topDownMm = 0, mDownMm = 0;
+    std::set<uint> supports, fullyClamped;
+};
+
+CourseMetrics courseMetrics(const RModel &model)
+{
+    CourseMetrics result;
+    std::vector<double> externalY(model.getNNodes(), 0.0);
+    const auto collectSupports = [&](const auto &group) {
+        if (!group.hasBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT)) return;
+        const auto &bc = group.getBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT);
+        const auto &y = bc.getComponent(bc.findComponentPosition(R_VARIABLE_DISPLACEMENT_Y));
+        if (!y.getEnabled()) return;
+        bool full = true;
+        for (auto type : {R_VARIABLE_DISPLACEMENT_X, R_VARIABLE_DISPLACEMENT_Y, R_VARIABLE_DISPLACEMENT_Z})
+        {
+            const auto &component = bc.getComponent(bc.findComponentPosition(type));
+            full = full && component.getEnabled() && component.getValue(0) == 0;
+        }
+        for (uint i = 0; i < group.size(); ++i)
+            for (uint j = 0; j < model.getElement(group.get(i)).size(); ++j)
+            {
+                const uint node = model.getElement(group.get(i)).getNodeId(j);
+                result.supports.insert(node);
+                if (full) result.fullyClamped.insert(node);
+            }
+    };
+    for (uint g = 0; g < model.getNPoints(); ++g) collectSupports(model.getPoint(g));
+    for (uint g = 0; g < model.getNLines(); ++g)
+    {
+        const auto &line = model.getLine(g);
+        collectSupports(line);
+        if (!line.hasBoundaryCondition(R_BOUNDARY_CONDITION_FORCE)) continue;
+        const auto &bc = line.getBoundaryCondition(R_BOUNDARY_CONDITION_FORCE);
+        const auto &y = bc.getComponent(bc.findComponentPosition(R_VARIABLE_FORCE_Y));
+        if (!y.getEnabled()) continue;
+        for (uint i = 0; i < line.size(); ++i)
+        {
+            const auto &cell = model.getElement(line.get(i));
+            const double value = y.getValue(0);
+            result.cabinetY += value;
+            // These course carrier edges are straight quadratic lines.
+            for (uint q = 0; q < RElement::getNIntegrationPoints(cell.getType()); ++q)
+            {
+                const auto &shape = RElement::getShapeFunction(cell.getType(), q);
+                double dx = 0, dy = 0, edgeLength = 0;
+                cell.findLength(model.getNodes(), edgeLength);
+                for (uint n = 0; n < cell.size(); ++n)
+                {
+                    dx += shape.getDN()[n][0] * model.getNode(cell.getNodeId(n)).getX();
+                    dy += shape.getDN()[n][0] * model.getNode(cell.getNodeId(n)).getY();
+                }
+                const double scale = std::hypot(dx, dy) * shape.getW() * value / edgeLength;
+                for (uint n = 0; n < cell.size(); ++n)
+                    externalY[cell.getNodeId(n)] += scale * shape.getN()[n];
+            }
+        }
+    }
+    for (uint g = 0; g < model.getNSurfaces(); ++g)
+    {
+        const auto &surface = model.getSurface(g);
+        const auto &material = surface.getMaterial();
+        const double rho = material.get(material.findPosition(RMaterialProperty::Density)).getValue(0);
+        const auto &gravity = surface.getEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION);
+        const double gy = gravity.getComponent(gravity.findComponentPosition(R_VARIABLE_G_ACCELERATION_Y)).getValue(0);
+        for (uint i = 0; i < surface.size(); ++i)
+        {
+            const auto &cell = model.getElement(surface.get(i));
+            for (uint q = 0; q < RElement::getNIntegrationPoints(cell.getType()); ++q)
+            {
+                const auto &shape = RElement::getShapeFunction(cell.getType(), q);
+                double xr = 0, xs = 0, yr = 0, ys = 0;
+                for (uint n = 0; n < cell.size(); ++n)
+                {
+                    const auto &node = model.getNode(cell.getNodeId(n));
+                    xr += shape.getDN()[n][0] * node.getX();
+                    xs += shape.getDN()[n][1] * node.getX();
+                    yr += shape.getDN()[n][0] * node.getY();
+                    ys += shape.getDN()[n][1] * node.getY();
+                }
+                const double area = std::abs(xr * ys - xs * yr) * shape.getW();
+                result.area += area;
+                const double force = area * surface.getThickness() * rho * gy;
+                result.gravityY += force;
+                for (uint n = 0; n < cell.size(); ++n)
+                    externalY[cell.getNodeId(n)] += shape.getN()[n] * force;
+            }
+        }
+    }
+    const uint displacement = model.findVariable(R_VARIABLE_DISPLACEMENT);
+    const uint forceId = model.findVariable(R_VARIABLE_FORCE);
+    if (displacement == RConstants::eod || forceId == RConstants::eod)
+        throw std::runtime_error("Course verification requires a fresh native solve");
+    const auto &u = model.getVariable(displacement);
+    for (uint n : result.supports)
+    {
+        result.reactionY += model.getVariable(forceId).getValue(1, n) - externalY[n];
+        for (uint c = 0; c < 3; ++c)
+            result.maximumSupportDisplacement = std::max(result.maximumSupportDisplacement, std::abs(u.getValue(c, n)));
+    }
+    // The course objective is the exact maximum of the quadratic interpolation
+    // on the left-span top edge, including stationary points between nodes.
+    for (uint e = 0; e < model.getNElements(); ++e)
+    {
+        const auto &cell = model.getElement(e);
+        if (cell.getType() != R_ELEMENT_TRI2) continue;
+        for (uint side = 0; side < 3; ++side)
+        {
+            const uint a = cell.getNodeId(side), b = cell.getNodeId((side + 1) % 3), m = cell.getNodeId(3 + side);
+            const auto onTop = [&](uint n) { const auto &v = model.getNode(n);
+                return std::abs(v.getY() - 4.1) < 1e-9 && v.getX() >= 0.4 - 1e-9 && v.getX() <= 6.4 + 1e-9; };
+            if (!onTop(a) || !onTop(b) || !onTop(m)) continue;
+            const double first = -1000 * u.getValue(1, a), last = -1000 * u.getValue(1, b), mid = -1000 * u.getValue(1, m);
+            result.topDownMm = std::max({result.topDownMm, first, last, mid});
+            const double qa = 0.5 * (first + last) - mid, qb = 0.5 * (last - first);
+            if (qa < 0 && std::abs(qb / (2 * qa)) < 1)
+                result.topDownMm = std::max(result.topDownMm, mid - qb * qb / (4 * qa));
+        }
+    }
+    const auto m = RMeshSensitivity::measurements(model, {RR3Vector(3.4, 3.3, 0)});
+    result.mDownMm = -m.first().toObject().value("uyMm").toDouble();
+    return result;
+}
+
+// Integrated XY force and out-of-plane moment of the actual line geometry.
+std::array<double, 3> boundaryResultant(const RModel &model)
+{
+    std::array<double, 3> result{};
+    for (uint g = 0; g < model.getNLines(); ++g)
+    {
+        const auto &line = model.getLine(g);
+        if (!line.hasBoundaryCondition(R_BOUNDARY_CONDITION_FORCE)) continue;
+        const auto &bc = line.getBoundaryCondition(R_BOUNDARY_CONDITION_FORCE);
+        const auto &x = bc.getComponent(bc.findComponentPosition(R_VARIABLE_FORCE_X));
+        const auto &y = bc.getComponent(bc.findComponentPosition(R_VARIABLE_FORCE_Y));
+        const double fx = x.getEnabled() ? x.getValue(0) : 0, fy = y.getEnabled() ? y.getValue(0) : 0;
+        for (uint j = 0; j < line.size(); ++j)
+        {
+            const auto &cell = model.getElement(line.get(j));
+            double length = 0; cell.findLength(model.getNodes(), length);
+            for (uint q = 0; q < RElement::getNIntegrationPoints(cell.getType()); ++q)
+            {
+                const auto &shape = RElement::getShapeFunction(cell.getType(), q);
+                double px = 0, py = 0, dx = 0, dy = 0;
+                for (uint n = 0; n < cell.size(); ++n)
+                {
+                    const auto &node = model.getNode(cell.getNodeId(n));
+                    px += shape.getN()[n] * node.getX(); py += shape.getN()[n] * node.getY();
+                    dx += shape.getDN()[n][0] * node.getX(); dy += shape.getDN()[n][0] * node.getY();
+                }
+                const double scale = std::hypot(dx, dy) * shape.getW() / length;
+                result[0] += scale * fx; result[1] += scale * fy;
+                result[2] += scale * (px * fy - py * fx);
+            }
+        }
+    }
+    return result;
+}
+
 QJsonObject readJson(const QString &path)
 {
     QFile file(path);
@@ -153,7 +320,9 @@ private slots:
     {
         QTemporaryDir artifacts(artifactRoot + "/adaptive-controls-XXXXXX");
         QVERIFY(artifacts.isValid());
-        MeshSensitivityDialog unsupported(baseline, solver, artifacts.path(), "unsupported", 1,
+        RModel unsupportedModel(baseline);
+        unsupportedModel.getProblemSetup().getStructuralStaticContinuationSetup().enabled = true;
+        MeshSensitivityDialog unsupported(unsupportedModel, solver, artifacts.path(), "unsupported", 1,
                                           [] { return true; }, false);
         auto *start = unsupported.findChild<QPushButton *>("meshSensitivityAdaptiveStart");
         auto *reason = unsupported.findChild<QLabel *>("meshSensitivityAdaptiveAvailability");
@@ -189,6 +358,9 @@ private slots:
         QVERIFY(artifacts.isValid());
         MeshSensitivityDialog dialog(baseline, solver, artifacts.path(), "document-a", 7, [] { return true; }, true);
         dialog.show();
+        auto *scope = dialog.findChild<QComboBox *>("meshSensitivityScope");
+        QVERIFY(scope);
+        scope->setCurrentIndex(scope->findData("global"));
         QVERIFY(dialog.belongsTo({"document-a", 7}));
         QVERIFY(!dialog.belongsTo({"document-a", 8}));
         auto *table = dialog.findChild<QTableWidget *>("meshSensitivityPoints");
@@ -426,6 +598,450 @@ private slots:
         QVERIFY(std::abs(point.value("uyMm").toDouble()) < 1e-8);
         QCOMPARE(source.getNNodes(), 6u);
         QCOMPARE(source.getNElements(), 6u);
+    }
+
+    void quadraticAffinePatchAndAdaptiveSubdivision()
+    {
+        RModel source = strip(true);
+        std::map<std::pair<uint, uint>, uint> mids;
+        for (uint e = 0; e < 4; ++e)
+        {
+            const auto original = source.getElement(e);
+            RElement quadratic(R_ELEMENT_TRI2);
+            for (uint n = 0; n < 3; ++n) quadratic.setNodeId(n, original.getNodeId(n));
+            for (uint side = 0; side < 3; ++side)
+            {
+                const uint a = original.getNodeId(side), b = original.getNodeId((side + 1) % 3);
+                const auto key = std::minmax(a, b);
+                if (!mids.count(key))
+                {
+                    const auto &pa = source.getNode(a), &pb = source.getNode(b);
+                    mids[key] = source.getNNodes();
+                    source.addNode(RNode((pa.getX() + pb.getX()) / 2, (pa.getY() + pb.getY()) / 2, 0));
+                }
+                quadratic.setNodeId(3 + side, mids.at(key));
+            }
+            source.setElement(e, quadratic, false);
+        }
+        for (uint e = 4; e < 6; ++e)
+        {
+            const auto old = source.getElement(e);
+            source.setElement(e, element(R_ELEMENT_TRUSS2, {old.getNodeId(0), old.getNodeId(1),
+                mids.at(std::minmax(old.getNodeId(0), old.getNodeId(1)))}), false);
+        }
+        // Legacy Gmsh straight edges can have picometre tangential rounding.
+        // Accept the documented 1e-10*h action-point budget, and independently
+        // bound the resulting moment change under refinement.
+        RModel rounded(source);
+        const uint loadMid = mids.at(std::minmax(4u, 5u));
+        rounded.setNode(loadMid, RNode(length, width / 2 + 0.5e-10 * width, 0));
+        QVERIFY2(RMeshSensitivity::eligibility(rounded).isEmpty(), qPrintable(RMeshSensitivity::eligibility(rounded)));
+        const auto oldLoad = boundaryResultant(rounded);
+        const auto roundedChild = RMeshSensitivity::refineMarked(rounded, {2}, 1000);
+        const auto newLoad = boundaryResultant(roundedChild);
+        QVERIFY(std::abs(oldLoad[0] - force) < 1e-8);
+        QVERIFY(std::abs(newLoad[0] - oldLoad[0]) < 1e-8);
+        QVERIFY(std::abs(newLoad[1] - oldLoad[1]) < 1e-8);
+        QVERIFY(std::abs(newLoad[2] - oldLoad[2]) < 1e-10 * force * width);
+        RModel nonuniform(source);
+        nonuniform.setNode(loadMid, RNode(length, width / 2 + 2e-10 * width, 0));
+        QVERIFY(!RMeshSensitivity::eligibility(nonuniform).isEmpty());
+        RModel curvedLoad(source);
+        curvedLoad.setNode(loadMid, RNode(length + 1e-6 * width, width / 2, 0));
+        QVERIFY(!RMeshSensitivity::eligibility(curvedLoad).isEmpty());
+        RModel hanging(source);
+        hanging.getElement(1).setNodeId(0, mids.at(std::minmax(0u, 2u)));
+        QVERIFY(!RMeshSensitivity::eligibility(hanging).isEmpty());
+        QVERIFY(!RMeshAdaptivity::eligibility(hanging).isEmpty());
+        // A curved P2 boundary must stay on the parent polynomial after h/2;
+        // chord quarter points would incorrectly have y=-0.01 here.
+        RModel curved(source);
+        const uint curvedMid = mids.at(std::minmax(0u, 2u));
+        curved.setNode(curvedMid, RNode(0.5, -0.02, 0));
+        const auto curvedChildren = RMeshSensitivity::refineMarked(curved, {0}, 1000);
+        for (double x : {0.25, 0.75})
+        {
+            bool found = false;
+            for (uint n = 0; n < curvedChildren.getNNodes(); ++n)
+                found = found || (std::abs(curvedChildren.getNode(n).getX() - x) < 1e-12
+                    && std::abs(curvedChildren.getNode(n).getY() + 0.015) < 1e-12);
+            QVERIFY2(found, "Curved TRI2 quarter-edge node left its parent isoparametric geometry");
+        }
+        // Imported course 01 represents the full quadratic foot trace as one
+        // point group. Give that group a deliberately unrelated name.
+        const auto rootCondition = source.getLine(0).getBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT);
+        source.getLine(0).removeBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT);
+        for (uint n : {0u, 1u, mids.at(std::minmax(0u, 1u))})
+            source.addElement(element(R_ELEMENT_POINT, {n}), true, 0);
+        source.getPoint(0).setName("Arbitrary quadratic support trace");
+        source.getPoint(0).addBoundaryCondition(rootCondition);
+        constexpr double patchX = 0.25, patchY = 0.4;
+        for (uint n = 0; n < source.getNNodes(); ++n)
+        {
+            const auto node = source.getNode(n);
+            source.setNode(n, RNode(node.getX() + patchX, node.getY() + patchY, 0));
+        }
+        QVERIFY2(RMeshAdaptivity::eligibility(source).isEmpty(), qPrintable(RMeshAdaptivity::eligibility(source)));
+        for (uint level = 0; level < 3; ++level)
+        {
+            try { RSolver native(source, QString(), QString()); native.run(); }
+            catch (const RError &error) { QFAIL(qPrintable(error.getMessage())); }
+            const uint displacement = source.findVariable(R_VARIABLE_DISPLACEMENT);
+            QVERIFY(displacement != RConstants::eod);
+            for (uint n = 0; n < source.getNNodes(); ++n)
+                QVERIFY(std::abs(1000 * source.getVariable(displacement).getValue(0, n)
+                    - tipMm * (source.getNode(n).getX() - patchX) / length) < 1e-7);
+            const auto estimate = RMeshAdaptivity::estimate(source, 0.5);
+            QVERIFY2(estimate.relativeError < 1e-7, qPrintable(QString::number(estimate.relativeError, 'g', 15)));
+            if (level == 0)
+            {
+                // Three independent point supports describe nodal restraints,
+                // not one known quadratic boundary trace for residual masking.
+                RModel independent(source);
+                const RPoint original = independent.getPoint(0);
+                independent.getPoint(0).resize(1);
+                for (uint i = 1; i < original.size(); ++i)
+                {
+                    RPoint single(original); single.resize(1); single.set(0, original.get(i));
+                    independent.addPoint(single);
+                }
+                QVERIFY(RMeshAdaptivity::estimate(independent).relativeError > 1e-6);
+            }
+            std::set<uint> rootNodes;
+            for (uint i = 0; i < source.getPoint(0).size(); ++i)
+            {
+                const auto &cell = source.getElement(source.getPoint(0).get(i));
+                for (uint n = 0; n < cell.size(); ++n) rootNodes.insert(cell.getNodeId(n));
+            }
+            for (uint n = 0; n < source.getNNodes(); ++n)
+                if (std::abs(source.getNode(n).getX() - patchX) < 1e-12) QVERIFY(rootNodes.count(n));
+            if (level < 2)
+            {
+                uint rootCell = RConstants::eod;
+                for (uint e = 0; e < source.getNElements(); ++e)
+                {
+                    const auto &cell = source.getElement(e);
+                    if (cell.getType() != R_ELEMENT_TRI2) continue;
+                    uint roots = 0;
+                    for (uint n = 0; n < 3; ++n)
+                        roots += std::abs(source.getNode(cell.getNodeId(n)).getX() - patchX) < 1e-12;
+                    if (roots == 2) { rootCell = e; break; }
+                }
+                QVERIFY(rootCell != RConstants::eod);
+                source = RMeshSensitivity::refineMarked(source, {rootCell}, 1000);
+            }
+        }
+    }
+
+    void quadrilateralMarkedRefinementAndAffinePatch()
+    {
+        RModel source = strip();
+        source.setNode(3, RNode(1.2, width, 0)); // two warped isoparametric Q1 cells
+        QVERIFY2(RMeshAdaptivity::eligibility(source).isEmpty(), qPrintable(RMeshAdaptivity::eligibility(source)));
+        try { RSolver native(source, QString(), QString()); native.run(); }
+        catch (const RError &error) { QFAIL(qPrintable(error.getMessage())); }
+        const auto affine = RMeshAdaptivity::estimate(source);
+        QVERIFY(affine.relativeError < 1e-7);
+        const auto &u = source.getVariable(source.findVariable(R_VARIABLE_DISPLACEMENT));
+        for (uint n = 0; n < source.getNNodes(); ++n)
+            QVERIFY(std::abs(1000 * u.getValue(0, n) - tipMm * source.getNode(n).getX() / length) < 1e-7);
+        RModel clockwise(source);
+        for (uint e = 0; e < 2; ++e)
+        {
+            const auto old = clockwise.getElement(e);
+            clockwise.setElement(e, element(R_ELEMENT_QUAD1, {old.getNodeId(0), old.getNodeId(3), old.getNodeId(2), old.getNodeId(1)}), false);
+        }
+        const auto reversed = RMeshAdaptivity::estimate(clockwise);
+        QVERIFY(reversed.relativeError < 1e-7);
+        QVERIFY(std::abs(reversed.strainEnergy - affine.strainEnergy) < 1e-10);
+        // Two isolated endpoint point restraints must not hide a free edge's
+        // distributed traction residual. Preserve the solved field as an oracle.
+        RModel independent(source);
+        independent.getLine(0).removeBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT);
+        const auto rootBC = source.getLine(0).getBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT);
+        for (uint n : {0u, 1u})
+        {
+            const uint group = independent.getNPoints();
+            independent.addElement(element(R_ELEMENT_POINT, {n}), true, group);
+            independent.getPoint(group).addBoundaryCondition(rootBC);
+        }
+        QVERIFY(RMeshAdaptivity::estimate(independent).relativeError > 1e-6);
+        RModel mixed(source);
+        mixed.setElement(0, element(R_ELEMENT_TRI1, {0, 2, 3}), false);
+        QVERIFY(!RMeshAdaptivity::eligibility(mixed).isEmpty());
+        QVERIFY(!RMeshSensitivity::supportsLocal(mixed));
+        // A grid wider than the selected row/column makes global strip closure
+        // observable: distant cells must survive untouched.
+        source.setNNodes(35);
+        source.setNElements(0);
+        source.getSurface(0).resize(0);
+        source.getLine(0).resize(0); source.getLine(1).resize(0);
+        constexpr uint nx = 6, ny = 4;
+        for (uint i = 0; i <= nx; ++i)
+            for (uint j = 0; j <= ny; ++j)
+                source.setNode(i * (ny + 1) + j, RNode(length * i / nx, width * j / ny, 0));
+        for (uint i = 0; i < nx; ++i)
+            for (uint j = 0; j < ny; ++j)
+            {
+                const uint a = i * (ny + 1) + j, b = a + ny + 1;
+                source.addElement(element(R_ELEMENT_QUAD1, {a, b, b + 1, a + 1}), true, 0);
+            }
+        for (uint j = 0; j < ny; ++j)
+        {
+            source.addElement(element(R_ELEMENT_TRUSS1, {j, j + 1}), true, 0);
+            source.addElement(element(R_ELEMENT_TRUSS1, {nx * (ny + 1) + j, nx * (ny + 1) + j + 1}), true, 1 + j);
+            source.getLine(1 + j).setCrossArea(0);
+        }
+        auto &load = source.getLine(1).getBoundaryCondition(R_BOUNDARY_CONDITION_FORCE);
+        load.getComponent(load.findComponentPosition(R_VARIABLE_FORCE_X)).add(0, force / ny);
+        const RBoundaryCondition segmentLoad(load);
+        for (uint j = 1; j < ny; ++j) source.getLine(1 + j).addBoundaryCondition(segmentLoad);
+        auto &gravity = source.getSurface(0).getEnvironmentCondition(R_ENVIRONMENT_CONDITION_G_ACCELERATION);
+        gravity.getComponent(gravity.findComponentPosition(R_VARIABLE_G_ACCELERATION_X)).add(0, 981000.0);
+        try { RSolver native(source, QString(), QString()); native.run(); }
+        catch (const RError &error) { QFAIL(qPrintable(error.getMessage())); }
+        const auto estimate = RMeshAdaptivity::estimate(source);
+        QVERIFY(std::isfinite(estimate.relativeError));
+        QVERIFY(estimate.relativeError > 1e-6);
+        QVERIFY(!estimate.markedElements.empty());
+        const auto global = RMeshSensitivity::refine(source, 1000);
+        auto local = RMeshSensitivity::refineMarked(source, {0}, 1000);
+        QVERIFY(local.getNElements() > source.getNElements());
+        QVERIFY(local.getNElements() < global.getNElements());
+        uint unchanged = 0;
+        for (uint e = 0; e < source.getNElements(); ++e)
+        {
+            const auto &old = source.getElement(e);
+            if (old.getType() != R_ELEMENT_QUAD1) continue;
+            for (uint child = 0; child < local.getNElements(); ++child)
+            {
+                const auto &cell = local.getElement(child);
+                if (cell.getType() != R_ELEMENT_QUAD1) continue;
+                bool same = true;
+                for (uint n = 0; n < 4; ++n) same = same && old.getNodeId(n) == cell.getNodeId(n);
+                if (same) { ++unchanged; break; }
+            }
+        }
+        QVERIFY(unchanged > 0);
+        double cabinet = 0, area = 0;
+        for (uint g = 0; g < local.getNLines(); ++g)
+        {
+            const auto &line = local.getLine(g);
+            if (!line.hasBoundaryCondition(R_BOUNDARY_CONDITION_FORCE)) continue;
+            const auto &bc = line.getBoundaryCondition(R_BOUNDARY_CONDITION_FORCE);
+            cabinet += line.size() * bc.getComponent(bc.findComponentPosition(R_VARIABLE_FORCE_X)).getValue(0);
+        }
+        for (uint i = 0; i < local.getSurface(0).size(); ++i)
+        {
+            const auto &cell = local.getElement(local.getSurface(0).get(i));
+            QCOMPARE(cell.getType(), R_ELEMENT_QUAD1);
+            for (uint side = 0; side < 4; ++side)
+            {
+                const auto &a = local.getNode(cell.getNodeId(side));
+                const auto &b = local.getNode(cell.getNodeId((side + 1) % 4));
+                const double dx = b.getX() - a.getX(), dy = b.getY() - a.getY();
+                const double square = dx * dx + dy * dy;
+                for (uint n = 0; n < local.getNNodes(); ++n)
+                {
+                    const double px = local.getNode(n).getX() - a.getX(), py = local.getNode(n).getY() - a.getY();
+                    const double fraction = (px * dx + py * dy) / square;
+                    QVERIFY2(!(fraction > 1e-9 && fraction < 1 - 1e-9
+                        && std::abs(dx * py - dy * px) < 1e-10 * square), "Hanging node on refined QUAD1 edge");
+                }
+            }
+            double value = 0; QVERIFY(cell.findArea(local.getNodes(), value)); area += value;
+        }
+        QVERIFY(std::abs(cabinet - force) < 1e-8);
+        QVERIFY(std::abs(area - length * width) < 1e-12);
+        try { RSolver native(local, QString(), QString()); native.run(); }
+        catch (const RError &error) { QFAIL(qPrintable(error.getMessage())); }
+        const auto refined = RMeshAdaptivity::estimate(local);
+        QVERIFY(std::isfinite(refined.relativeError));
+        const auto values = RMeshSensitivity::measurements(local, {RR3Vector(length, width / 2, 0)});
+        const double expected = tipMm + 1000.0 * 7800 * 981000 * length * length / (2 * modulus);
+        QVERIFY(std::abs(values.first().toObject().value("uxMm").toDouble() - expected) < 1e-7);
+    }
+
+    void quadraticCourseworkFreshAcceptance()
+    {
+        const QString path = qEnvironmentVariable("RANGE_MESH_TRI2_COURSEWORK_INPUT");
+        if (path.isEmpty()) QSKIP("Set RANGE_MESH_TRI2_COURSEWORK_INPUT to fresh 00/01/04 input for acceptance.");
+        QTemporaryDir artifacts(artifactRoot + "/tri2-course-XXXXXX");
+        QVERIFY(artifacts.isValid());
+        artifacts.setAutoRemove(!qEnvironmentVariableIsSet("RANGE_MESH_KEEP_COURSEWORK"));
+        RModel source;
+        source.read(path);
+        QVERIFY2(RMeshAdaptivity::eligibility(source).isEmpty(), qPrintable(RMeshAdaptivity::eligibility(source)));
+        auto &cg = source.getMatrixSolverConf(RMatrixSolverConf::CG);
+        cg.setNInnerIterations(1000); cg.setNOuterIterations(50000);
+        cg.setSolverCvgValue(1e-11); cg.setOutputFrequency(0);
+        source.getMonitoringPointManager().clear();
+        const uint originalNodes = source.getNNodes(), originalElements = source.getNElements();
+        CourseMetrics baselineMetrics;
+        QJsonArray levels;
+        for (uint level = 0; level < 3; ++level)
+        {
+            QElapsedTimer timer; timer.start();
+            try { RSolver native(source, QString(), QString()); native.run(); }
+            catch (const RError &error) { QFAIL(qPrintable(error.getMessage())); }
+            const auto metrics = courseMetrics(source);
+            if (level == 0) baselineMetrics = metrics;
+            QVERIFY(std::abs(metrics.cabinetY + 840) < 1e-8);
+            QVERIFY(metrics.maximumSupportDisplacement < 1e-12);
+            bool circleBound = false;
+            for (uint g = 0; g < source.getNLines(); ++g)
+            {
+                const auto &line = source.getLine(g);
+                if (!line.hasCadCircle()) continue;
+                circleBound = true;
+                const auto &center = line.getCadCircleCenter();
+                for (uint i = 0; i < line.size(); ++i)
+                {
+                    const auto &cell = source.getElement(line.get(i));
+                    for (uint n = 0; n < cell.size(); ++n)
+                    {
+                        const auto &node = source.getNode(cell.getNodeId(n));
+                        QVERIFY(std::abs(std::hypot(node.getX() - center[0], node.getY() - center[1])
+                            - line.getCadCircleRadius()) < 1e-9);
+                    }
+                }
+            }
+            if (circleBound)
+            {
+                // A circle-projected P2 mesh changes its integrated polynomial
+                // area slightly toward the CAD circle; density remains fixed.
+                QVERIFY(std::abs(metrics.area - baselineMetrics.area) < 1e-4 * baselineMetrics.area);
+                QVERIFY(std::abs(metrics.gravityY / metrics.area
+                    - baselineMetrics.gravityY / baselineMetrics.area) < 1e-8);
+            }
+            else
+            {
+                QVERIFY(std::abs(metrics.area - baselineMetrics.area) < 1e-9);
+                QVERIFY(std::abs(metrics.gravityY - baselineMetrics.gravityY) < 1e-7);
+            }
+            QVERIFY2(std::abs(metrics.reactionY + metrics.cabinetY + metrics.gravityY) < 0.02,
+                qPrintable(QString("Reaction %1; applied %2").arg(metrics.reactionY, 0, 'g', 15)
+                    .arg(metrics.cabinetY + metrics.gravityY, 0, 'g', 15)));
+            QVERIFY(metrics.topDownMm > 0);
+            QVERIFY(metrics.mDownMm > 0);
+            for (uint n : baselineMetrics.supports) QVERIFY(metrics.supports.count(n));
+            for (uint n = 0; n < source.getNNodes(); ++n)
+                if (std::abs(source.getNode(n).getY()) < 1e-10) QVERIFY(metrics.fullyClamped.count(n));
+            const auto estimate = RMeshAdaptivity::estimate(source, 0.5);
+            QVERIFY(std::isfinite(estimate.relativeError));
+            QVERIFY(estimate.relativeError >= 0);
+            source.write(artifacts.path() + QString("/level-%1.rbm").arg(level), false);
+            uint surfaceElements = 0;
+            for (uint g = 0; g < source.getNSurfaces(); ++g) surfaceElements += source.getSurface(g).size();
+            QJsonObject row{{"level", int(level)}, {"nodes", int(source.getNNodes())}, {"elements", int(source.getNElements())},
+                {"surfaceElements", int(surfaceElements)},
+                {"areaM2", metrics.area}, {"circleBound", circleBound}, {"cabinetY_N", metrics.cabinetY}, {"gravityY_N", metrics.gravityY},
+                {"reactionY_N", metrics.reactionY}, {"topDownMm", metrics.topDownMm}, {"mDownMm", metrics.mDownMm},
+                {"relativeIndicator", estimate.relativeError}, {"marked", int(estimate.markedElements.size())},
+                {"solveAndEstimateMs", timer.elapsed()}};
+            if (level < 2)
+            {
+                QVERIFY(!estimate.markedElements.empty());
+                const auto global = RMeshSensitivity::refine(source, 200000);
+                auto candidate = RMeshSensitivity::refineMarked(source, estimate.markedElements, 200000);
+                row.insert("localFractionOfGlobalElements", double(candidate.getNElements()) / global.getNElements());
+                row.insert("addedElementsFractionOfGlobal", double(candidate.getNElements() - source.getNElements())
+                    / (global.getNElements() - source.getNElements()));
+                QVERIFY(candidate.getNElements() < global.getNElements());
+                source = candidate;
+            }
+            levels.append(row);
+            QFile report(artifacts.path() + "/acceptance.json");
+            QVERIFY(report.open(QIODevice::WriteOnly));
+            report.write(QJsonDocument(QJsonObject{{"input", path}, {"interpretation", "Mesh sensitivity and heuristic residual guidance; no exact-error certification"},
+                {"originalNodes", int(originalNodes)}, {"originalElements", int(originalElements)}, {"levels", levels}}).toJson());
+            qInfo().noquote() << "TRI2 course acceptance" << QJsonDocument(row).toJson(QJsonDocument::Compact) << artifacts.path();
+        }
+    }
+
+    void quadraticCourseworkGuiFreshAcceptance()
+    {
+        const QString path = qEnvironmentVariable("RANGE_MESH_TRI2_GUI_INPUT");
+        if (path.isEmpty()) QSKIP("Set RANGE_MESH_TRI2_GUI_INPUT to the saved CAD-bound course input for GUI acceptance.");
+        QTemporaryDir artifacts(artifactRoot + "/tri2-gui-XXXXXX");
+        QVERIFY(artifacts.isValid());
+        artifacts.setAutoRemove(!qEnvironmentVariableIsSet("RANGE_MESH_KEEP_COURSEWORK"));
+        RModel source;
+        source.read(path);
+        source.removeAllVariables();
+        const auto &cg = source.getMatrixSolverConf(RMatrixSolverConf::CG);
+        qInfo() << "Saved GUI source CG outer iterations" << cg.getNOuterIterations()
+                << "tolerance" << cg.getSolverCvgValue();
+        MeshSensitivityDialog dialog(source, solver, artifacts.path(), "cad-course-gui", 1,
+                                     [] { return true; }, false, nullptr, false);
+        dialog.resize(1100, 800);
+        dialog.show();
+        auto *baselineButton = dialog.findChild<QPushButton *>("meshSensitivityRefine");
+        QVERIFY(baselineButton);
+        QVERIFY2(baselineButton->isEnabled(), qPrintable(dialog.findChild<QLabel *>("meshSensitivityStatus")->text()));
+        QVERIFY(!dialog.findChild<QPushButton *>("meshSensitivityAccept")->isEnabled());
+        QTest::mouseClick(baselineButton, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog.isRunning(), 150000);
+        const QString directory = studyPath(artifacts.path());
+        QVERIFY(!directory.isEmpty());
+        const auto baselineReceipt = readJson(directory + "/study.json");
+        QCOMPARE(baselineReceipt.value("baselineProof").toString(), "recomputed");
+        const auto baselineAttempts = baselineReceipt.value("attempts").toArray();
+        QCOMPARE(baselineAttempts.size(), 1);
+        QCOMPARE(baselineAttempts.first().toObject().value("status").toString(), "complete");
+        RModel baselineResult;
+        baselineResult.read(directory + "/" + baselineAttempts.first().toObject().value("directory").toString() + "/run-00000.rbm");
+        const auto initial = RMeshAdaptivity::estimate(baselineResult);
+        QVERIFY(initial.relativeError > 0);
+        const double targetPercent = std::min(20.0, initial.relativeError * 50.0);
+        auto *target = dialog.findChild<QDoubleSpinBox *>("meshSensitivityAdaptiveTolerance");
+        auto *start = dialog.findChild<QPushButton *>("meshSensitivityAdaptiveStart");
+        QVERIFY(target); QVERIFY(start); QVERIFY(start->isEnabled());
+        target->setValue(targetPercent);
+        QTest::mouseClick(start, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(!dialog.isRunning(), 450000);
+        const auto receipt = readJson(directory + "/study.json");
+        const auto adaptive = receipt.value("adaptive").toObject();
+        const QString outcome = adaptive.value("status").toString();
+        QVERIFY2(outcome == "converged" || outcome == "budget" || outcome == "stagnated",
+                 qPrintable(QString::fromUtf8(QJsonDocument(receipt).toJson())));
+        const auto attempts = receipt.value("attempts").toArray();
+        QVERIFY(attempts.size() >= 2);
+        QVERIFY(attempts.size() <= MeshSensitivityDialog::maximumAttempts);
+        QCOMPARE(receipt.value("levels").toArray().size(), attempts.size());
+        QVERIFY(adaptive.value("estimates").toArray().size() >= 2);
+        for (qsizetype i = 0; i < attempts.size(); ++i)
+        {
+            const auto attempt = attempts[i].toObject();
+            QCOMPARE(attempt.value("status").toString(), "complete");
+            QCOMPARE(attempt.value("scope").toString(), i == 0 ? QString("baseline") : QString("adaptive"));
+            RModel solved;
+            solved.read(directory + "/" + attempt.value("directory").toString() + "/run-00000.rbm");
+            const auto metrics = courseMetrics(solved);
+            QVERIFY(std::abs(metrics.cabinetY + 840) < 1e-8);
+            QVERIFY(std::abs(metrics.reactionY + metrics.cabinetY + metrics.gravityY) < 0.02);
+            QVERIFY(metrics.maximumSupportDisplacement < 1e-12);
+            for (uint n = 0; n < solved.getNNodes(); ++n)
+                if (std::abs(solved.getNode(n).getY()) < 1e-10) QVERIFY(metrics.fullyClamped.count(n));
+            qInfo() << "GUI native level" << i << "elements" << solved.getNElements()
+                    << "topDownMm" << metrics.topDownMm << "mDownMm" << metrics.mDownMm
+                    << "gravityY_N" << metrics.gravityY << "reactionY_N" << metrics.reactionY;
+        }
+        auto *preview = dialog.findChild<QWidget *>("meshSensitivityMarkingPreview");
+        auto *caption = dialog.findChild<QLabel *>("meshSensitivityMarkingCaption");
+        QVERIFY(preview); QVERIFY(preview->isVisible());
+        QVERIFY(!preview->accessibleDescription().isEmpty());
+        QVERIFY(caption); QVERIFY(caption->isVisible()); QVERIFY(!caption->text().isEmpty());
+        const QString capture = qEnvironmentVariable("RANGE_MESH_TRI2_GUI_CAPTURE");
+        if (!capture.isEmpty())
+        {
+            QVERIFY(QFileInfo(capture).isAbsolute());
+            QVERIFY(QFileInfo(capture).absoluteFilePath().startsWith(QDir(artifactRoot).absolutePath() + "/"));
+            QVERIFY(QDir().mkpath(QFileInfo(capture).absolutePath()));
+            QTest::qWait(100);
+            QVERIFY(dialog.grab().save(capture));
+        }
+        qInfo().noquote() << "Fresh CAD-course GUI evidence" << directory << "status" << outcome;
     }
 
     void constantStrainAdaptiveEstimateNeedsNoSolve()

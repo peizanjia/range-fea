@@ -16,7 +16,7 @@ BUILD = ROOT / "build" / "coursework-windows"
 WORK = ROOT / "artifacts" / "coursework-windows"
 
 
-def verify_zip(archive):
+def verify_zip(archive, gmsh_enabled=False):
     required = [
         "bin/fea.exe", "bin/fea-solver.exe", "bin/range-workflow-native.exe",
         "bin/range-workflow-isolation-launcher.exe", "bin/range-mesh-worker.exe",
@@ -27,11 +27,16 @@ def verify_zip(archive):
         "examples/coursework-141/models/00-baseline-frame.rbm",
         "examples/coursework-141/models/01-frame-141.rbm",
         "examples/coursework-141/models/02-assign-conditions.rbm",
+        "examples/coursework-141/models/08-gmsh-adaptive-seed-A.rbm",
         "examples/coursework-141/adaptive/l-base.rbm",
         "examples/coursework-141/piezo/cantilever-MPC.csv",
     ]
     with ZipFile(archive) as bundle:
         members = set(bundle.namelist())
+        if gmsh_enabled:
+            required.append("bin/range-gmsh-sketch.exe")
+            if not any(f"{archive.stem}/bin/{name}" in members for name in ("gmsh-4.15.dll", "gmsh.dll")):
+                raise SystemExit("Coursework ZIP is missing the selected Gmsh runtime DLL.")
         missing = [name for name in required if f"{archive.stem}/{name}" not in members]
         if missing:
             raise SystemExit(f"Coursework ZIP is missing: {', '.join(missing)}")
@@ -82,7 +87,7 @@ def main():
     config = (BUILD / "CPackConfig.cmake").read_text(encoding="utf-8")
     name = re.search(r'^set\(CPACK_PACKAGE_FILE_NAME "([^"]+)"\)', config, re.MULTILINE).group(1)
     archive = BUILD / f"{name}.zip"
-    verify_zip(archive)
+    verify_zip(archive, gmsh_enabled=args.gmsh is not None)
     print(f"Verified ZIP: {archive}")
 
 
