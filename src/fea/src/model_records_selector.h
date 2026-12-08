@@ -65,6 +65,7 @@ class ModelRecordsSelector : public QWidget
         QComboBox *modeChoice = nullptr;
         QList<uint> listedModes;
         QAction *phasePlayAction;
+        QAction *phaseExportAction;
         QTimer *phaseTimer;
         QElapsedTimer phaseClock;
         double phasePosition = 90.0;
@@ -75,6 +76,8 @@ class ModelRecordsSelector : public QWidget
 
         //! A modal phase is a display transformation, never a result record.
         bool isModalResult() const;
+        //! A single static displacement field can be cycled without loading records.
+        bool isStaticDisplacementResult() const;
         void updateModalPhase();
         void stopModalPhase();
         void exportModalCycle();

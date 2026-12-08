@@ -4,6 +4,8 @@ uniform mat4 uProjection;
 uniform mat4 uModelView;
 
 attribute vec3  aPosition;
+attribute vec3  aUndeformedPosition;
+uniform vec4 uDeformationInterpolation;
 attribute vec3  aNormal;
 attribute vec4  aColor;      // UNSIGNED_BYTE, normalised to [0,1] by GL driver
 attribute float aTexCoord;
@@ -15,7 +17,8 @@ varying float vTexCoord;
 
 void main()
 {
-    vec4 worldPos = uModelView * vec4(aPosition, 1.0);
+    vec4 worldPos = uModelView * vec4(uDeformationInterpolation.w > 0.5
+        ? mix(aUndeformedPosition, aPosition, uDeformationInterpolation.x) : aPosition, 1.0);
     gl_Position   = uProjection * worldPos;
     gl_ClipVertex = worldPos;
     vFragPos  = worldPos.xyz;

@@ -39,9 +39,6 @@ class ValueScale : public QWidget
         //! Exponent spin box.
         QSpinBox *exponentSpinBox;
 
-        //! Setting scale allowed.
-        bool setScaleAllowed;
-
     public:
 
         //! Constructor.
@@ -59,9 +56,6 @@ class ValueScale : public QWidget
         void valueChanged(double value);
 
     private slots:
-
-        //! Scale edit changed.
-        void onScaleEditChanged(double value);
 
         //! Expand button clicked.
         void onExpandButtonClicked();

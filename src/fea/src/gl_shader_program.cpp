@@ -61,6 +61,7 @@ bool GLShaderProgram::load(const QString &vertexPath, const QString &fragmentPat
     this->program.bindAttributeLocation("aNormal",   1);
     this->program.bindAttributeLocation("aColor",    2);
     this->program.bindAttributeLocation("aTexCoord", 3);
+    this->program.bindAttributeLocation("aUndeformedPosition", 4);
 
     if (!this->program.link())
     {
@@ -101,6 +102,7 @@ bool GLShaderProgram::loadFromSource(const char *vertSrc, const char *fragSrc)
     this->program.bindAttributeLocation("aNormal",   1);
     this->program.bindAttributeLocation("aColor",    2);
     this->program.bindAttributeLocation("aTexCoord", 3);
+    this->program.bindAttributeLocation("aUndeformedPosition", 4);
 
     if (!this->program.link())
     {

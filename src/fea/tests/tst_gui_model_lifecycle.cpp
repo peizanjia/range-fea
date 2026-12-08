@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QFile>
+#include <QImage>
 #include <QDir>
 #include <QLabel>
 #include <QLineEdit>
@@ -847,6 +848,118 @@ private slots:
         QCOMPARE(selector->getCurrentVariableType(), R_VARIABLE_DISPLACEMENT);
     }
 
+    void resultFieldSelectionAppliesContourAndMatchingLegendOnce()
+    {
+        auto *session = Application::instance()->getSession();
+        auto *window = Application::instance()->getMainWindow();
+        auto *selector = window->findChild<ResultsVariableSelector *>();
+        auto *editor = window->findChild<ResultsVariableTree *>();
+        QVERIFY(selector); QVERIFY(editor);
+        auto model = fixture("Static contour source");
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        model.setNLines(1);
+        model.getLine(0).add(0);
+        RVariable displacement(R_VARIABLE_DISPLACEMENT, R_VARIABLE_APPLY_NODE);
+        displacement.resize(3, 2);
+        displacement.setValue(0, 1, 0.003);
+        displacement.setValue(1, 1, 0.004);
+        model.addVariable(displacement);
+        RVariable stress(R_VARIABLE_STRESS_VON_MISES, R_VARIABLE_APPLY_NODE);
+        stress.resize(1, 2);
+        stress.setValue(0, 0, 10.0);
+        stress.setValue(0, 1, 30.0);
+        model.addVariable(stress);
+        model.markResultsCurrent();
+        session->addModel(model);
+        session->setModelSelected(0, true);
+        session->setEntitySelected(0, R_ENTITY_GROUP_LINE, 0, true);
+        const auto stamp = session->modelCommandStamp(0);
+        const auto physicalFingerprint = [](RModel model) {
+            // Compare geometry, analysis inputs and result values independently
+            // of the visualization metadata exercised by this test.
+            for (uint i = 0; i < model.getNElementGroups(); ++i)
+                model.getElementGroupPtr(i)->getData().getVariableData().clear();
+            for (uint i = 0; i < model.getNVariables(); ++i)
+                model.getVariable(i).getVariableData() = RVariableData();
+            return RModelCommandService::stateFingerprint(model);
+        };
+        const auto inputFingerprint = physicalFingerprint(session->getModel(0));
+        QVERIFY(selector->setCurrentVariableType(R_VARIABLE_STRESS_VON_MISES));
+        const auto scalarType = [&] {
+            const auto &data = session->getModel(0).getLine(0).getData().getVariableData();
+            RVariableType active = R_VARIABLE_NONE;
+            for (const auto &entry : data)
+                if (entry.second & R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR)
+                {
+                    if (active != R_VARIABLE_NONE) return R_VARIABLE_NONE;
+                    active = entry.first;
+                }
+            return active;
+        };
+        const auto variable = [&](RVariableType type) -> const RVariable & {
+            const auto &current = session->getModel(0);
+            return current.getVariable(current.findVariable(type));
+        };
+        const auto checkbox = [editor](const QString &text) -> QCheckBox * {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            for (auto *box : editor->findChildren<QCheckBox *>())
+                if (box->text() == text) return box;
+            return nullptr;
+        };
+        QCOMPARE(scalarType(), R_VARIABLE_STRESS_VON_MISES);
+        QVERIFY(variable(R_VARIABLE_STRESS_VON_MISES).getVariableData().getDisplayValueRange());
+        QCOMPARE(variable(R_VARIABLE_STRESS_VON_MISES).getVariableData().getMinDisplayValue(), 10.0);
+        QCOMPARE(variable(R_VARIABLE_STRESS_VON_MISES).getVariableData().getMaxDisplayValue(), 30.0);
+        QVERIFY(!QImage(variable(R_VARIABLE_STRESS_VON_MISES).getVariableData().getValueRangeName()).isNull());
+        auto *summary = qobject_cast<QLabel *>(editor->itemWidget(editor->topLevelItem(0), 0));
+        QVERIFY(summary);
+        QVERIFY(summary->text().contains(variable(R_VARIABLE_STRESS_VON_MISES).getUnits()));
+        auto *legend = checkbox("Display value range");
+        QVERIFY(legend); QVERIFY(legend->isChecked());
+        legend->setChecked(false);
+        QVERIFY(!variable(R_VARIABLE_STRESS_VON_MISES).getVariableData().getDisplayValueRange());
+        // Repopulation happens for entity/results notifications too. It must not
+        // undo an explicit legend toggle or repeatedly invalidate render lists.
+        QSignalSpy changes(session, &Session::displayPropertiesChanged);
+        session->setResultsChanged(0);
+        session->setResultsChanged(0);
+        QVERIFY(!variable(R_VARIABLE_STRESS_VON_MISES).getVariableData().getDisplayValueRange());
+        QCOMPARE(changes.count(), 0);
+        QVERIFY(selector->setCurrentVariableType(R_VARIABLE_DISPLACEMENT));
+        QCOMPARE(scalarType(), R_VARIABLE_DISPLACEMENT);
+        QVERIFY(variable(R_VARIABLE_DISPLACEMENT).getVariableData().getDisplayValueRange());
+        QVERIFY(!variable(R_VARIABLE_STRESS_VON_MISES).getVariableData().getDisplayValueRange());
+        QCOMPARE(variable(R_VARIABLE_DISPLACEMENT).getVariableData().getMinDisplayValue(), 0.0);
+        QVERIFY(qAbs(variable(R_VARIABLE_DISPLACEMENT).getVariableData().getMaxDisplayValue() - 0.005) < 1e-15);
+        auto *contour = checkbox(REntityGroupData::getVariableDisplayName(R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR));
+        QVERIFY(contour); QVERIFY(contour->isChecked());
+        contour->setChecked(false);
+        QCOMPARE(scalarType(), R_VARIABLE_NONE);
+        session->setResultsChanged(0);
+        QCOMPARE(scalarType(), R_VARIABLE_NONE);
+        contour = checkbox(REntityGroupData::getVariableDisplayName(R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR));
+        QVERIFY(contour); contour->setChecked(true);
+        QCOMPARE(scalarType(), R_VARIABLE_DISPLACEMENT);
+        QVERIFY(selector->setCurrentVariableType(R_VARIABLE_STRESS_VON_MISES));
+        QCOMPARE(scalarType(), R_VARIABLE_STRESS_VON_MISES);
+        QVERIFY(!variable(R_VARIABLE_STRESS_VON_MISES).getVariableData().getDisplayValueRange());
+        QVERIFY(selector->setCurrentVariableType(R_VARIABLE_DISPLACEMENT));
+        QCOMPARE(scalarType(), R_VARIABLE_DISPLACEMENT);
+        QVERIFY(variable(R_VARIABLE_DISPLACEMENT).getVariableData().getDisplayValueRange());
+        QCOMPARE(variable(R_VARIABLE_DISPLACEMENT).getValue(0, 1), 0.003);
+        QCOMPARE(variable(R_VARIABLE_DISPLACEMENT).getValue(1, 1), 0.004);
+        QCOMPARE(variable(R_VARIABLE_STRESS_VON_MISES).getValue(0, 1), 30.0);
+        // The three explicit result notifications simulate publication and
+        // advance the runtime revision. Field and display operations do not.
+        QCOMPARE(session->modelCommandStamp(0), std::make_pair(stamp.first, stamp.second + 3));
+        QCOMPARE(physicalFingerprint(session->getModel(0)), inputFingerprint);
+        QVERIFY(!session->getModel(0).hasStaleResults());
+        session->getModel(0).setNVariables(0);
+        session->setResultsChanged(0);
+        QCOMPARE(selector->getCurrentVariableType(), R_VARIABLE_NONE);
+        QCOMPARE(editor->topLevelItemCount(), 0);
+    }
+
     void fitDeformationShowsSelectedEntitiesWithoutChangingResults()
     {
         auto *session = Application::instance()->getSession();
@@ -900,6 +1013,57 @@ private slots:
             if (event[0].toUInt() == 0 && event[1].value<REntityGroupType>() == R_ENTITY_GROUP_VECTOR_FIELD)
                 refreshedDerivedField = true;
         QVERIFY(refreshedDerivedField);
+    }
+
+    void staticDeformationPlaysAndPausesWithoutLoadingAnotherRecord()
+    {
+        auto *application = Application::instance();
+        auto *session = application->getSession();
+        auto *window = application->getMainWindow();
+        auto model = fixture("Static animation source");
+        model.setProblemTaskTree(RProblemTaskItem(R_PROBLEM_STRESS));
+        model.setNLines(1);
+        model.getLine(0).add(0);
+        RVariable displacement(R_VARIABLE_DISPLACEMENT, R_VARIABLE_APPLY_NODE);
+        displacement.resize(3, 2);
+        displacement.setValue(1, 1, 0.05);
+        displacement.getVariableData().setScale(5);
+        model.addVariable(displacement);
+        model.markResultsCurrent();
+        session->addModel(model);
+        session->setModelSelected(0, true);
+        auto *results = window->findChild<QToolButton *>("workspaceResults");
+        auto *animation = window->findChild<QToolButton *>("workspaceAnimation");
+        auto *selector = window->findChild<ModelRecordsSelector *>();
+        QVERIFY(results && animation && selector);
+        const bool visible = window->isVisible();
+        const auto restore = qScopeGuard([&] {
+            results->click();
+            if (!visible) window->hide();
+        });
+        window->show();
+        results->click();
+        animation->click();
+        auto *play = selector->findChild<QAction *>("modalPhasePlay");
+        auto *phase = selector->findChild<QSlider *>("modalPhaseSlider");
+        QVERIFY(play && phase);
+        QTRY_VERIFY(phase->isVisible());
+        QCOMPARE(play->text(), ModelRecordsSelector::tr("Play deformation"));
+        const auto stamp = session->modelCommandStamp(0);
+        QSignalSpy loads(selector, &ModelRecordsSelector::recordFinished);
+        QSignalSpy phaseChanges(phase, &QSlider::valueChanged);
+        play->trigger();
+        QTRY_VERIFY(phaseChanges.count() >= 2);
+        QCOMPARE(play->text(), ModelRecordsSelector::tr("Pause deformation"));
+        play->trigger();
+        const int paused = phase->value();
+        QTest::qWait(150);
+        QCOMPARE(phase->value(), paused);
+        QCOMPARE(loads.count(), 0);
+        QCOMPARE(session->modelCommandStamp(0), stamp);
+        const auto &result = session->getModel(0).getVariable(0);
+        QCOMPARE(result.getValue(1, 1), 0.05);
+        QCOMPARE(result.getVariableData().getScale(), 5.0);
     }
 
     void recordTimelineSeeksSparseFramesAndShowsPhysicalTime()

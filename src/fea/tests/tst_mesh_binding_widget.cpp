@@ -197,6 +197,38 @@ class TestMeshBindingWidget : public QObject
 {
     Q_OBJECT
 private slots:
+    void resultScaleRendersOnlyAfterConfirmation()
+    {
+        ValueScale field(QStringLiteral("Deformation scale"));
+        auto *input = field.findChild<QLineEdit *>("resultScaleInput");
+        auto *apply = field.findChild<QPushButton *>("applyResultScale");
+        QVERIFY(input && apply);
+        QSignalSpy changes(&field, &ValueScale::valueChanged);
+        input->selectAll();
+        QTest::keyClicks(input, "125.5");
+        QCOMPARE(changes.size(), 0);
+        QCOMPARE(field.getValue(), 1.0);
+        QVERIFY(apply->isEnabled());
+        QTest::keyClick(input, Qt::Key_Return);
+        QCOMPARE(changes.size(), 1);
+        QCOMPARE(changes.last()[0].toDouble(), 125.5);
+        QTest::keyClick(input, Qt::Key_Return);
+        QCOMPARE(changes.size(), 1);
+        input->selectAll();
+        QTest::keyClicks(input, "2e-");
+        QVERIFY(!apply->isEnabled());
+        QTest::keyClick(input, Qt::Key_Return);
+        QCOMPARE(changes.size(), 1);
+        QTest::keyClicks(input, "3");
+        QCOMPARE(changes.size(), 1);
+        apply->click();
+        QCOMPARE(changes.size(), 2);
+        QCOMPARE(field.getValue(), 0.002);
+        field.setValue(-20.);
+        QCOMPARE(changes.size(), 3);
+        QCOMPARE(field.getValue(), -20.);
+    }
+
     void initTestCase()
     {
         QVERIFY(QStandardPaths::isTestModeEnabled());

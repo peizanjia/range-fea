@@ -18,7 +18,13 @@ class ResultsVariableSelector : public VariableSelector
     private:
 
         void populate();
+        void applyCurrentVariable();
+        struct DisplayPreference { bool scalar = true; bool legend = true; };
         QHash<QString, RVariableType> documentVariables;
+        QHash<QString, RVariableType> displayedVariables;
+        QHash<QString, QHash<int, DisplayPreference>> displayPreferences;
+        QHash<QString, QHash<int, QPair<double, double>>> automaticRanges;
+        bool refreshing = false;
 };
 
 #endif // RESULTS_VARIABLE_SELECTOR_H

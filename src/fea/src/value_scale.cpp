@@ -3,6 +3,8 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QGroupBox>
+#include <QSignalBlocker>
+#include <cmath>
 
 #include <rbl_utils.h>
 
@@ -17,7 +19,6 @@ ValueScale::ValueScale(const QString &title, QWidget *parent)
     , expandable(false)
     , mantis(1.0)
     , exponent(1.0)
-    , setScaleAllowed(true)
 {
     QVBoxLayout *mainLayout = new QVBoxLayout;
     mainLayout->setContentsMargins(0,0,0,0);
@@ -36,6 +37,23 @@ ValueScale::ValueScale(const QString &title, QWidget *parent)
     this->scaleEdit = new ValueLineEdit(-ValueScale::mantisScale*std::pow(10,ValueScale::exponentSize),ValueScale::mantisScale*std::pow(10,ValueScale::exponentSize));
     this->scaleEdit->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Minimum);
     editLayout->addWidget(this->scaleEdit);
+    this->scaleEdit->setObjectName("resultScaleInput");
+    auto *apply = new QPushButton(tr("Apply"), scaleGroupBox);
+    apply->setObjectName("applyResultScale");
+    apply->setAutoDefault(false);
+    apply->setEnabled(false);
+    editLayout->addWidget(apply);
+    connect(this->scaleEdit, &QLineEdit::textEdited, this, [this, apply] {
+        apply->setEnabled(this->scaleEdit->hasAcceptableInput() && std::isfinite(this->scaleEdit->getValue())
+                          && this->scaleEdit->getValue() != this->getValue());
+    });
+    const auto commit = [this, apply] {
+        if (!apply->isEnabled() || !this->scaleEdit->hasAcceptableInput()) return;
+        apply->setEnabled(false);
+        this->setValue(this->scaleEdit->getValue());
+    };
+    connect(apply, &QPushButton::clicked, this, commit);
+    connect(this->scaleEdit, &QLineEdit::returnPressed, this, commit);
 
     this->expandButton = new QPushButton(tr("more"));
     this->expandButton->setSizePolicy(QSizePolicy::Minimum,QSizePolicy::Minimum);
@@ -94,8 +112,6 @@ ValueScale::ValueScale(const QString &title, QWidget *parent)
         this->expandButton->setText(tr("less"));
     }
 
-    QObject::connect(this->scaleEdit,&ValueLineEdit::valueChanged,this,&ValueScale::onScaleEditChanged);
-
     QObject::connect(this->expandButton,&QPushButton::clicked,this,&ValueScale::onExpandButtonClicked);
 
     QObject::connect(this->mantisSlider,&QSlider::valueChanged,this,&ValueScale::onMantisSliderChanged);
@@ -113,29 +129,21 @@ double ValueScale::getValue() const
 
 void ValueScale::setValue(double value)
 {
+    if (!std::isfinite(value)) return;
+    const bool changed = this->getValue() != value;
     this->mantis = RUtil::frexp10(value,&this->exponent);
     this->mantis *= 10;
     this->exponent -= 1;
-    this->mantisEdit->setValue(this->mantis);
-    this->exponentSpinBox->setValue(this->exponent);
-    this->scaleEdit->setValue(value);
-}
-
-void ValueScale::onScaleEditChanged(double value)
-{
-    this->setScaleAllowed = false;
-
-    this->mantis = RUtil::frexp10(value,&this->exponent);
-    this->mantis *= 10;
-    this->exponent -= 1;
-    this->blockSignals(true);
-    this->mantisEdit->setValue(this->mantis);
-    this->exponentSpinBox->setValue(this->exponent);
-    this->blockSignals(false);
-
-    this->setScaleAllowed = true;
-
-    emit this->valueChanged(value);
+    {
+        const QSignalBlocker blockMantis(this->mantisEdit), blockExponent(this->exponentSpinBox),
+                             blockSlider(this->mantisSlider);
+        this->mantisEdit->setValue(this->mantis);
+        this->exponentSpinBox->setValue(this->exponent);
+        this->mantisSlider->setValue(qRound(mantisSize * this->mantis / mantisScale));
+    }
+    this->scaleEdit->restoreDraftText(QLocale().toString(value, 'g', QLocale::FloatingPointShortest));
+    if (auto *apply = findChild<QPushButton *>("applyResultScale")) apply->setEnabled(false);
+    if (changed) emit this->valueChanged(value);
 }
 
 void ValueScale::onExpandButtonClicked()
@@ -157,12 +165,7 @@ void ValueScale::onMantisSliderChanged(int value)
     this->mantis = ValueScale::mantisScale * value / double(ValueScale::mantisSize);
     double scale = this->getValue();
     this->blockSignals(true);
-    if (this->setScaleAllowed)
-    {
-        this->scaleEdit->blockSignals(true);
-        this->scaleEdit->setValue(scale);
-        this->scaleEdit->blockSignals(false);
-    }
+    this->scaleEdit->restoreDraftText(QLocale().toString(scale, 'g', QLocale::FloatingPointShortest));
     this->mantisEdit->setValue(this->mantis);
     this->blockSignals(false);
 
@@ -175,12 +178,7 @@ void ValueScale::onMantisEditChanged(double value)
     double scale = this->getValue();
     int mantisPositon = ceil(ValueScale::mantisSize * value / ValueScale::mantisScale);
     this->blockSignals(true);
-    if (this->setScaleAllowed)
-    {
-        this->scaleEdit->blockSignals(true);
-        this->scaleEdit->setValue(scale);
-        this->scaleEdit->blockSignals(false);
-    }
+    this->scaleEdit->restoreDraftText(QLocale().toString(scale, 'g', QLocale::FloatingPointShortest));
     this->mantisSlider->setValue(mantisPositon);
     this->blockSignals(false);
 
@@ -192,12 +190,7 @@ void ValueScale::onExponentSpinBoxChanged(int value)
     this->exponent = value;
     double scale = this->getValue();
     this->blockSignals(true);
-    if (this->setScaleAllowed)
-    {
-        this->scaleEdit->blockSignals(true);
-        this->scaleEdit->setValue(scale);
-        this->scaleEdit->blockSignals(false);
-    }
+    this->scaleEdit->restoreDraftText(QLocale().toString(scale, 'g', QLocale::FloatingPointShortest));
     this->blockSignals(false);
 
     emit this->valueChanged(scale);

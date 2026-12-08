@@ -6,13 +6,16 @@
 #include <QEvent>
 #include <QMatrix4x4>
 #include <QPainter>
+#include <QSet>
 #include <QGuiApplication>
 //#include <QDesktopWidget>
 #include <QScreen>
+#include <QScopeGuard>
 
 #include <rbl_stop_watch.h>
 #include <rml_display_range.h>
 
+#include "gl_texture.h"
 #include "gl_widget.h"
 #include <cmath>
 #include <limits>
@@ -166,6 +169,7 @@ void GLWidget::setModelID(uint modelID)
 {
     R_LOG_TRACE_IN;
     this->modelID = modelID;
+    this->setStaticDisplacementMultiplier(std::nullopt);
     this->setModalDisplacementMultiplier(std::nullopt);
     R_LOG_TRACE_OUT;
 }
@@ -184,12 +188,14 @@ QSize GLWidget::sizeHint() const
 
 double GLWidget::getModalDisplacementMultiplier() const
 {
+    if (this->staticDisplacementMultiplier)
+        return this->staticAnimationEndpoint.value_or(*this->staticDisplacementMultiplier);
     return this->modalDisplacementMultiplier.value_or(1.0);
 }
 
 uint GLWidget::displayDisplacementVariable(const Model &model, const REntityGroupData &group) const
 {
-    if (this->modalDisplacementMultiplier)
+    if (this->modalDisplacementMultiplier || this->staticDisplacementMultiplier)
     {
         const uint position = model.findVariable(R_VARIABLE_DISPLACEMENT);
         if (position < model.getNVariables()) return position;
@@ -204,6 +210,78 @@ void GLWidget::setModalDisplacementMultiplier(std::optional<double> multiplier)
     this->modalDisplacementMultiplier = multiplier;
     this->glModelList.invalidateAll();
     this->glVoidModelList.invalidateAll();
+    this->update();
+}
+
+namespace
+{
+template<class Operation>
+void visitAnimationBuffers(GLModelList &list, GLModelList &base, Operation operation)
+{
+    for (uint i = 0; i < list.getNGlPointLists(); ++i)
+        operation(list.getGlPointList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL),
+            i < base.getNGlPointLists() ? &base.getGlPointList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL) : nullptr);
+    for (uint i = 0; i < list.getNGlLineLists(); ++i)
+        operation(list.getGlLineList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL),
+            i < base.getNGlLineLists() ? &base.getGlLineList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL) : nullptr);
+    for (uint i = 0; i < list.getNGlSurfaceLists(); ++i)
+        operation(list.getGlSurfaceList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL),
+            i < base.getNGlSurfaceLists() ? &base.getGlSurfaceList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL) : nullptr);
+    for (uint i = 0; i < list.getNGlVolumeLists(); ++i)
+        operation(list.getGlVolumeList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL),
+            i < base.getNGlVolumeLists() ? &base.getGlVolumeList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL) : nullptr);
+    for (uint i = 0; i < list.getNGlVectorFieldLists(); ++i)
+        operation(list.getGlVectorFieldList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL),
+            i < base.getNGlVectorFieldLists() ? &base.getGlVectorFieldList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL) : nullptr);
+    for (uint i = 0; i < list.getNGlScalarFieldLists(); ++i)
+        operation(list.getGlScalarFieldList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL),
+            i < base.getNGlScalarFieldLists() ? &base.getGlScalarFieldList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL) : nullptr);
+    for (uint i = 0; i < list.getNGlStreamLineLists(); ++i)
+        operation(list.getGlStreamLineList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL),
+            i < base.getNGlStreamLineLists() ? &base.getGlStreamLineList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL) : nullptr);
+    for (uint i = 0; i < list.getNGlCutLists(); ++i)
+        operation(list.getGlCutList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL),
+            i < base.getNGlCutLists() ? &base.getGlCutList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL) : nullptr);
+    for (uint i = 0; i < list.getNGlIsoLists(); ++i)
+        operation(list.getGlIsoList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL),
+            i < base.getNGlIsoLists() ? &base.getGlIsoList(i).getVBO(GL_ENTITY_LIST_ITEM_NORMAL) : nullptr);
+}
+}
+
+void GLWidget::invalidateStaticAnimation()
+{
+    visitAnimationBuffers(this->glModelList, this->staticUndeformedList,
+        [](GLVertexBuffer &buffer, const GLVertexBuffer *) { buffer.setDeformationInterpolation(nullptr, 1.0); });
+    this->staticAnimationCacheReady = false;
+    if (this->staticDisplacementMultiplier) this->glModelList.invalidateAll();
+}
+
+void GLWidget::pairStaticAnimationBuffers()
+{
+    visitAnimationBuffers(this->glModelList, this->staticUndeformedList,
+        [this](GLVertexBuffer &buffer, const GLVertexBuffer *base) {
+            buffer.setDeformationInterpolation(base, this->staticDisplacementMultiplier.value_or(1.0));
+        });
+}
+
+void GLWidget::setStaticDisplacementMultiplier(std::optional<double> multiplier)
+{
+    if ((multiplier && (!std::isfinite(*multiplier) || *multiplier < 0.0 || *multiplier > 1000.0))
+        || multiplier == this->staticDisplacementMultiplier) return;
+    const bool enteringOrLeaving = multiplier.has_value() != this->staticDisplacementMultiplier.has_value();
+    this->staticDisplacementMultiplier = multiplier;
+    if (enteringOrLeaving)
+    {
+        this->invalidateStaticAnimation();
+        this->glModelList.invalidateAll();
+        this->glVoidModelList.invalidateAll();
+        if (!multiplier && this->context() && !this->staticAnimationCacheReady)
+        {
+            this->makeCurrent();
+            this->staticUndeformedList.clear();
+            this->doneCurrent();
+        }
+    }
     this->update();
 }
 
@@ -585,8 +663,28 @@ void GLWidget::drawModel()
         RStopWatch modelDrawStopWatch;
         modelDrawStopWatch.reset();
 
+        GLTexture::FrameCache palettes;
+        auto &model = Application::instance()->getSession()->getModel(this->getModelID());
+        if (!this->useGlVoidModelList && this->staticDisplacementMultiplier && !this->staticAnimationCacheReady)
+        {
+            this->staticUndeformedList.invalidateAll();
+            // Build the same renderer's two endpoints once. Curved edges, scalar
+            // colors, visible groups and primitive ordering remain identical.
+            // Hide these preparation passes; subsequent frames change a uniform.
+            GL_SAFE_CALL(glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
+            GL_SAFE_CALL(glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE));
+            this->staticAnimationEndpoint = 0.0;
+            model.glDraw(this);
+            this->staticAnimationEndpoint = 1.0;
+            model.glDraw(this);
+            this->staticAnimationEndpoint.reset();
+            GL_SAFE_CALL(glPopAttrib());
+            GL_SAFE_CALL(glClear(GL_DEPTH_BUFFER_BIT));
+            this->staticAnimationCacheReady = true;
+        }
+        if (!this->useGlVoidModelList && this->staticDisplacementMultiplier) this->pairStaticAnimationBuffers();
         // Draw model
-        Application::instance()->getSession()->getModel(this->getModelID()).glDraw(this);
+        model.glDraw(this);
         // Draw picked elements
         Application::instance()->getSession()->getModel(this->getModelID()).glDraw(this,Application::instance()->getSession()->getPickList().getItems(this->getModelID()));
         // Unlock drawing lock
@@ -949,12 +1047,24 @@ void GLWidget::drawValueRanges(QPainter &painter)
     R_LOG_TRACE_IN;
     const Model &rModel = Application::instance()->getSession()->getModel(this->getModelID());
     uint nDisplayVariableRanges = 0;
+    QSet<RVariableType> activeScalars;
+    for (uint g = 0; g < rModel.getNEntityGroups(); ++g)
+    {
+        const auto &data = rModel.getEntityGroupPtr(g)->getData();
+        if (!data.getVisible() && !this->revealsPlanarGroups()) continue;
+        for (const auto &entry : data.getVariableData())
+            if (entry.second & R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR) activeScalars.insert(entry.first);
+    }
 
     for (uint i=0;i<rModel.getNVariables();i++)
     {
         const RVariable &rVariable = rModel.getVariable(i);
 
-        if (rVariable.getVariableData().getDisplayValueRange())
+        if (rVariable.getVariableData().getDisplayValueRange()
+            && activeScalars.contains(rVariable.getType()) && rVariable.getNValues() > 0
+            && !rVariable.getVariableData().getValueRangeName().isEmpty()
+            && std::isfinite(rVariable.getVariableData().getMinDisplayValue())
+            && std::isfinite(rVariable.getVariableData().getMaxDisplayValue()))
         {
             std::vector<RR3Vector> pickedPositions;
             std::vector<double> pickedValues;
@@ -1007,7 +1117,7 @@ void GLWidget::drawValueRange(QPainter &painter,
     int padding = 2;
 
     int rangeWidth = 150;
-    int rangeHeight = this->height() - 2*offset;
+    int rangeHeight = qMin(360, this->height() - 2*offset);
     int rangeX = this->width() - (rangeWidth + offset) * int(rangeCount);
     int rangeY = offset;
 
@@ -1056,7 +1166,8 @@ void GLWidget::drawValueRange(QPainter &painter,
     painter.fillRect(headerX,headerY,headerWidth,headerHeight,headerGradient);
 
     painter.setPen(textColor);
-    painter.drawText(headerX+padding,headerY+fontPixelAscent+padding,QString(valueRangeName));
+    painter.drawText(headerX+padding,headerY+fontPixelAscent+padding,
+                     painter.fontMetrics().elidedText(valueRangeName, Qt::ElideRight, headerWidth-2*padding));
     painter.drawText(headerX+padding,headerY+fontPixelAscent+padding+fontPixelHeight+padding,tr("Units")+ ": [" + QString(valueRangeUnits) + "]");
 
     painter.setPen(borderColor);
@@ -1100,8 +1211,19 @@ void GLWidget::drawValueRange(QPainter &painter,
 
     // Min max values
     painter.setPen(textColor);
-    painter.drawText(rangeX+padding,imageY+fontPixelAscent,QLocale().toString(upperValue));
-    painter.drawText(rangeX+padding,imageY+imageHeight-fontPixelDescent,QLocale().toString(lowerValue));
+    painter.drawText(rangeX+padding,imageY+fontPixelAscent,QLocale().toString(upperValue, 'g', 5));
+    painter.drawText(rangeX+padding,imageY+imageHeight-fontPixelDescent,QLocale().toString(lowerValue, 'g', 5));
+    if (imageHeight >= 8 * fontPixelHeight && lowerValue < upperValue)
+    {
+        for (const double fraction : {0.25, 0.5, 0.75})
+        {
+            const auto value = (1.0 - fraction) * lowerValue + fraction * upperValue;
+            const int y = imageY + imageHeight - qRound(imageHeight * fraction);
+            painter.drawLine(imageX-4, y, imageX, y);
+            painter.drawText(rangeX+padding, y + (fontPixelAscent-fontPixelDescent)/2,
+                             QLocale().toString(value, 'g', 5));
+        }
+    }
 
     // Picked values
     for (uint i=0;i<pickedValues.size();i++)
@@ -1124,7 +1246,7 @@ void GLWidget::drawValueRange(QPainter &painter,
         painter.setPen(QColor(200,0,0,255));
         painter.drawText(rangeX+padding,
                          pickedY-fontPixelDescent+qRound(double(fontPixelHeight)*fraction),
-                         QLocale().toString(pickedValues[i]));
+                         QLocale().toString(pickedValues[i], 'g', 5));
     }
     R_LOG_TRACE_OUT;
 }
@@ -1380,7 +1502,7 @@ void GLWidget::processActionEvent()
         return;
     }
 
-    if (this->modalDisplacementMultiplier)
+    if (this->modalDisplacementMultiplier || this->staticDisplacementMultiplier)
     {
         QToolTip::showText(QCursor::pos(),tr("Switch to Contours to probe the result."),this);
         R_LOG_TRACE_OUT;
@@ -1925,8 +2047,10 @@ void GLWidget::setClippingPlane(bool enabled, double distance)
     R_LOG_TRACE_OUT;
 }
 
-void GLWidget::onEntityVisibilityChanged(uint, REntityGroupType, uint, bool )
+void GLWidget::onEntityVisibilityChanged(uint modelID, REntityGroupType, uint, bool )
 {
+    if (this->modelID != modelID) return;
+    if (this->staticDisplacementMultiplier) this->invalidateStaticAnimation();
     R_LOG_TRACE_IN;
     this->update();
     R_LOG_TRACE_OUT;
@@ -1936,6 +2060,7 @@ void GLWidget::onDisplayPropertiesChanged(uint modelID, REntityGroupType element
 {
     R_LOG_TRACE_IN;
 
+    if (this->staticDisplacementMultiplier && this->modelID == modelID) this->invalidateStaticAnimation();
     if (this->modelID != modelID)
     {
         R_LOG_TRACE_OUT;
@@ -2016,6 +2141,7 @@ void GLWidget::onDisplayPropertiesChanged(uint modelID, REntityGroupType element
 
 void GLWidget::onVariableDataChanged(uint modelID, RVariableType variableType)
 {
+    if (this->staticDisplacementMultiplier && this->modelID == modelID) this->invalidateStaticAnimation();
     R_LOG_TRACE_IN;
 
     if (this->modelID != modelID)
@@ -2156,6 +2282,7 @@ void GLWidget::onVariableDataChanged(uint modelID, RVariableType variableType)
 
 void GLWidget::onVariableDataChanged(const SessionEntityID &entityID, RVariableType)
 {
+    if (this->staticDisplacementMultiplier && this->modelID == entityID.getMid()) this->invalidateStaticAnimation();
     R_LOG_TRACE_IN;
 
     if (this->modelID != entityID.getMid())
@@ -2245,6 +2372,7 @@ void GLWidget::onVariableDataChanged(const SessionEntityID &entityID, RVariableT
 
 void GLWidget::onModelChanged(uint modelID)
 {
+    if (this->staticDisplacementMultiplier && this->modelID == modelID) this->invalidateStaticAnimation();
     R_LOG_TRACE_IN;
     if (this->modelID != modelID)
     {
@@ -2259,6 +2387,7 @@ void GLWidget::onModelChanged(uint modelID)
 
 void GLWidget::onResultsChanged(uint modelID)
 {
+    if (this->staticDisplacementMultiplier && this->modelID == modelID) this->invalidateStaticAnimation();
     R_LOG_TRACE_IN;
     if (this->modelID != modelID)
     {
@@ -2395,12 +2524,14 @@ void GLWidget::onDrawObjectChanged(uint)
 const GLModelList &GLWidget::getGLModelList() const
 {
     R_LOG_TRACE;
+    if (!this->useGlVoidModelList && this->staticAnimationEndpoint == 0.0) return this->staticUndeformedList;
     return this->useGlVoidModelList ? this->glVoidModelList : this->glModelList;
 }
 
 GLModelList &GLWidget::getGLModelList()
 {
     R_LOG_TRACE;
+    if (!this->useGlVoidModelList && this->staticAnimationEndpoint == 0.0) return this->staticUndeformedList;
     return this->useGlVoidModelList ? this->glVoidModelList : this->glModelList;
 }
 

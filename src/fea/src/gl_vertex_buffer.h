@@ -74,6 +74,9 @@ class GLVertexBuffer
         //! Whether any geometry recorded into this VBO used the 1D texture (colour map).
         //! Set during recording; used by callList() to drive uUseTexture uniform.
         bool usesTexture;
+        //! Optional static-deformation endpoint; both buffers retain identical draw topology.
+        const GLVertexBuffer *undeformedBuffer = nullptr;
+        double deformationPhase = 1.0;
 
     private:
 
@@ -143,6 +146,7 @@ class GLVertexBuffer
 
         //! Return true if the VBO contains texture-mapped geometry.
         bool getUsesTexture() const;
+        void setDeformationInterpolation(const GLVertexBuffer *undeformed, double phase);
 
 };
 

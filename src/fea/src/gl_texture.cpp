@@ -4,42 +4,57 @@
 
 #include "gl_texture.h"
 
-GLTexture::GLTexture()
-    : texture(nullptr)
-    , loaded(false)
+thread_local GLTexture::FrameCache *GLTexture::FrameCache::active = nullptr;
+
+GLTexture::FrameCache::FrameCache() : previous(active)
 {
+    active = this;
 }
+
+GLTexture::FrameCache::~FrameCache()
+{
+    active = this->previous;
+}
+
+GLTexture::GLTexture() = default;
 
 GLTexture::~GLTexture()
 {
+    this->unload();
 }
 
 void GLTexture::load(const QString &file)
 {
-    QImage image;
-    if (!image.load(file))
+    this->unload();
+    auto *cache = FrameCache::active;
+    if (cache && cache->palettes.contains(file))
     {
-        RLogger::warning("Failed to load texture file \'%s\'\n",file.toUtf8().constData());
-        return;
+        this->texture = cache->palettes.value(file).get();
     }
-
-    this->texture = new QOpenGLTexture(QOpenGLTexture::Target1D);
-    this->texture->setData(image.flipped());
-
-    this->texture->setMinMagFilters(QOpenGLTexture::LinearMipMapNearest,QOpenGLTexture::Linear);
-    this->texture->setWrapMode(QOpenGLTexture::Repeat);
-
-    this->texture->bind();
-
-    this->loaded = true;
+    else
+    {
+        QImage image(file);
+        if (image.isNull())
+        {
+            RLogger::warning("Failed to load texture file '%s'\n", file.toUtf8().constData());
+        }
+        else
+        {
+            this->texture = new QOpenGLTexture(QOpenGLTexture::Target1D);
+            this->texture->setData(image.flipped());
+            this->texture->setMinMagFilters(QOpenGLTexture::LinearMipMapNearest, QOpenGLTexture::Linear);
+            this->texture->setWrapMode(QOpenGLTexture::Repeat);
+        }
+        if (cache) cache->palettes.insert(file, std::shared_ptr<QOpenGLTexture>(this->texture));
+        else this->ownsTexture = this->texture != nullptr;
+    }
+    if (this->texture) this->texture->bind();
 }
 
 void GLTexture::unload()
 {
-    if (this->loaded)
-    {
-        this->texture->release();
-        delete this->texture;
-    }
-    this->loaded = false;
+    if (this->texture) this->texture->release();
+    if (this->ownsTexture) delete this->texture;
+    this->texture = nullptr;
+    this->ownsTexture = false;
 }

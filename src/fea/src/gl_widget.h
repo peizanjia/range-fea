@@ -140,6 +140,12 @@ class GLWidget : public QOpenGLWidget
         QColor lastThemeBackground;
         //! Display-only signed modal phase factor; never written to model data.
         std::optional<double> modalDisplacementMultiplier;
+        std::optional<double> staticDisplacementMultiplier;
+        std::optional<double> staticAnimationEndpoint;
+        GLModelList staticUndeformedList;
+        bool staticAnimationCacheReady = false;
+        void invalidateStaticAnimation();
+        void pairStaticAnimationBuffers();
         QString highlightedPiezoPort;
         RBoundaryConditionType annotatedCondition = R_BOUNDARY_CONDITION_NONE;
 
@@ -189,6 +195,8 @@ class GLWidget : public QOpenGLWidget
 
         //! Return the display-only modal phase multiplier.
         double getModalDisplacementMultiplier() const;
+        //! Display-only interpolation of one static field, relative to its committed scale.
+        void setStaticDisplacementMultiplier(std::optional<double> multiplier);
         uint displayDisplacementVariable(const Model &model, const REntityGroupData &group) const;
 
         //! Take screenshot.

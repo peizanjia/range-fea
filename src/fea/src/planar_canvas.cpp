@@ -222,7 +222,26 @@ PlanarCanvas::PlanarCanvas(uint modelID, QWidget *parent)
         connect(s, &Session::modelSelectionChanged, this, [this](uint id) { if (id==this->modelID) update(); });
         connect(s, &Session::entitySelectionChanged, this, [this](uint id, REntityGroupType, uint, bool) { if (id==this->modelID) update(); });
         connect(s, &Session::modelVisibilityChanged, this, [this](uint id) { if (id==this->modelID) refreshModel(); });
-        connect(s, &Session::displayPropertiesChanged, this, [this](uint id, REntityGroupType, uint) { if (id==this->modelID) refreshModel(); });
+        connect(s, &Session::displayPropertiesChanged, this, [this, s](uint id, REntityGroupType type, uint entityId) {
+            if (id != this->modelID || id >= s->getNModels()) return;
+            // Colours can change without changing the paths or snap geometry.
+            // Result scale/legend edits notify each affected entity in one event.
+            const auto &model = s->getModel(id);
+            bool changed = false;
+            for (auto &entity : entities)
+            {
+                if (type != R_ENTITY_GROUP_NONE && (entity.type != type || entity.id != entityId)) continue;
+                const uint groupId = model.getElementGroupID(entity.type, entity.id);
+                if (groupId == RConstants::eod) continue;
+                int r, g, b, a;
+                model.getElementGroupPtr(groupId)->getData().getColor(r, g, b, a);
+                const QColor color(r, g, b, a);
+                if (entity.color == color) continue;
+                entity.color = color;
+                changed = true;
+            }
+            if (changed) update();
+        });
         connect(s, &Session::boundaryConditionChanged, this, [this](uint id, REntityGroupType, uint) { if (id==this->modelID) update(); });
         connect(s, &Session::initialConditionChanged, this, [this](uint id, REntityGroupType, uint) { if (id==this->modelID) update(); });
         connect(s, &Session::environmentConditionChanged, this, [this](uint id, REntityGroupType, uint) { if (id==this->modelID) update(); });

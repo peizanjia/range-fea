@@ -25,6 +25,7 @@
 #include <QScopeGuard>
 #include <QTemporaryDir>
 
+#include <algorithm>
 #include <cmath>
 
 #include <rbl_job_manager.h>
@@ -132,6 +133,7 @@ ModelRecordsSelector::ModelRecordsSelector(QWidget *parent)
     nextPhase->setToolTip(tr("Step modal phase forward one degree"));
     auto *phaseExport = phaseTools->addAction(tr("Export cycle…"));
     phaseExport->setObjectName("modalPhaseExport");
+    this->phaseExportAction = phaseExport;
     connect(phaseExport,&QAction::triggered,this,&ModelRecordsSelector::exportModalCycle);
     this->phaseStatus = new QLabel(this->phasePanel);
     phaseTools->addWidget(this->phaseStatus);
@@ -150,6 +152,7 @@ ModelRecordsSelector::ModelRecordsSelector(QWidget *parent)
     this->phaseAmplitude->setObjectName("modalPhaseAmplitude");
     this->phaseAmplitude->setRange(0.01, 1000.0);
     this->phaseAmplitude->setValue(1.0);
+    this->phaseAmplitude->setKeyboardTracking(false);
     this->phaseAmplitude->setToolTip(tr("Multiplier of the fitted display amplitude. Computed modal values stay unchanged."));
     phaseSettings->addRow(tr("Amplitude ×"),this->phaseAmplitude);
     this->phaseSpeed = new QComboBox(this->phaseParameters);
@@ -160,19 +163,19 @@ ModelRecordsSelector::ModelRecordsSelector(QWidget *parent)
     this->phaseTimer = new QTimer(this);
     this->phaseTimer->setInterval(20);
     connect(this->phaseTimer, &QTimer::timeout, this, [this] {
-        if (!this->isModalResult() || this->activeRecordLoads != 0) { this->stopModalPhase(); return; }
+        if ((!this->isModalResult() && !this->isStaticDisplacementResult()) || this->activeRecordLoads != 0) { this->stopModalPhase(); return; }
         const double elapsed = this->phaseClock.restart() / 1000.0;
         this->phasePosition = std::fmod(this->phasePosition + 360.0 * elapsed * this->phaseSpeed->currentData().toDouble(), 360.0);
         this->phaseSlider->setValue(qRound(this->phasePosition) % 360);
     });
     connect(this->phasePlayAction, &QAction::triggered, this, [this] {
         if (this->phaseTimer->isActive()) this->stopModalPhase();
-        else if (this->isModalResult() && this->activeRecordLoads == 0)
+        else if ((this->isModalResult() || this->isStaticDisplacementResult()) && this->activeRecordLoads == 0)
         {
             this->phasePosition = this->phaseSlider->value();
             this->phaseClock.start();
             this->phaseTimer->start();
-            this->phasePlayAction->setText(tr("Pause phase"));
+            this->phasePlayAction->setText(this->isStaticDisplacementResult() ? tr("Pause deformation") : tr("Pause phase"));
         }
     });
     connect(previousPhase, &QAction::triggered, this, [this] {
@@ -296,35 +299,96 @@ bool ModelRecordsSelector::isModalResult() const
 void ModelRecordsSelector::stopModalPhase()
 {
     this->phaseTimer->stop();
-    this->phasePlayAction->setText(tr("Play phase"));
+    this->phasePlayAction->setText(this->isStaticDisplacementResult() ? tr("Play deformation") : tr("Play phase"));
+}
+
+bool ModelRecordsSelector::isStaticDisplacementResult() const
+{
+    const auto *session = Application::instance()->getSession();
+    const auto selected = session->getSelectedModelIDs();
+    if (selected.size() != 1) return false;
+    const auto &model = session->getModel(selected.first());
+    const uint position = model.findVariable(R_VARIABLE_DISPLACEMENT);
+    return !model.getTimeSolver().getEnabled()
+        && model.getProblemTaskTree().getProblemTypeMask() == R_PROBLEM_STRESS
+        && position < model.getNVariables()
+        && model.getVariable(position).getApplyType() == R_VARIABLE_APPLY_NODE
+        && model.getVariable(position).getNVectors() == 3
+        && model.getVariable(position).getNValues() == model.getNNodes()
+        && model.getNNodes() > 0
+        && this->tree->getRecordNumbers(selected.first()).size() <= 1;
 }
 
 void ModelRecordsSelector::updateModalPhase()
 {
     const bool modal = this->isModalResult();
+    const bool staticField = this->isStaticDisplacementResult();
+    const bool phaseAvailable = modal || staticField;
     const auto *session = Application::instance()->getSession();
     const auto selected = session->getSelectedModelIDs();
-    const QString identity = modal ? session->modelCommandStamp(selected.first()).first : QString();
+    const QString identity = phaseAvailable && isVisible() ? session->modelCommandStamp(selected.first()).first : QString();
     if (identity != this->phaseModelIdentity || !isVisible())
     {
         this->stopModalPhase();
-        // Clear the display transformation on the previous view before switching.
+        // Restore the committed display state before switching or leaving Animation.
         for (auto *view : window()->findChildren<GLWidget *>())
+        {
+            view->setStaticDisplacementMultiplier(std::nullopt);
             view->setModalDisplacementMultiplier(std::nullopt);
+        }
+        const bool changed = identity != this->phaseModelIdentity;
         this->phaseModelIdentity = identity;
+        if (changed && phaseAvailable)
+        {
+            const QSignalBlocker blocker(this->phaseSlider);
+            this->phaseSlider->setValue(staticField ? 180 : 90);
+            if (staticField)
+            {
+                // A scale of one can make structural displacements subpixel.
+                // Give the playback its own initial amplitude, based on model size.
+                const auto &model = session->getModel(selected.first());
+                const auto &displacement = model.getVariable(model.findVariable(R_VARIABLE_DISPLACEMENT));
+                const double peak = displacement.getMaxValue() * std::fabs(displacement.getVariableData().getScale());
+                double xmin, xmax, ymin, ymax, zmin, zmax;
+                model.findNodeLimits(xmin, xmax, ymin, ymax, zmin, zmax);
+                const double extent = std::max({xmax - xmin, ymax - ymin, zmax - zmin});
+                const QSignalBlocker blockAmplitude(this->phaseAmplitude);
+                this->phaseAmplitude->setValue(std::isfinite(peak) && peak > 0
+                    ? qBound(this->phaseAmplitude->minimum(), 0.05 * extent / peak, this->phaseAmplitude->maximum()) : 1.0);
+            }
+        }
     }
-    this->phasePanel->setVisible(modal);
-    this->phaseParameters->setVisible(modal);
-    this->phasePanel->setEnabled(modal && this->activeRecordLoads == 0);
-    this->phaseParameters->setEnabled(modal && this->activeRecordLoads == 0);
-    if (!modal || !isVisible()) { this->stopModalPhase(); return; }
+    this->phasePanel->setVisible(phaseAvailable);
+    this->phaseParameters->setVisible(phaseAvailable);
+    this->phasePanel->setEnabled(phaseAvailable && this->activeRecordLoads == 0);
+    this->phaseParameters->setEnabled(phaseAvailable && this->activeRecordLoads == 0);
+    this->phaseExportAction->setVisible(modal);
+    this->phaseSlider->setAccessibleName(staticField ? tr("Static deformation phase in degrees") : tr("Modal phase in degrees"));
+    this->phaseAmplitude->setToolTip(staticField
+        ? tr("Multiplier of the committed deformation scale. Playback varies from undeformed to this scale; results stay unchanged.")
+        : tr("Multiplier of the fitted display amplitude. Computed modal values stay unchanged."));
+    if (!phaseAvailable || !isVisible()) { this->stopModalPhase(); return; }
     const double phase = this->phaseSlider->value();
     const double amplitude = this->phaseAmplitude->value();
-    const double multiplier = this->phaseFitGain * amplitude * std::sin(phase * std::acos(-1.0) / 180.0);
-    this->phaseStatus->setText(tr(" Phase %1° · Display amplitude %2 mm")
-        .arg(int(phase)).arg(QLocale().toString(1000.0 * this->phaseFitAmplitudeM * amplitude, 'g', 4)));
+    const double angle = phase * std::acos(-1.0) / 180.0;
+    const double factor = staticField ? 0.5 * (1.0 - std::cos(angle)) : std::sin(angle);
+    const double multiplier = (staticField ? 1.0 : this->phaseFitGain) * amplitude * factor;
+    if (staticField)
+    {
+        const auto &model = session->getModel(selected.first());
+        const auto &variable = model.getVariable(model.findVariable(R_VARIABLE_DISPLACEMENT));
+        this->phaseStatus->setText(tr(" Phase %1° · Deformation scale ×%2 (display only)")
+            .arg(int(phase)).arg(QLocale().toString(variable.getVariableData().getScale() * multiplier, 'g', 5)));
+    }
+    else
+        this->phaseStatus->setText(tr(" Phase %1° · Display amplitude %2 mm")
+            .arg(int(phase)).arg(QLocale().toString(1000.0 * this->phaseFitAmplitudeM * amplitude, 'g', 4)));
     for (auto *view : window()->findChildren<GLWidget *>())
-        if (view->getModelID() == selected.first()) view->setModalDisplacementMultiplier(multiplier);
+        if (view->getModelID() == selected.first())
+        {
+            if (staticField) view->setStaticDisplacementMultiplier(multiplier);
+            else view->setModalDisplacementMultiplier(multiplier);
+        }
 }
 
 void ModelRecordsSelector::setTimelineOnly(bool enabled)
@@ -369,13 +433,17 @@ void ModelRecordsSelector::hideEvent(QHideEvent *event)
     // hiding or moving its controls must not invalidate that capture pipeline.
     if (this->markNextIndicator && !this->recordIndicator) this->stopPlayback();
     for (auto *view : window()->findChildren<GLWidget *>())
+    {
+        view->setStaticDisplacementMultiplier(std::nullopt);
         view->setModalDisplacementMultiplier(std::nullopt);
+    }
     QWidget::hideEvent(event);
 }
 
 void ModelRecordsSelector::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
+    if (this->isStaticDisplacementResult()) this->phaseModelIdentity.clear();
     this->updateTimeline();
 }
 
@@ -715,6 +783,8 @@ void ModelRecordsSelector::updateTimeline()
 {
     const bool loading = this->activeRecordLoads != 0;
     const bool modal = this->isModalResult();
+    const bool staticField = this->isStaticDisplacementResult();
+    this->phaseTimer->setInterval(staticField ? 50 : 20);
     const auto *session = Application::instance()->getSession();
     const auto selectedModels = session->getSelectedModelIDs();
     if (modal)
@@ -727,8 +797,8 @@ void ModelRecordsSelector::updateTimeline()
             ? this->phaseFitAmplitudeM / displayed : 1.0;
     }
     this->updateModalPhase();
-    this->playAction->setVisible(!modal);
-    this->recordAction->setVisible(!modal);
+    this->playAction->setVisible(!modal && !staticField);
+    this->recordAction->setVisible(!modal && !staticField);
 
     this->frameRecords.clear();
     if (selectedModels.size() == 1)
@@ -739,7 +809,7 @@ void ModelRecordsSelector::updateTimeline()
     const bool canSeek = !this->markNextIndicator && !loading;
     this->playAction->setEnabled(this->markNextIndicator || (!loading && haveRecords));
     this->recordAction->setEnabled(canSeek && haveRecords);
-    for (auto *action : this->seekActions) action->setEnabled(canSeek && haveRecords);
+    for (auto *action : this->seekActions) action->setEnabled(canSeek && haveRecords && !staticField);
     this->rangeControls->setEnabled(canSeek && haveRecords);
     this->playbackSpeed->setEnabled(!this->recordIndicator);
 
@@ -759,6 +829,7 @@ void ModelRecordsSelector::updateTimeline()
         this->modeChoice->setEnabled(canSeek && !this->frameRecords.isEmpty());
         this->animationSummary->setText(modal
             ? tr("Modal phase changes the displayed shape. Frequencies come from the loaded result.")
+            : staticField ? tr("Static deformation cycles between zero and the committed scale multiplied by Amplitude. It displays one solved displacement field.")
             : tr("Playback follows the saved records. Physical time appears after a record loads."));
         if (modal)
         {
@@ -772,6 +843,11 @@ void ModelRecordsSelector::updateTimeline()
     this->frameSlider->setRange(0, qMax(0, int(this->frameRecords.size()) - 1));
     this->frameSlider->setEnabled(this->frameRecords.size() > 1 &&
                                   !this->markNextIndicator && !loading);
+    if (staticField)
+    {
+        this->frameStatus->setText(tr("Single static displacement field · Display deformation cycle"));
+        return;
+    }
     if (this->frameRecords.isEmpty())
     {
         this->frameStatus->setText(selectedModels.size() == 1

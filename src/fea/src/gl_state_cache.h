@@ -80,6 +80,7 @@ class GLStateCache
         //! Register the currently bound shader so setLighting() can sync uUseLighting.
         //! Pass nullptr when the shader is released (fixed-function rendering active).
         void setShaderProgram(GLShaderProgram *prog);
+        GLShaderProgram *getShaderProgram() const { return this->shaderProgram; }
 
         // State setters (updates cache and makes GL call only if changed)
         void setLineSmooth(GLboolean enabled);

@@ -10,11 +10,14 @@
 #include "gl_vertex_buffer.h"
 #include "gl_functions.h"
 #include "gl_state_cache.h"
+#include "gl_shader_program.h"
 
 // GLVertexBuffer implementation
 
 void GLVertexBuffer::_init(const GLVertexBuffer *pBuffer)
 {
+    this->undeformedBuffer = nullptr;
+    this->deformationPhase = 1.0;
     this->vboId = 0;
     this->vertexCount = 0;
     this->valid = false;
@@ -213,6 +216,20 @@ void GLVertexBuffer::render() const
     GL_SAFE_CALL(f->glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, sizeof(GLVertexData),
         reinterpret_cast<const void*>(offsetof(GLVertexData, texCoord))));
 
+    auto *shader = GLStateCache::instance().getShaderProgram();
+    const bool interpolate = shader && this->undeformedBuffer && this->undeformedBuffer->isValid()
+        && this->undeformedBuffer->vertexCount == this->vertexCount
+        && this->undeformedBuffer->batches.size() == this->batches.size();
+    if (interpolate)
+    {
+        GL_SAFE_CALL(f->glBindBuffer(GL_ARRAY_BUFFER, this->undeformedBuffer->vboId));
+        GL_SAFE_CALL(f->glEnableVertexAttribArray(4));
+        GL_SAFE_CALL(f->glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, sizeof(GLVertexData),
+            reinterpret_cast<const void*>(offsetof(GLVertexData, position))));
+    }
+    if (interpolate)
+        shader->setUniformVector4D("uDeformationInterpolation", QVector4D(float(this->deformationPhase), 0, 0, 1));
+
     // Enable polygon offset for filled primitives so that overlaid edge lines
     // (recorded after the faces) always pass the depth test with GL_LEQUAL.
     GL_SAFE_CALL(glEnable(GL_POLYGON_OFFSET_FILL));
@@ -241,6 +258,11 @@ void GLVertexBuffer::render() const
 
     GL_SAFE_CALL(glDisable(GL_POLYGON_OFFSET_FILL));
 
+    if (interpolate)
+    {
+        shader->setUniformVector4D("uDeformationInterpolation", QVector4D());
+        GL_SAFE_CALL(f->glDisableVertexAttribArray(4));
+    }
     GL_SAFE_CALL(f->glDisableVertexAttribArray(3));
     GL_SAFE_CALL(f->glDisableVertexAttribArray(2));
     GL_SAFE_CALL(f->glDisableVertexAttribArray(1));
@@ -374,4 +396,22 @@ void GLVertexBufferList::releaseAll()
     {
         buffer.release();
     }
+}
+
+void GLVertexBuffer::setDeformationInterpolation(const GLVertexBuffer *undeformed, double phase)
+{
+    // Reject incompatible topology rather than pairing unrelated vertex streams.
+    if (undeformed && this->isValid() && undeformed->isValid())
+    {
+        if (this->vertexCount != undeformed->vertexCount || this->batches.size() != undeformed->batches.size())
+            undeformed = nullptr;
+        else
+            for (size_t i = 0; i < this->batches.size(); ++i)
+                if (this->batches[i].primitiveType != undeformed->batches[i].primitiveType
+                    || this->batches[i].start != undeformed->batches[i].start
+                    || this->batches[i].count != undeformed->batches[i].count)
+                { undeformed = nullptr; break; }
+    }
+    this->undeformedBuffer = undeformed;
+    this->deformationPhase = phase;
 }

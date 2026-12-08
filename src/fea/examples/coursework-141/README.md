@@ -22,6 +22,12 @@
 
 06、07 文件包含网格、材料与条件，需要提交求解才有云图。两者分别有 171457、195861 个节点。现场时间较短时，用 00 演示实时计算，打开课程报告中的正式细网格对比图讲解优化结果。正式排序采用原生 TRI2 组装及 CHOLMOD 方程求解；桌面求解器的默认迭代方法为 CG。
 
+## 查看云图和静态变形
+
+在 **Results → Contours** 切换结果量。视窗中的色带标出当前量的单位和范围。勾选 **Displacement** 后，输入 **Deformation scale**，再按 Enter 或点 **Apply**。也可点 **Fit deformation to model** 让位移在视窗里清楚可见。
+
+单个静力结果在 **Results → Animation** 中可用 **Play deformation** 播放，或拖动相位条。动画在原形和放大后的变形之间循环，幅值由已应用的变形缩放比例和动画面板里的 **Amplitude** 共同决定。瞬态结果仍按已保存的时间记录播放。
+
 ## 在双孔框架上运行局部自适应加密
 
 1. 打开 08 的练习副本，点画布底栏 **Mesh** 显示单元边。若要从草图重建，在 XY 画布画闭合框架轮廓，选 **Subtract → Circle** 画两个完整圆。在提交草图前点 **Mesh → Generate 2D mesh…**，将 **Element** 设为 **Six-node triangle (TRI2)**，**Mesher** 设为 **Gmsh**。08 的目标边长为 0.35 m，孔边另有尺寸控制。
