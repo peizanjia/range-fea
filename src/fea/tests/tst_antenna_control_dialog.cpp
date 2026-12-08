@@ -51,6 +51,44 @@ class TestAntennaControlDialog : public QObject
 {
     Q_OBJECT
 private slots:
+    void openStrongHammerPreset_data()
+    {
+        QTest::addColumn<QString>("fileName");
+        QTest::addColumn<double>("impulseNs");
+        QTest::addColumn<double>("durationS");
+        QTest::newRow("100-fold") << QString("hammer-1Ns.json") << 1.0 << 1.0;
+        QTest::newRow("1000-fold-short") << QString("hammer-10Ns-40ms.json") << 10.0 << 0.04;
+    }
+
+    void openStrongHammerPreset()
+    {
+        QFETCH(QString, fileName);
+        QFETCH(double, impulseNs);
+        QFETCH(double, durationS);
+        AntennaControlDialog dialog;
+        dialog.show();
+        auto *open = dialog.findChild<QPushButton *>("antennaOpenConfig");
+        auto *method = dialog.findChild<QComboBox *>("antennaMethod");
+        auto *impulse = dialog.findChild<QLineEdit *>("antenna_impulse_ns");
+        auto *width = dialog.findChild<QLineEdit *>("antenna_width_s");
+        auto *duration = dialog.findChild<QLineEdit *>("antenna_duration_s");
+        QVERIFY(open && method && impulse && width && duration);
+        const QString preset = QDir(exampleDir()).filePath(fileName);
+        QVERIFY2(QFileInfo::exists(preset), qPrintable(preset));
+        QString initialDirectory;
+        QTimer::singleShot(0, [&initialDirectory] {
+            if (auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget()))
+                initialDirectory = chooser->directory().canonicalPath();
+        });
+        chooseFile(open, preset);
+        QCOMPARE(initialDirectory, QDir(exampleDir()).canonicalPath());
+        QCOMPARE(method->currentData().toString(), QString("nonlinear"));
+        QCOMPARE(impulse->text().toDouble(), impulseNs);
+        QCOMPARE(width->text().toDouble(), 0.004);
+        QCOMPARE(duration->text().toDouble(), durationS);
+        QCOMPARE(dialog.property("runState").toString(), QString("dirty"));
+    }
+
     void selectPhysicalEntities()
     {
         AntennaControlDialog dialog;
@@ -123,16 +161,23 @@ private slots:
         const QString capture = qEnvironmentVariable("RANGE_ANTENNA_TEST_CAPTURE");
         const QString out = capture.isEmpty() ? QDir::tempPath() : capture;
         QVERIFY(QDir().mkpath(out));
-        // Capture mode rehearses the unmodified classroom preset, at its full duration.
+        // Capture runs use the selected classroom configuration at its full duration.
+        const QString preset = qEnvironmentVariable("RANGE_ANTENNA_TEST_PRESET");
+        if (!preset.isEmpty())
+        {
+            QVERIFY2(QFileInfo(preset).isFile(), qPrintable(preset));
+            chooseFile(dialog.findChild<QPushButton *>("antennaOpenConfig"), preset);
+        }
         if (capture.isEmpty()) duration->setText("0.12");
         run->click();
         QCOMPARE(state(), QString("running"));
-        const int liveSamples = capture.isEmpty() ? 3 : 150;
+        const int liveSamples = capture.isEmpty() ? 3 : (preset.isEmpty() ? 150 : 15);
         QTRY_VERIFY_WITH_TIMEOUT(state() != "running" || table->model()->rowCount() > liveSamples, 180000);
         QVERIFY2(state() == "running", qPrintable(status->text()));
         QVERIFY(stop->isEnabled());
         if (!capture.isEmpty()) QVERIFY(dialog.grab().save(QDir(out).filePath("antenna-running.png")));
-        QTRY_VERIFY_WITH_TIMEOUT(state() != "running", 240000);
+        const int completionTimeout = !capture.isEmpty() && !preset.isEmpty() ? 30 * 60 * 1000 : 240000;
+        QTRY_VERIFY_WITH_TIMEOUT(state() != "running", completionTimeout);
         QVERIFY2(state() == "complete", qPrintable(status->text()));
         if (!capture.isEmpty())
         {
@@ -170,6 +215,24 @@ private slots:
         QCOMPARE(series.readAll().count('\n'), traces->rowCount());
         const auto report = readObject(receipt);
         QVERIFY(!report.isEmpty());
+        const auto actual = report.value("config").toObject();
+        const double endTime = duration->text().toDouble();
+        QCOMPARE(actual.value("duration_s").toDouble(), endTime);
+        QCOMPARE(traces->number(traces->rowCount() - 1, traces->column("time_s")), endTime);
+        QCOMPARE(report.value("fe_steps").toInt(), int(std::lround(endTime / actual.value("fe_dt_s").toDouble())));
+        if (!preset.isEmpty())
+        {
+            const auto requested = readObject(preset);
+            QCOMPARE(report.value("method"), requested.value("method"));
+            const auto load = requested.value("excitation").toObject();
+            if (load.value("kind").toString() == "impulse")
+            {
+                const auto impulse = report.value("force_impulse_ns").toArray();
+                QCOMPARE(impulse.size(), 3);
+                const double magnitude = std::hypot(impulse[0].toDouble(), impulse[1].toDouble(), impulse[2].toDouble());
+                QVERIFY(std::abs(magnitude - load.value("impulse_ns").toDouble()) < 1e-10);
+            }
+        }
         QVERIFY(!readObject(configuration).value("actuator_ids").toArray().isEmpty());
 
         // Cancel a fresh real process then rerun with a three-axis external load and zero gain.

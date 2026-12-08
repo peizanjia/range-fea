@@ -1,0 +1,13 @@
+{
+  "actuator_ids": [437],
+  "sensor_ids": [437],
+  "hammer_node_id": 5,
+  "observation_node_id": 5,
+  "replacement": "axial_only",
+  "preload_scale": 1.0,
+  "method": "nonlinear",
+  "duration_s": 0.04,
+  "fe_dt_s": 0.0005,
+  "control_dt_s": 0.002,
+  "excitation": {"kind": "impulse", "start_s": 0.02, "width_s": 0.004, "impulse_ns": 10, "direction": [0, 0, 1]}
+}

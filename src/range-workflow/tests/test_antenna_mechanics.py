@@ -117,6 +117,7 @@ class AntennaWorkingPointTest(unittest.TestCase):
         zero = np.zeros(m.K.shape[0])
         force, tangent = m.restoring_force_and_tangent(zero)
         assert_allclose(force, 0.)
+        np.testing.assert_array_equal(m.restoring_force(zero), force)
         self.assertEqual((tangent - m.K).nnz, 0)
         assert_allclose(m.cable_tension(zero), m.cable_reference_tension)
         self.assertEqual(m.surface_error(zero), 0.)
@@ -165,6 +166,7 @@ class AntennaWorkingPointTest(unittest.TestCase):
         assert_allclose(measured, (charge_plus - charge_minus) / (2 * dt), rtol=1e-7)
         unloaded, _ = m.restoring_force_and_tangent(q)
         loaded, _ = m.restoring_force_and_tangent(q, [2.])
+        np.testing.assert_array_equal(m.restoring_force(q, [2.]), loaded)
         force = unloaded - loaded
         self.assertAlmostEqual(force @ velocity, 2 * (measured - m.capacitance * dv)[0], places=9)
         self.assertGreater(abs(measured[0]), 1e-3)

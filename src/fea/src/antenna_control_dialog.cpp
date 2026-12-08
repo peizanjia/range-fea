@@ -1104,7 +1104,7 @@ private:
     void openConfig()
     {
         const auto filename = QFileDialog::getOpenFileName(&window, tr("Open antenna configuration"),
-            configFileName, tr("JSON files (*.json)"));
+            configFileName.isEmpty() ? examplePath() : configFileName, tr("JSON files (*.json)"));
         if (filename.isEmpty())
             return;
         QString error;

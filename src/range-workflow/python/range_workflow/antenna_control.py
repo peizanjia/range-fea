@@ -440,7 +440,8 @@ def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
             profile /= projected_amplitude
     stiffness, mass, damping_matrix = project_dynamics(assembly.K, assembly.M, omega, modes, *damping)
     restoring = assembly.restoring_force_and_tangent if config.method == "nonlinear" else None
-    integrator = Newmark(stiffness, mass, damping_matrix, dt, restoring)
+    restoring_force = getattr(assembly, "restoring_force", None) if restoring is not None else None
+    integrator = Newmark(stiffness, mass, damping_matrix, dt, restoring, restoring_force=restoring_force)
 
     driver = VoltageRamp(config.controller, config.bias_voltage_v, len(assembly.actuator_ids))
     incremental_voltage = np.zeros((len(assembly.actuator_ids), 2))

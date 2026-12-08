@@ -601,14 +601,22 @@ class Assembly:
         voltage_rate = self._actuator_values(voltage_rate, "Voltage rate")
         return self.capacitance * voltage_rate + state.coupling * extension_rate
 
-    def restoring_force_and_tangent(self, displacement, increment_voltage=None):
-        """Incremental internal force with optional voltage increment and consistent tangent."""
+    def _restoring_response(self, displacement, increment_voltage, *, tangent):
         total = self._q0 + self._increment_full(displacement)
         voltage = self.bias_voltage
         if increment_voltage is not None:
             voltage = voltage + self._actuator_values(increment_voltage, "Voltage increment")
-        force, tangent, _, _, _ = self._state.internal(total, voltage)
-        return (force[self._free] - self._residual[self._free], _reduce(tangent, self._free))
+        force, matrix, _, _, _ = self._state.internal(total, voltage, tangent=tangent)
+        return force[self._free] - self._residual[self._free], matrix
+
+    def restoring_force(self, displacement, increment_voltage=None):
+        """Evaluate the exact incremental internal force without assembling a tangent."""
+        return self._restoring_response(displacement, increment_voltage, tangent=False)[0]
+
+    def restoring_force_and_tangent(self, displacement, increment_voltage=None):
+        """Incremental internal force with optional voltage increment and consistent tangent."""
+        force, matrix = self._restoring_response(displacement, increment_voltage, tangent=True)
+        return force, _reduce(matrix, self._free)
 
     def surface_error(self, displacement):
         """Area-weighted normal RMS in m after fitting rigid translation and rotation."""

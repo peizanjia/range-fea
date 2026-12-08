@@ -11,7 +11,7 @@ from scipy import sparse
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
 from range_workflow.antenna_control import Controller, RunConfig, run_analysis
-from range_workflow.antenna_dynamics import VoltageRamp
+from range_workflow.antenna_dynamics import Newmark, VoltageRamp
 
 
 class TwoModeAntenna:
@@ -211,6 +211,43 @@ class AntennaControlTest(unittest.TestCase):
                               assembly=FiniteGauge())
         self.assertAlmostEqual(samples[0]["closed_sensor_strain"][0], 0.00042)
         self.assertGreaterEqual(result["closed"]["peak_sensor_strain"][0], 0.00042)
+
+    def test_nonlinear_tangent_reuse_keeps_slack_and_taut_histories_independent(self):
+        taut = sparse.csr_matrix([[9.]])
+        slack = sparse.csr_matrix((1, 1))
+        tangent_displacements = []
+
+        def restoring_force(displacement, voltage):
+            return 9 * np.maximum(0., displacement) - voltage
+
+        def restoring(displacement, voltage):
+            tangent_displacements.append(float(displacement[0]))
+            return restoring_force(displacement, voltage), taut if displacement[0] > 0 else slack
+
+        mass = sparse.eye(1, format="csr")
+        exact = Newmark(taut, mass, slack, 2., restoring)
+        accelerated = Newmark(taut, mass, slack, 2., restoring, restoring_force=restoring_force)
+        zero = np.zeros((1, 2))
+        initial = accelerated.start(zero, zero, zero, zero)
+        tangent_displacements.clear()
+        np.testing.assert_array_equal(accelerated.step(initial, zero, zero), initial)
+        self.assertEqual(tangent_displacements, [])
+
+        force = np.array([[-1., 1.5]])
+        voltage = np.array([[0., .5]])
+        accelerated_state = accelerated.step(initial, force, voltage)
+        # The slack trajectory refreshes its factor from the original guess.
+        # The taut trajectory can continue with the reference factor.
+        self.assertEqual(tangent_displacements, [0., -1.])
+        self.assertLess(accelerated_state[0][0, 0], 0)
+        self.assertGreater(accelerated_state[0][0, 1], 0)
+        exact_state = exact.step(initial, force, voltage)
+        np.testing.assert_allclose(accelerated_state, exact_state, atol=1e-12, rtol=0)
+
+        tangent_displacements.clear()
+        accelerated_state = accelerated.step(accelerated_state, force, voltage)
+        self.assertEqual(tangent_displacements, [])
+        np.testing.assert_allclose(accelerated_state, exact.step(exact_state, force, voltage), atol=1e-12, rtol=0)
 
     def test_slack_flag_does_not_silently_validate_a_linear_run(self):
         summary, _ = run({"initial": {"displacement_m": -0.02}, "excitation": {"kind": "none"}})

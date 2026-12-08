@@ -27,17 +27,26 @@ def mass_normal_modes(stiffness, mass, count):
 class Newmark:
     """Average-acceleration Newmark with two independent right-hand sides."""
 
-    def __init__(self, stiffness, mass, damping, dt, restoring=None):
+    def __init__(self, stiffness, mass, damping, dt, restoring=None, *, restoring_force=None):
         self.stiffness = stiffness
         self.mass = mass
         self.damping = damping
         self.half_dt = dt / 2
         self.beta_dt2 = dt * dt / 4
         self.restoring = restoring
+        self.restoring_force = restoring_force
         self.inertia = mass + self.half_dt * damping
         effective = self.inertia + self.beta_dt2 * stiffness
+        self._reference_solve = None
+        self._case_solvers = {}
         if restoring is None:
             self.solve_effective = splu(effective.tocsc()).solve
+        elif restoring_force is not None:
+            try:
+                self._reference_solve = splu(effective.tocsc(), permc_spec="MMD_AT_PLUS_A").solve
+            except RuntimeError:
+                # The current tangent may still be usable if the reference is singular.
+                pass
 
     def start(self, displacement, velocity, force, incremental_voltage=None):
         internal = self.stiffness @ displacement
@@ -59,22 +68,51 @@ class Newmark:
         else:
             next_acceleration = np.column_stack([
                 self._nonlinear_step(q_predict[:, case], acceleration[:, case], rhs[:, case],
-                                     incremental_voltage[:, case])
+                                     incremental_voltage[:, case], case)
                 for case in range(force.shape[1])
             ])
         return (q_predict + self.beta_dt2 * next_acceleration,
                 v_predict + self.half_dt * next_acceleration, next_acceleration)
 
-    def _nonlinear_step(self, q_predict, acceleration, rhs, incremental_voltage):
+    def _modified_newton_step(self, q_predict, acceleration, rhs, incremental_voltage, tolerance, solve):
+        previous_norm = np.inf
+        for trial in range(9):
+            try:
+                internal = self.restoring_force(q_predict + self.beta_dt2 * acceleration,
+                                                incremental_voltage)
+            except (ValueError, FloatingPointError):
+                return None
+            residual = rhs - internal - self.inertia @ acceleration
+            norm = np.linalg.norm(residual)
+            if norm <= tolerance:
+                return acceleration
+            if trial == 8 or not norm < 0.8 * previous_norm:
+                return None
+            previous_norm = norm
+            acceleration = acceleration + solve(residual)
+
+    def _nonlinear_step(self, q_predict, acceleration, rhs, incremental_voltage, case):
         tolerance = 1e-7 + 1e-8 * np.linalg.norm(rhs)
+        solve = self._case_solvers.get(case, self._reference_solve)
+        if solve is not None:
+            updated = self._modified_newton_step(q_predict, acceleration, rhs, incremental_voltage,
+                                                 tolerance, solve)
+            if updated is not None:
+                return updated
+
+        # When reuse fails, repeat exact Newton from the original acceleration guess.
+        solve = None
         for _ in range(16):
             internal, tangent = self.restoring(q_predict + self.beta_dt2 * acceleration,
                                                incremental_voltage)
             residual = rhs - internal - self.inertia @ acceleration
             if np.linalg.norm(residual) <= tolerance:
+                if self.restoring_force is not None and solve is not None:
+                    self._case_solvers[case] = solve
                 return acceleration
             matrix = self.inertia + self.beta_dt2 * tangent
-            acceleration = acceleration + splu(matrix.tocsc(), permc_spec="MMD_AT_PLUS_A").solve(residual)
+            solve = splu(matrix.tocsc(), permc_spec="MMD_AT_PLUS_A").solve
+            acceleration = acceleration + solve(residual)
         raise ValueError("Nonlinear cable equilibrium did not converge at this step. Reduce fe_dt_s.")
 
 
