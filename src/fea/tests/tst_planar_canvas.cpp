@@ -578,6 +578,8 @@ private slots:
         }
         const QPainterPath draft=canvas->sketchRegion(); QVERIFY(!draft.isEmpty());
         QCOMPARE(canvas->authoredCircleCuts().size(),hole ? size_t(1) : size_t(0));
+        // Mouse positions are quantized to viewport pixels with snapping disabled.
+        const QRectF drawnCircle = hole ? canvas->authoredCircleCuts().front() : QRectF();
         if (hole) QVERIFY(!draft.contains({0.5,0.3}));
         auto *meshRoute=main->findChild<QToolButton *>(QStringLiteral("workspaceMesh"));
         auto *generate=main->findChild<QToolButton *>(QStringLiteral("workspaceGeneratePlanarMesh"));
@@ -639,9 +641,10 @@ private slots:
             if (mesh.getLine(g).hasCadCircle())
             {
                 ++cadCircles;
-                QVERIFY(std::abs(mesh.getLine(g).getCadCircleRadius()-.1)<1e-12);
+                QVERIFY(std::abs(mesh.getLine(g).getCadCircleRadius()-drawnCircle.width()/2)<1e-12);
                 const auto &center=mesh.getLine(g).getCadCircleCenter();
-                QVERIFY(std::abs(center[0]-.5)<1e-12); QVERIFY(std::abs(center[1]-.3)<1e-12);
+                QVERIFY(std::abs(center[0]-drawnCircle.center().x())<1e-12);
+                QVERIFY(std::abs(center[1]-drawnCircle.center().y())<1e-12);
             }
         QCOMPARE(cadCircles,gmsh ? 1u : 0u);
     }
