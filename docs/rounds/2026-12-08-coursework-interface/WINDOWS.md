@@ -1,0 +1,85 @@
+# 在 Windows 构建和打包课程演示版
+
+目标为 Windows x64、MSVC Release。工作分支是 `codex/coursework-gui`。桌面界面、原生求解器、Assistant、压电数值运行时和课程算例一起打包。压电对比曲线、材料、二维模型和 21 页报告均可从本分支取回。
+
+## 1. 准备构建机
+
+| 工具 | 本分支要求 |
+|---|---|
+| Visual Studio 2022 或其 Build Tools | **使用 C++ 的桌面开发**，含 x64 MSVC、Windows SDK 及配套的 Visual C++ OpenMP 可再分发运行库。使用 x64 Native Tools Command Prompt 或 x64 Developer PowerShell。 |
+| Qt | 使用与 MSVC 匹配的 64 位桌面套件。仓库 Windows CI 配置为 Qt **6.11.1**、`win64_msvc2022_64`，包含 HttpServer、WebSockets、Multimedia、Image Formats 和 LinguistTools。示例路径为 `C:\Qt\6.11.1\msvc2022_64`。 |
+| OpenSSL | OpenSSL 3 x64 开发包，含头文件、Crypto 导入库、根目录的 `LICENSE.txt`，以及 `bin` 中的 `openssl.exe`、`libcrypto-3-x64.dll`、`libssl-3-x64.dll`。 |
+| 构建工具 | Git、CMake 3.21 或更高版本、Ninja、64 位 Python 3.13。首次打包需要联网取得锁定的 CPython、NumPy 和 SciPy，打包脚本会校验下载摘要并随软件部署。 |
+| 可选工具 | 需要安装程序时，在配置前安装 Inno Setup 6（支持 `x64compatible` 的版本），让 CMake 能找到 `ISCC.exe`。原生二维草图、TRI1/TRI2 剖分及随包细网格演示均可直接使用；需要额外演示 Gmsh 后端时准备 4.15 系列 Windows x64 SDK。 |
+
+## 2. 切到演示分支
+
+首次取源码，在准备存放仓库的位置执行：
+
+```powershell
+git clone --branch codex/coursework-gui --recurse-submodules https://github.com/peizanjia/range-fea.git
+cd range-fea
+```
+
+已有工作副本时，先用 `git status -sb` 核对本地改动。在该仓库运行：
+
+```powershell
+git fetch origin
+git switch codex/coursework-gui
+git pull --ff-only origin codex/coursework-gui
+git submodule sync --recursive
+git submodule update --init --recursive
+git submodule status --recursive
+```
+
+子模块使用父仓库记录的提交。输出行首的空格表示版本匹配，`-` 表示尚未初始化，`+` 表示本地版本有别。该分支包含平面建模与五阶段 GUI（`af982a4`）及柱脚、重力作用域显示修正（`ded9f35`）。
+
+## 3. 生成便携 ZIP 和可选安装程序
+
+在上述 **x64 开发者终端**进入仓库根目录。将两个 SDK 路径改成本机实际路径后执行：
+
+```powershell
+python scripts/packaging/package_coursework_windows.py --qt "C:\Qt\6.11.1\msvc2022_64" --openssl "C:\OpenSSL"
+```
+
+可追加 `--jobs 4` 调整并行编译数，或 `--gmsh "C:\SDK\gmsh-4.15-sdk"` 指向含 `include` 和 `lib` 的 SDK 根目录。脚本组装私有数值运行时，显式启用 `RANGE_ENABLE_AGENT=ON` 和 `RANGE_INSTALL_COURSEWORK_DEMO=ON`，运行仓库自带的 CMake、Qt 部署和 CPack，最后校验 ZIP 目录与 CRC。
+
+| 产物 | 位置及用途 |
+|---|---|
+| 便携 ZIP | `build/coursework-windows/range-fea-*-winnt-*.zip`。将整个 ZIP 复制到演示机并完整解压，从包内 `bin/fea.exe` 启动。 |
+| Inno 安装程序 | CMake 检测到 Inno Setup 时，在同目录生成同名 `.exe`。配置日志会显示 `Inno Setup found`。从开始菜单打开 **Range Software → FEA**。 |
+| 课程文件 | 包内 `examples/coursework-141/` 的 **README.md** 是随包操作单，**course-report.pdf** 可直接放映。 |
+
+若提示缺 `vcomp`，核对所选 MSVC 工具集的 Release 再分发组件。若提示缺 OpenSSL 文件，按错误给出的确切路径检查所选 SDK 的 `bin`、许可和开发库。锁定运行时及其下载缓存均位于 `build/coursework-windows/`，脚本的临时目录在 `artifacts/coursework-windows/`。
+
+## 4. 上台前用解压包走一遍
+
+最好在装有普通用户环境的第二台 Windows 机器上试跑。将模型复制到可写目录再打开，演示时保留整套解压目录。用 **Study → Check and solve** 从 GUI 发起一次本机作业，能同时检查窗口显示、DLL 部署、求解器发现和模型写入。
+
+在构建机复验时，下列 PowerShell 命令从仓库根目录选取最新生成的 ZIP，完整解压，在独立目录中复制练习模型并启动程序。
+
+```powershell
+$run = Join-Path (Get-Location).Path ("artifacts\windows-demo-" + [guid]::NewGuid())
+New-Item -Type Directory -Path "$run\tmp","$run\profile","$run\practice" -Force | Out-Null
+$env:TEMP = $env:TMP = (Resolve-Path "$run\tmp").Path
+$env:RANGE_APPLICATION_PROFILE_DIR = (Resolve-Path "$run\profile").Path
+$zip = Get-ChildItem build/coursework-windows -Filter "range-fea-*-winnt-*.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+Expand-Archive -LiteralPath $zip.FullName -DestinationPath $run
+$app = Join-Path $run $zip.BaseName
+Copy-Item "$app\examples\coursework-141\models\*.rbm" "$run\practice"
+Start-Process -FilePath "$app\bin\fea.exe" -WorkingDirectory "$run\practice"
+```
+
+| 顺序 | 操作 | 对照结果 |
+|---|---|---|
+| 1 | 打开 `models/00-baseline-frame.rbm`，切换 **Mesh** 边线，提交求解，到 **Results → Contours** 查看位移。 | 617 个六节点平面应力三角形；无孔静力平衡基准为 1203 N。 |
+| 2 | 打开 `models/01-frame-141.rbm`，先选柱脚点组读 **Displacement**，再选框架面读 **Gravitational acceleration**。 | 三处柱脚共 51 个节点，三个分量均启用且为 0 m。框架面重力为 (0, −9.81, 0) m/s²。02 文件用来练习从零补条件。 |
+| 3 | 打开 `models/05-adaptive-plate-solved.rbm`，进入 **Mesh → Adaptive refinement**。用 `adaptive/` 中两份 L 形件对照课件。 | 可见标记、指标及加密结果；L 形件参考网格从 630 增至 925 个单元。 |
+| 4 | 在 **Results → Control comparison** 依次导入 `piezo/` 中无控、LQR、MPC 三份 CSV。 | 末端 Z 位移 RMS 约为 0.684757、0.478869、0.446974 mm。复现实时计算时分别使用同名 RBM。 |
+| 5 | 对刚完成的 00 作业打开 **Study → Residual diagnostics** 和 **Results → Reliability**。在 **Assistant** 从操作菜单发起本机求解。 | 作业与所选文档对应。联网演示时另在该机填写 API，并检查能否获得响应；分发包只含演示数据。 |
+
+## 已复核内容
+
+Linux 端按课程版 CMake 安装规则导出 20 个文件，逐一比对源文件字节。原生模型读取器成功打开其中全部 13 个 RBM。使用安装目录中 00 模型的副本运行本机求解器，竖向支反力为 1202.999999999663 N。三个压电 CSV 通过文件内摘要校验和实际对比窗口导入，末端 Z 向 RMS 与上表一致。
+
+GUI 修正提交 `ded9f35` 已通过 Windows MSVC 的源码与子模块检出及编译步骤。课程包的原生打包、从 ZIP 或安装程序启动、演示机联网 API 连通性还需在 Windows 复验。[Windows 编译作业](https://github.com/peizanjia/range-fea/actions/runs/47970864527) · [完整课程操作](README.md) · [随包操作单](../../../src/fea/examples/coursework-141/README.md) · [课程报告 PDF](beamer/course-report.pdf)

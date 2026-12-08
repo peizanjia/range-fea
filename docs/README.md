@@ -6,6 +6,7 @@
 
 | 需求 | 入口 |
 |---|---|
+| Windows 课程演示软件与打包 | [Windows 构建、打包与上台前检查](rounds/2026-12-08-coursework-interface/WINDOWS.md)、[双跨框架上机操作](rounds/2026-12-08-coursework-interface/README.md) |
 | 追溯一次目标或交互轮次 | [轮次目录](history/README.md) |
 | 当前接口、SDK和GUI操作 | [持续手册](reference/README.md) |
 | 跨轮产品路线、CI和开发指南 | [开发导航](development/README.md) |

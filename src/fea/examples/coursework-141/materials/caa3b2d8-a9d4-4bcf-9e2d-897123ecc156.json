@@ -1,0 +1,37 @@
+{
+    "id": "caa3b2d8-a9d4-4bcf-9e2d-897123ecc156",
+    "name": "Equivalent concrete 30 GPa",
+    "properties": [
+        {
+            "keyType": "var-temperature",
+            "table": [
+                {
+                    "key": 293.15,
+                    "value": 2548.41997961264
+                }
+            ],
+            "type": "prop-density"
+        },
+        {
+            "keyType": "var-temperature",
+            "table": [
+                {
+                    "key": 293.15,
+                    "value": 30000000000
+                }
+            ],
+            "type": "prop-modulus_of_elasticity"
+        },
+        {
+            "keyType": "var-temperature",
+            "table": [
+                {
+                    "key": 293.15,
+                    "value": 0.2
+                }
+            ],
+            "type": "prop-poisson_ratio"
+        }
+    ],
+    "state": "3"
+}

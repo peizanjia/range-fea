@@ -422,6 +422,11 @@ endif()
 
 # Install ---------------------------------------------------------------------
 
+option(RANGE_INSTALL_COURSEWORK_DEMO "Include the frame coursework models and presentation in the package" OFF)
+if(RANGE_INSTALL_COURSEWORK_DEMO)
+    add_subdirectory(fea/examples/coursework-141)
+endif()
+
 if(WIN32)
     install(TARGETS fea DESTINATION bin COMPONENT Application)
     install(TARGETS fea-solver DESTINATION bin COMPONENT Application)

@@ -1,5 +1,7 @@
 # 双跨框架开孔作业的上机操作
 
+换到 Windows 时按[课程版构建与打包](WINDOWS.md)操作。拉取分支即可取得[练习模型与对照说明](../../../src/fea/examples/coursework-141/README.md)、[柱脚与框架面读数截图](../../../src/fea/examples/coursework-141/supports-gravity.png)和[可放映的 21 页 Madrid 课件](beamer/course-report.pdf)。
+
 工作分支为 `codex/coursework-gui`。Linux 构建命令为 `cmake --build build/coursework-gui --target fea`。在仓库根目录运行 `artifacts/coursework-planar-canvas-20261208/open-coursework-gui.sh`。启动器打印本次练习模型的完整路径，每次单独复制输入。界面上的五个阶段依次是 Model、Mesh、Physics、Study 和 Results。
 
 ## 先画一块双孔板

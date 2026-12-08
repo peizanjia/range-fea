@@ -4,6 +4,9 @@ src/fea-solver/examples/stage9/stage9_truss4_linear_model.json -text
 # The private numerical/runtime identity includes exact package source bytes.
 # Preserve verified LF/CRLF bytes across checkouts rather than applying autocrlf.
 src/range-workflow/python/range_workflow/** -text
+# The comparison widget checks the SHA-256 of the original exported CSV bytes.
+src/fea/examples/coursework-141/piezo/*.csv binary
+src/fea/examples/coursework-141/**/*.rbm binary
 # The CW ledger pins the Windows CRLF working-tree bytes of these receipts.
 # Make that representation explicit on every platform without changing the
 # existing receipt content or its recorded SHA-256.

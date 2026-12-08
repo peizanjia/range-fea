@@ -2,6 +2,8 @@
 
 ## Current project and documentation
 
+For the two-span frame coursework on `codex/coursework-gui`, follow the [Windows demo build and packaging guide](docs/rounds/2026-12-08-coursework-interface/WINDOWS.md). The [classroom walkthrough](src/fea/examples/coursework-141/README.md) lists the models, controls and reference values included in the demo package.
+
 The current course-project workstream is the [Trusted Computation Agent, Stages 0–8](docs/rounds/2026-10-21-trusted-computation/plans/TRUSTED_COMPUTATION_AGENT_PLAN.md): rod/beam modeling, diagnosis, independent verification, bounded numerical repair, convergence, Agent orchestration, controlled comparison, and course delivery. It builds on the existing Range FEA platform; the historical product stages and the separate PC, WF, and CW plans are not additional course stages.
 
 Start with the [documentation index](docs/README.md) to find plans, delivery drafts, interaction records, and historical references. Use the [continuation guide](docs/rounds/2026-10-30-source-handoff/handoff/CONTINUATION.md) for handoff and the portable [2026-10-30 phase checkpoint](docs/rounds/2026-10-30-source-handoff/acceptance/phase-checkpoint-20261030.md) for current source and course-stage status. Raw `.planning/` receipts are local-only and are not included in a fresh clone; the checkpoint states which claims remain open. Navigation summaries do not replace source/build-bound evidence.
@@ -50,6 +52,7 @@ cmake --build build-Release --target package
 ```
 ## Installation using generated installers
 ### Windows
+See the [Windows coursework instructions](docs/rounds/2026-12-08-coursework-interface/WINDOWS.md) for the portable ZIP, optional Inno Setup installer and packaged examples.
 
 ### MacOS
 #### Drag & Drop
