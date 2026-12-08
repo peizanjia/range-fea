@@ -94,15 +94,15 @@
 \note{软件使用米。先输入 (0,0)、(0.4,0)、(0.4,3.3)，沿左跨梁底走向中柱，然后绕过右柱并沿梁顶返回。完整顶点表在操作手册。该连续域免去零件间的接触或绑定定义。}
 \end{frame}
 
-\begin{frame}{生成网格：在二维画布上选取单元尺寸与阶次}
+\begin{frame}{生成网格：在二维草图上选择单元类型与尺寸}
 \begin{columns}[T,onlytextwidth]
 \column{.54\textwidth}
-\Shot[.30\textheight]{first-mesh-dialog}{Mesh → Generate 2D mesh… 的单元阶次菜单（双孔板示例）}
-\Shot[.24\textheight]{first-hole}{原生草图生成的试样 A，孔内留空、孔缘局部细化}
+\Shot[.32\textheight]{first-mesh-dialog}{软件内的网格参数窗口，示例孔板选用 Gmsh 和 TRI2。}
+\Shot[.24\textheight]{first-hole}{原生草图生成的试样 A，孔内留空，孔缘网格较密}
 \column{.43\textwidth}
 \Step{课堂无孔框架}{设置目标边长 0.24 m，选六节点三角形 TRI2。生成 617 个单元、1446 个节点。用画布底栏 Mesh 显示边线。}
 \Step{平面应力}{厚度方向可自由收缩。计算取 $\sigma_z=\tau_{xz}=\tau_{yz}=0$；面内位移由二次形函数插值。}
-\Step{正式选孔}{Gmsh 保留圆孔弧线并生成曲边六节点单元，将对应原生模型载入 Range FEA，在同一评价边上比较。}
+\Step{试样 A}{选 Gmsh 和 TRI2，生成曲边六节点三角形。08 课堂模型保存两个圆孔的几何定义，供后续局部加密使用。}
 \end{columns}
 \note{草图尚未提交时选择 Generate 2D mesh；直接点 Apply 使用默认三节点网格。原生草图的孔边以直线小段逼近，二次单元在边上共享中点。正式批算使用保留孔弧的网格。}
 \end{frame}
@@ -201,6 +201,7 @@
 \Step{[2]}{Gmsh Reference Manual，教程 t4、t10。圆弧几何与局部网格尺度。\quad\href{https://gmsh.info/doc/texinfo/gmsh.html}{\textcolor{Teal}{Gmsh 官方手册}}}
 \Step{[3]}{SciPy 文档，\texttt{scipy.stats.qmc.Sobol}。用于四维孔心初始位置采样。\quad\href{https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.qmc.Sobol.html}{\textcolor{Teal}{SciPy 方法说明}}}
 \Step{[4]}{尾号 141《结果对比报告》《Range FEA 复算对比》，2026 年 12 月。孔位、网格档位、位移曲线及独立复核。}
-\Step{[5]}{Range FEA 实验记录：L 形件自适应网格与压电悬臂原生验证，2026 年 11 月；课程 GUI 分支的工作区、加密、助手及诊断验收，2026 年 12 月。}
+\Step{[5]}{Range FEA 实验记录：L 形件自适应网格与压电悬臂原生验证，2026 年 11 月；双孔试样 A 的 TRI2 局部加密与载荷验算，以及课程界面的助手与诊断记录，2026 年 12 月。}
+\Step{[6]}{W. Dörfler. A convergent adaptive algorithm for Poisson's equation. \textit{SIAM J. Numer. Anal.}, 33(3), 1106--1124, 1996.\quad\href{https://doi.org/10.1137/0733054}{\textcolor{Teal}{局部标记策略}}}
 \end{frame}
 \end{document}

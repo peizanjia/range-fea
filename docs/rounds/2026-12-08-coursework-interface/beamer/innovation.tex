@@ -1,34 +1,26 @@
 \section{软件扩展与验证}
 
-% Screenshot crops: coursework-planar-canvas-20261208/final-l-{membrane,adaptive-entry}.png.
-% Benchmark: adaptive-mesh-20261118/verified-benchmarks.json, lShape.
-\begin{frame}{自适应网格加密}
+\begin{frame}{局部加密：框架的哪些位置需要更多单元？}
   \Key{Mesh $\to$ Adaptive refinement $\to$ Start adaptive}\par\smallskip
   \begin{columns}[T,onlytextwidth]
-    \begin{column}{.43\textwidth}
-      \Shot[.56\textheight]{inn-l-mesh.png}{独立 L 形薄片，关注内凹角}
+    \begin{column}{.53\textwidth}
+      \Shot[.55\textheight]{inn-frame-adaptive.png}{双孔试样 A 的实际复算窗口。蓝色斜线标出本轮受力失衡贡献较大的单元，集中在梁柱内角。}
     \end{column}
-    \begin{column}{.54\textwidth}
-      \Shot[.17\textheight]{inn-adaptive-controls.png}{求解基准网格后设定加密目标}
-      \medskip
-
-      \textbf{独立 L 形件基准}
-
-      \smallskip
-      \begin{tabular}{@{}lrrr@{}}
-        \hline
+    \begin{column}{.44\textwidth}
+      {\small 从位移恢复应力，检查单元内部及公共边上的力平衡。按贡献从大到小标记，直到累计达到平方指标总和的 50\%。}\par\medskip
+      {\small\begin{tabular}{@{}lrrr@{}}
+        \toprule
         & 初始 & 第 1 轮 & 第 2 轮 \\
-        \hline
-        三角形单元数 & 630 & 679 & 925 \\
-        归一化残差指标 $\eta$ & 0.918 & 0.794 & 0.662 \\
-        \hline
-      \end{tabular}
-
-      \medskip
-      \small 按单元边的力不平衡标记局部单元，加密后复算。达到指标目标或资源预算即停。
+        \midrule
+        TRI2 单元数 & 604 & 636 & 688 \\
+        残差指标 $\eta$ & .512 & .476 & .377 \\
+        梁顶下挠 (mm) & .9373 & .9407 & .9433 \\
+        \bottomrule
+      \end{tabular}}\par\medskip
+      {\small 每轮四段机柜力合计 840 N，柱脚竖向反力合计 1201.429 N。第二轮后用完本次求解预算，尚未达到 20\% 的指标目标。}
     \end{column}
   \end{columns}
-  \note{先指出内凹角，解释相邻单元沿公共边的牵引力跳量以及外边界牵引与指定载荷的偏差。用这些量构造能量型启发指标，优先加密累计贡献大的单元并复算。表中为独立 L 形件原生基准，三节点线弹性算例经过两轮，归一化指标由 0.918 降至 0.662。达到指标目标和耗尽预算是两种停止原因。孔板另有一次界面验证，指标从 19.24\% 降到 15.53\%，达到了该孔板的 16\% 目标。}
+  \note{打开随包的 08-gmsh-adaptive-seed-A.rbm。两孔在初始 Gmsh 网格上已按圆弧布点。软件按当前解决定下一批细分区域，未预设孔边优先。灰线是已求解的第二轮网格，蓝线是下一轮的拟加密位置，13 个单元占 688 个的 1.89\%。本次求解次数上限为三次，包含基准。各轮采用相同的评价边，机柜力保持 840 N，自重约 361.429 N，反力与两者之和平衡。归一化指标只衡量平衡残差，不能直接给出位移的误差百分比。独立三节点 L 形件基准的单元数从 630 增至 925，指标从 0.918 降至 0.662。正式孔位排序使用同档细网格和狭缝尺寸控制。}
 \end{frame}
 
 % Screenshot crop: coursework-planar-canvas-20261208/final-piezo-control-comparison.png.

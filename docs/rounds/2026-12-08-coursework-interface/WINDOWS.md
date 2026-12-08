@@ -10,7 +10,7 @@
 | Qt | 使用与 MSVC 匹配的 64 位桌面套件。仓库 Windows CI 配置为 Qt **6.11.1**、`win64_msvc2022_64`，包含 HttpServer、WebSockets、Multimedia、Image Formats 和 LinguistTools。示例路径为 `C:\Qt\6.11.1\msvc2022_64`。 |
 | OpenSSL | OpenSSL 3 x64 开发包，含头文件、Crypto 导入库、根目录的 `LICENSE.txt`，以及 `bin` 中的 `openssl.exe`、`libcrypto-3-x64.dll`、`libssl-3-x64.dll`。 |
 | 构建工具 | Git、CMake 3.21 或更高版本、Ninja、64 位 Python 3.13。首次打包需要联网取得锁定的 CPython、NumPy 和 SciPy，打包脚本会校验下载摘要并随软件部署。 |
-| 可选工具 | 需要安装程序时，在配置前安装 Inno Setup 6（支持 `x64compatible` 的版本），让 CMake 能找到 `ISCC.exe`。原生二维草图、TRI1/TRI2 剖分及随包细网格演示均可直接使用；需要额外演示 Gmsh 后端时准备 4.15 系列 Windows x64 SDK。 |
+| 可选工具 | 需要安装程序时，在配置前安装 Inno Setup 6（支持 `x64compatible` 的版本），让 CMake 能找到 `ISCC.exe`。原生二维草图、TRI1、TRI2、QUAD1 剖分及随包细网格演示均可直接使用；需要额外演示 Gmsh 后端时准备 4.15 系列 Windows x64 SDK。 |
 
 ## 2. 切到演示分支
 
@@ -42,7 +42,9 @@ git submodule status --recursive
 python scripts/packaging/package_coursework_windows.py --qt "C:\Qt\6.11.1\msvc2022_64" --openssl "C:\OpenSSL"
 ```
 
-可追加 `--jobs 4` 调整并行编译数，或 `--gmsh "C:\SDK\gmsh-4.15-sdk"` 指向含 `include` 和 `lib` 的 SDK 根目录。脚本组装私有数值运行时，显式启用 `RANGE_ENABLE_AGENT=ON` 和 `RANGE_INSTALL_COURSEWORK_DEMO=ON`，运行仓库自带的 CMake、Qt 部署和 CPack，最后校验 ZIP 目录与 CRC。
+现场从草图生成带解析圆孔的 TRI2 时，追加 `--gmsh "C:\SDK\gmsh-4.15-sdk"`。打包校验会检查 `bin/range-gmsh-sketch.exe` 和 Gmsh DLL。随包的 08 模型已保存圆孔定义，打开后直接运行局部加密即可。
+
+可追加 `--jobs 4` 调整并行编译数。脚本组装私有数值运行时，显式启用 `RANGE_ENABLE_AGENT=ON` 和 `RANGE_INSTALL_COURSEWORK_DEMO=ON`，运行仓库自带的 CMake、Qt 部署和 CPack，最后校验 ZIP 目录与 CRC。
 
 | 产物 | 位置及用途 |
 |---|---|
@@ -74,7 +76,7 @@ Start-Process -FilePath "$app\bin\fea.exe" -WorkingDirectory "$run\practice"
 |---|---|---|
 | 1 | 打开 `models/00-baseline-frame.rbm`，切换 **Mesh** 边线，提交求解，到 **Results → Contours** 查看位移。 | 617 个六节点平面应力三角形；无孔静力平衡基准为 1203 N。 |
 | 2 | 打开 `models/01-frame-141.rbm`，先选柱脚点组读 **Displacement**，再选框架面读 **Gravitational acceleration**。 | 三处柱脚共 51 个节点，三个分量均启用且为 0 m。框架面重力为 (0, −9.81, 0) m/s²。02 文件用来练习从零补条件。 |
-| 3 | 打开 `models/05-adaptive-plate-solved.rbm`，进入 **Mesh → Adaptive refinement**。用 `adaptive/` 中两份 L 形件对照课件。 | 可见标记、指标及加密结果；L 形件参考网格从 630 增至 925 个单元。 |
+| 3 | 打开 `models/08-gmsh-adaptive-seed-A.rbm`，进入 **Mesh → Adaptive refinement → Start adaptive**。 | 初始为 604 个 TRI2。查看蓝色斜线标记的单元、下一轮网格、指标和停止原因。 |
 | 4 | 在 **Results → Control comparison** 依次导入 `piezo/` 中无控、LQR、MPC 三份 CSV。 | 末端 Z 位移 RMS 约为 0.684757、0.478869、0.446974 mm。复现实时计算时分别使用同名 RBM。 |
 | 5 | 对刚完成的 00 作业打开 **Study → Residual diagnostics** 和 **Results → Reliability**。在 **Assistant** 从操作菜单发起本机求解。 | 作业与所选文档对应。联网演示时另在该机填写 API，并检查能否获得响应；分发包只含演示数据。 |
 
