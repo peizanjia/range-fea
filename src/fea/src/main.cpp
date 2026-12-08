@@ -1,5 +1,6 @@
 #include <rbl_arguments_parser.h>
 #include <rbl_logger.h>
+#include <QApplication>
 #include <QDir>
 #include <QCoreApplication>
 #include <QDirIterator>
@@ -15,10 +16,13 @@
 #include <cstdio>
 
 #include "application.h"
+#include "antenna_control_dialog.h"
 #include "solver_manager.h"
 
 int main(int argc, char *argv[])
 {
+    const bool antennaControlMode = (argc == 2 && QByteArray(argv[1]) == "--antenna-control")
+        || (argc == 1 && QFileInfo(QString::fromLocal8Bit(argv[0])).baseName() == "range-antenna-control");
     const bool trustedEvidenceReopenMode = argc == 2
         && QByteArray(argv[1]) == QByteArrayLiteral("--trusted-evidence-reopen");
     if (trustedEvidenceReopenMode)
@@ -95,6 +99,18 @@ int main(int argc, char *argv[])
     // extension loading into the long-lived engineering GUI process.
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
 #endif
+
+    if (antennaControlMode)
+    {
+        argc = 1;
+        argv[1] = nullptr;
+        QApplication application(argc, argv);
+        QCoreApplication::setOrganizationName(QStringLiteral("Range Software"));
+        QCoreApplication::setApplicationName(QStringLiteral("Range FEA"));
+        AntennaControlDialog dialog;
+        dialog.show();
+        return application.exec();
+    }
 
     int exitValue = 0;
     Application application(argc, argv);

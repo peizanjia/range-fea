@@ -51,6 +51,7 @@ python scripts/packaging/package_coursework_windows.py --qt "C:\Qt\6.11.1\msvc20
 | 便携 ZIP | `build/coursework-windows/range-fea-*-winnt-*.zip`。将整个 ZIP 复制到演示机并完整解压，从包内 `bin/fea.exe` 启动。 |
 | Inno 安装程序 | CMake 检测到 Inno Setup 时，在同目录生成同名 `.exe`。配置日志会显示 `Inno Setup found`。从开始菜单打开 **Range Software → FEA**。 |
 | 课程文件 | 包内 `examples/coursework-141/` 的 **README.md** 是随包操作单，**course-report.pdf** 可直接放映。 |
+| 独立天线敲击演示 | 双击 `examples/antenna-control/Open-Antenna-Control.cmd`。在主软件内也可点 **Physics → Antenna vibration control…** 打开。模型、推杆设置、锤击 CSV 和私有数值运行时随包安装。 |
 
 若提示缺 `vcomp`，核对所选 MSVC 工具集的 Release 再分发组件。若提示缺 OpenSSL 文件，按错误给出的确切路径检查所选 SDK 的 `bin`、许可和开发库。锁定运行时及其下载缓存均位于 `build/coursework-windows/`，脚本的临时目录在 `artifacts/coursework-windows/`。
 
@@ -79,8 +80,11 @@ Start-Process -FilePath "$app\bin\fea.exe" -WorkingDirectory "$run\practice"
 | 3 | 打开 `models/08-gmsh-adaptive-seed-A.rbm`，进入 **Mesh → Adaptive refinement → Start adaptive**。 | 初始为 604 个 TRI2。查看蓝色斜线标记的单元、下一轮网格、指标和停止原因。 |
 | 4 | 在 **Results → Control comparison** 依次导入 `piezo/` 中无控、LQR、MPC 三份 CSV。 | 末端 Z 位移 RMS 约为 0.684757、0.478869、0.446974 mm。复现实时计算时分别使用同名 RBM。 |
 | 5 | 对刚完成的 00 作业打开 **Study → Residual diagnostics** 和 **Results → Reliability**。在 **Assistant** 从操作菜单发起本机求解。 | 作业与所选文档对应。联网演示时另在该机填写 API，并检查能否获得响应；分发包只含演示数据。 |
+| 6 | 打开独立天线窗口，保留 E437 推杆和传感器、N5 敲击，点 **Run**。完成后把增益设为 0 再运行。 | 默认工况显示开闭环应变与驱动电压；零增益时应变曲线重合，电压为零。[天线演示操作单](../../../src/fea/examples/antenna-control/README.md) |
 
 ## 已复核内容
+
+独立天线演示已在 Linux 的 Qt 主程序、独立窗口和按安装目录布置的运行时中复验。窗口在求解期间收到采样，完成后导出 501 行数据并重新打开所存配置。对导出 CSV 逐点积分，E437 的开闭环应变 RMS 与运行记录一致。使用与 Windows 包锁定版本相同的 Python 3.13.5、NumPy 2.2.6 和 SciPy 1.15.3 计算 ±0.02 V 限幅工况，推杆电压峰值为 0.0200 V。Windows 解压包的现场启动和计算仍待 Windows 构建机复验。
 
 Linux 端按课程版 CMake 安装规则导出 20 个文件，逐一比对源文件字节。原生模型读取器成功打开其中全部 13 个 RBM。使用安装目录中 00 模型的副本运行本机求解器，竖向支反力为 1202.999999999663 N。三个压电 CSV 通过文件内摘要校验和实际对比窗口导入，末端 Z 向 RMS 与上表一致。
 

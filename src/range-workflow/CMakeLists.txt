@@ -49,6 +49,14 @@ endif()
 
 if(RANGE_BUILD_TESTS)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+    if(RANGE_ANTENNA_TEST_RUNTIME)
+        foreach(_antenna_suite mechanics control)
+            add_test(NAME tst_antenna_${_antenna_suite} COMMAND "${RANGE_ANTENNA_TEST_RUNTIME}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_antenna_${_antenna_suite}.py" -v)
+            set_tests_properties(tst_antenna_${_antenna_suite} PROPERTIES TIMEOUT 180
+                ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1;PYTHONDONTWRITEBYTECODE=1")
+        endforeach()
+    endif()
     # These production numerical backends use the already pinned private runtime.
     if(RANGE_PRIVATE_PYTHON_DIRECTORY)
         foreach(_piezo_suite design control_design excitation external_time native_backend external_io external_integration)

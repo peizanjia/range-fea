@@ -124,6 +124,13 @@ if(RANGE_BUILD_TESTS)
     # test directories so the Windows runtime deployment target can copy it.
     find_package(Qt6 6.10 REQUIRED COMPONENTS Test)
     enable_testing()
+    if(EXISTS "${RANGE_PIEZO_BACKEND_PYTHON_CMAKE}")
+        execute_process(COMMAND "${RANGE_PIEZO_BACKEND_PYTHON_CMAKE}" -I -B -c "import numpy, scipy"
+            RESULT_VARIABLE _antenna_runtime_result OUTPUT_QUIET ERROR_QUIET)
+        if(_antenna_runtime_result EQUAL 0)
+            set(RANGE_ANTENNA_TEST_RUNTIME "${RANGE_PIEZO_BACKEND_PYTHON_CMAKE}")
+        endif()
+    endif()
 endif()
 
 add_library(common_defines INTERFACE)
@@ -423,6 +430,7 @@ endif()
 # Install ---------------------------------------------------------------------
 
 option(RANGE_INSTALL_COURSEWORK_DEMO "Include the frame coursework models and presentation in the package" OFF)
+add_subdirectory(fea/examples/antenna-control)
 if(RANGE_INSTALL_COURSEWORK_DEMO)
     add_subdirectory(fea/examples/coursework-141)
 endif()

@@ -7,6 +7,9 @@ src/range-workflow/python/range_workflow/** -text
 # The comparison widget checks the SHA-256 of the original exported CSV bytes.
 src/fea/examples/coursework-141/piezo/*.csv binary
 src/fea/examples/coursework-141/**/*.rbm binary
+src/fea/examples/antenna-control/*.npz binary
+src/fea/examples/antenna-control/*.cmd text eol=crlf
+src/fea/examples/antenna-control/geometry.json text eol=lf
 # The CW ledger pins the Windows CRLF working-tree bytes of these receipts.
 # Make that representation explicit on every platform without changing the
 # existing receipt content or its recorded SHA-256.

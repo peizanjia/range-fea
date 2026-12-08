@@ -273,6 +273,28 @@ class TestGuiModelLifecycle : public QObject
 {
     Q_OBJECT
 private slots:
+    void antennaWorkbenchOpensFromPhysicsAndProblemMenu()
+    {
+        auto *window = Application::instance()->getMainWindow();
+        auto *physics = window->findChild<QToolButton *>("workspaceAntennaControl");
+        auto *menu = window->findChild<QAction *>("openAntennaControl");
+        QVERIFY(physics && menu);
+        QVERIFY(physics->isEnabled() && menu->isEnabled());
+        physics->click();
+        QPointer<QDialog> dialog = window->findChild<QDialog *>("antennaControlDialog");
+        QVERIFY(dialog && dialog->isVisible());
+        QCOMPARE(dialog->property("runState").toString(), QString("ready"));
+        menu->trigger();
+        QCOMPARE(window->findChildren<QDialog *>("antennaControlDialog").size(), 1);
+        dialog->close();
+        QTRY_VERIFY(dialog.isNull());
+        menu->trigger();
+        dialog = window->findChild<QDialog *>("antennaControlDialog");
+        QVERIFY(dialog && dialog->isVisible());
+        dialog->close();
+        QTRY_VERIFY(dialog.isNull());
+    }
+
     void lineForceEditorAppliesValuesAndExplainsPerElementScope()
     {
         auto *application = Application::instance();

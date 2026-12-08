@@ -41,6 +41,7 @@
 #include <rpiezo_experiment_service.h>
 
 #include "action.h"
+#include "antenna_control_dialog.h"
 #include "bc_manager_tree.h"
 #include "bc_tree.h"
 #include "document_tree.h"
@@ -78,6 +79,22 @@
 #include "extension_widget.h"
 #include "model_io.h"
 #include "model_command_host.h"
+
+namespace
+{
+void showAntennaControl(QWidget *parent)
+{
+    auto *dialog = parent->findChild<AntennaControlDialog *>(QStringLiteral("antennaControlDialog"));
+    if (!dialog)
+    {
+        dialog = new AntennaControlDialog(parent);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+    }
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
+}
+}
 
 #if RANGE_ENABLE_AGENT
 namespace
@@ -994,6 +1011,8 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     property(physics,tr("Initial"),"initialConditionsTabScroll");
     property(physics,tr("Environment"),"environmentConditionsTabScroll");
     property(physics,tr("Piezo control"),"piezoSummaryScroll");
+    shortcut(physics,tr("Antenna vibration control…"),[this] { showAntennaControl(this); })
+        ->setObjectName("workspaceAntennaControl");
 
     auto *study = addRoute();
     property(study,tr("Analysis setup"),"problemTabScroll");
@@ -1593,6 +1612,9 @@ void MainWindow::createMenus()
     menuProblem->addAction(this->actionList->getAction(Action::ACTION_PROBLEM_TASK_FLOW));
     menuProblem->addAction(this->actionList->getAction(Action::ACTION_PROBLEM_SOLVER_SETUP));
     menuProblem->addAction(this->actionList->getAction(Action::ACTION_PROBLEM_DEFINE_MONITORING_POINTS));
+    auto *antennaControl = menuProblem->addAction(tr("Antenna vibration control…"));
+    antennaControl->setObjectName(QStringLiteral("openAntennaControl"));
+    connect(antennaControl, &QAction::triggered, this, [this] { showAntennaControl(this); });
     menuProblem->addSeparator();
     menuProblem->addAction(this->actionList->getAction(Action::ACTION_PROBLEM_RESET));
     menuBar->addAction(menuProblem->menuAction());
