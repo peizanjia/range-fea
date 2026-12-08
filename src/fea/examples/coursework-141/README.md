@@ -5,7 +5,7 @@
 ## 先走一遍无孔框架计算
 
 1. 打开 `models/00-baseline-frame.rbm`。点 **Fit**，用画布底栏 **Mesh** 显示单元边。这个模型使用 617 个六节点平面应力三角形（TRI2）。要现场演示画图，另建 XY 草图，依次使用 **Polyline → Coordinates… → Enter** 闭合轮廓，使用 **Subtract → Circle** 开孔，再点 **Mesh → Generate 2D mesh…**。
-2. 在 **Physics** 查看混凝土、柱脚约束、梁顶四段机柜力与框架面重力。选材料面时应见弹性模量 30 GPa、泊松比 0.2，厚度为 0.001 m。点 **Study → Check and solve → Start solver**，作业完成后到 **Results → Contours** 查看位移或应力。无孔基准在 Linux 复算的总竖向支反力为 **1203 N**，等于机柜荷载 840 N 与自重 363 N 之和。
+2. 在 **Physics** 查看混凝土、柱脚约束、梁顶四段机柜力与框架面重力。选材料面时应见弹性模量 30 GPa、泊松比 0.2，厚度为 0.001 m。点 **Study → Check and solve → Start solver**。弹出的 **Job monitor** 显示本次作业的状态、耗时和求解日志。关闭窗口后，可在 **Study → Jobs** 选中同一作业，再点 **Job monitor**。状态为 **Failed** 时点 **Repair with Assistant**。助手读取本次错误和模型条件，在你确认修改后重新提交，返回新作业的编号和状态。状态为 **Succeeded** 时到 **Results → Contours** 查看位移或应力。无孔基准在 Linux 复算的总竖向支反力为 **1203 N**，等于机柜荷载 840 N 与自重 363 N 之和。
 3. 用 `models/01-frame-141.rbm` 展示已经赋值的试样 A。点 **Physics → Boundary conditions → Points → Clamped feet (y = 0)**，再点右栏已勾选的 **Displacement** 文字。三个柱脚共用一个点组，X、Y、Z 均启用且为 0 m。要看重力，点 **Physics → Environment → Surfaces → Double-span frame, TRI2 continuum → Gravitational acceleration**。作用于框架面的向量是 **(0, −9.81, 0) m/s²**。点组上的默认加速度对这些零体积、无附加重量的支点贡献零自重。
 4. 让同学自行设置时打开 `models/02-assign-conditions.rbm`。该练习起点的柱脚尚未固支，框架面重力为零。点上述点组，勾 **Show available conditions → Displacement**，启用三个分量并填 0；再点框架面，把环境重力 Y 改为 −9.81。按 Enter 提交，点别处并选回，核对右栏读数。
 

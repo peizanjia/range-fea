@@ -3502,6 +3502,42 @@ void SolverManager::appendNativeJobLog(const QString &jobId, const QString &stre
                                   {QStringLiteral("updatedAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}});
 }
 
+static bool isDocumentRepairInput(const QJsonObject &record)
+{
+    const QString source = record.value("inputDerivedFrom").toString();
+    return record.value("resultPublication") == "source-document"
+        && (source == "live_unlinked" || source == "frozen_project_snapshot")
+        && record.value("recoverySourceJobId").toString().isEmpty();
+}
+
+QJsonObject SolverManager::jobMonitorSnapshot(const QString &jobId) const
+{
+    QJsonObject snapshot;
+    if (!this->invokeOnOwner([this, &jobId, &snapshot] {
+        QString error;
+        if (!this->validateNativeJobRecordOnDisk(jobId, &error))
+        {
+            snapshot.insert("error", error);
+            return;
+        }
+        // A failed solve has a valid log and lifecycle record even when it has
+        // no result artifact. Opening its monitor must not require result verification.
+        const auto record = this->nativeJobs.value(jobId);
+        for (const auto *key : {"jobId", "sourceRuntimeStamp", "inputSnapshotSha256", "sourceModelFileRef",
+                                "state", "createdAt", "updatedAt", "finishedAt",
+                                "processStarted", "processExited", "processExitCode", "message"})
+            snapshot.insert(key, record.value(key));
+        snapshot.insert("solverLog", record.value("logArtifactRefs").toObject().value("solverLog"));
+        snapshot.insert("documentRepairEligible", isDocumentRepairInput(record));
+        snapshot.insert("live", !this->nativeTasks.value(jobId).isNull());
+        snapshot.insert("diagnostic", this->nativeJobDiagnostics.value(jobId).value("message"));
+        if (record.value("progressAvailable").toBool())
+            snapshot.insert("progress", record.value("progress"));
+    }))
+        snapshot.insert("error", tr("Could not read the solver job on its owner thread."));
+    return snapshot;
+}
+
 QJsonObject SolverManager::jobQuery(const QString &jobId) const
 {
     QJsonObject result;
@@ -3527,6 +3563,7 @@ QJsonObject SolverManager::jobQuery(const QString &jobId) const
             const bool artifactsValid = !terminalState ||
                     const_cast<SolverManager*>(this)->revalidateNativeTerminalArtifactsOnOwner(jobId, &artifactError);
             result = this->nativeJobs.value(jobId);
+            result.insert("documentRepairEligible", registryValid && isDocumentRepairInput(result));
             result.insert(QStringLiteral("found"), true);
             if (!registryValid || !artifactsValid)
             {

@@ -58,6 +58,7 @@ public:
     ~AgentWidget() override;
     void addWorkspaceAction(QAction *action);
     bool prepareDiagnosticReview(const QString &question, const QJsonObject &sourceStamp);
+    QString startSolverRepair(const QString &jobId, const QJsonObject &sourceStamp);
     AgentTaskRunner *taskRunner() { return &runner; }
     void setProviderSettings(const RAgentSettings &settings);
     RAgentSettings getProviderSettings() const;
@@ -89,6 +90,7 @@ signals:
 private:
     QMenu *workspaceActions = nullptr;
     QJsonObject diagnosticReviewStamp;
+    QString repairTaskId;
     const AgentTaskRunner::AccessPolicy accessPolicy;
     const AgentTaskRunner::EvaluationArm evaluationArm;
     const AgentEvaluationSlotBinding evaluationSlotBinding;
@@ -114,6 +116,7 @@ private:
     QPushButton *historyPrevious = nullptr, *historyNext = nullptr, *readOnlyQuestion = nullptr;
     QLabel *historyStatus = nullptr;
     RAgentSettings providerSettings;
+    QString launcherKeyDigest;
     RAgentSettings requestSettingsSnapshot;
     QString selectedEffort = QStringLiteral("off");
     QString requestEffortSnapshot = QStringLiteral("off");

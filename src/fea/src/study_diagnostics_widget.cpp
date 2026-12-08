@@ -419,7 +419,8 @@ void StudyDiagnosticsWidget::updateView()
         && checkpoint.value("remainingSteps").toInt() > 0 && !checkpoint.value("checkpointSha256").toString().isEmpty());
     bool failedMetric = false;
     for (auto it = metrics.constBegin(); it != metrics.constEnd(); ++it) failedMetric |= it.value().toObject().value("status") == QJsonValue("fail");
-    repairButton->setEnabled(assistAvailable && (!validation.value("errors").toArray().isEmpty() || !validation.value("warnings").toArray().isEmpty()
+    const bool manualFailure = state == "failed" && job.value("documentRepairEligible").toBool() && !job.contains("trustedFailureDiagnosis");
+    repairButton->setEnabled(assistAvailable && (manualFailure || !validation.value("errors").toArray().isEmpty() || !validation.value("warnings").toArray().isEmpty()
                              || !failureDiagnosis.value("issues").toArray().isEmpty() || failedMetric));
     const QJsonObject evidence{{"selectedDocument",sourceStamp},{"registeredReport",select(report,{"jobId","scope","sourceRuntimeStamp","solverLog","convergence","message"})},
         {"job",select(job,{"jobId","state","message","inputSnapshotSha256","inputPackageSha256","resultArtifactId","resultManifestSha256","resultArtifactSha256","resultArtifactVerified","resultSourceBindingVerified","resultManifestVerified","nativeJobRecordRef"})},
@@ -477,7 +478,10 @@ void StudyDiagnosticsWidget::requestRepairReview()
     const QString scope = expectedJob.isEmpty()
         ? tr("the pre-solve setup for %1 (document %2, revision %3)").arg(modelName,sourceStamp.value("documentId").toString(),sourceStamp.value("revision").toString())
         : tr("the recorded native diagnostics for %1 (document %2, revision %3, job %4)").arg(modelName,sourceStamp.value("documentId").toString(),sourceStamp.value("revision").toString(),expectedJob);
-    const QString question = tr("Review %1. Explain the evidence and propose improvements for review through the existing approval workflow.\n%2")
-        .arg(scope,observations.join("\n"));
+    const QString question = job.value("state") == "failed" && job.value("documentRepairEligible").toBool()
+        ? tr("Repair %1. Use native_job_diagnose to read the recorded failure, inspect the affected model inputs, "
+             "and propose a targeted edit. After approval, rerun the edited model and report the new job outcome.").arg(scope)
+        : tr("Review %1. Explain the evidence and propose improvements for review through the existing approval workflow.\n%2")
+              .arg(scope,observations.join("\n"));
     emit nativeActionRequested("assist.review-diagnostics",{{"jobId",expectedJob},{"sourceRuntimeStamp",sourceStamp},{"question",question}});
 }

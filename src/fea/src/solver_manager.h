@@ -91,6 +91,9 @@ class SolverManager : public RJobManager
         //! Return one native task record, or found=false when the task ID is unknown.
         QJsonObject jobQuery(const QString &jobId) const;
 
+        //! Registered lifecycle state and diagnostic log for the GUI monitor.
+        QJsonObject jobMonitorSnapshot(const QString &jobId) const;
+
         //! Read-only report lookup for the current document revision or an exact registered result.
         //! Missing diagnostics stay missing; never searches another run or legacy temporary files.
         QJsonObject reportArtifacts(uint modelID) const;

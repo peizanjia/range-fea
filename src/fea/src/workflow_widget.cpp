@@ -41,6 +41,7 @@
 #include "piezo_workbench_widget.h"
 #include "native_results_widget.h"
 #include "solver_manager.h"
+#include "solver_monitor_dialog.h"
 #include <QUuid>
 #include "model_command_host.h"
 #include "session.h"
@@ -78,6 +79,13 @@ WorkflowWidget::WorkflowWidget(QWidget *parent) : QWidget(parent), service(this)
     nativeJobChoice = new QComboBox;
     nativeJobChoice->setObjectName("nativeResultJobChoice");
     nativeDocumentLayout->addWidget(nativeJobChoice);
+    nativeMonitorButton = new QPushButton(tr("Job monitor"));
+    nativeMonitorButton->setObjectName("nativeJobMonitor");
+    nativeMonitorButton->setEnabled(false);
+    nativeDocumentLayout->addWidget(nativeMonitorButton);
+    connect(nativeMonitorButton, &QPushButton::clicked, this, [this] {
+        SolverMonitorDialog::openJob(nativeJobChoice->currentData().toString(), window());
+    });
     nativeCancelButton = new QPushButton(tr("Cancel selected native job"));
     nativeCancelButton->setObjectName("nativeJobCancel");
     nativeCancelButton->setEnabled(false);
@@ -1283,6 +1291,7 @@ void WorkflowWidget::refreshNativeJobs()
 void WorkflowWidget::updateNativeJobActions()
 {
     const auto state = nativeJobChoice->currentData(Qt::UserRole + 1).toString();
+    nativeMonitorButton->setEnabled(!nativeJobChoice->currentData().toString().isEmpty());
     nativeCancelButton->setEnabled(state == "queued" || state == "running");
     nativeRecoveryButton->setEnabled(state == "interrupted");
 }

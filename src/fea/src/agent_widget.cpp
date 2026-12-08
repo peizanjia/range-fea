@@ -7,6 +7,7 @@
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
@@ -19,6 +20,7 @@
 #include <QMenu>
 #include <QSaveFile>
 #include <QNetworkReply>
+#include <QNetworkProxy>
 #include <QPalette>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -50,6 +52,7 @@
 #include "main_window.h"
 #include "model_command_host.h"
 #include "session.h"
+#include "solver_monitor_dialog.h"
 #include <ragent_conversation_store.h>
 #include <rpiezo_agent_contract.h>
 #include <rai_agent.h>
@@ -76,6 +79,47 @@ constexpr qsizetype MaxProviderResponseBytes = 1024 * 1024;
 constexpr int MaxActivityCards = 64;
 constexpr qsizetype MaxTrustedExperimentReviewBytes = 48 * 1024;
 constexpr qsizetype MaxProviderTelemetryEventBytes = 4096;
+
+QString readProviderKey(const QString &path, RAgentSettings::Type type, QString &error)
+{
+    QFile file(path);
+    if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly) || file.size() > 65536)
+    {
+        error = QObject::tr("Cannot read this key file.");
+        return {};
+    }
+    const QByteArray bytes = file.read(65537);
+    if (bytes.size() > 65536 || !file.atEnd() || file.error() != QFile::NoError)
+    {
+        error = QObject::tr("Cannot read this key file.");
+        return {};
+    }
+    const QString contents = QString::fromUtf8(bytes);
+    const QString variable = type == RAgentSettings::Type::DeepSeek
+        ? QStringLiteral("DEEPSEEK_API_KEY=") : QStringLiteral("OPENAI_API_KEY=");
+    QString value;
+    for (QString line : contents.split(QLatin1Char('\n')))
+    {
+        line = line.trimmed();
+        if (!line.startsWith(variable)) continue;
+        value = line.mid(variable.size()).trimmed();
+        if (value.size() >= 2 && ((value.startsWith(QLatin1Char('"')) && value.endsWith(QLatin1Char('"')))
+                                  || (value.startsWith(QLatin1Char('\'')) && value.endsWith(QLatin1Char('\'')))))
+            value = value.mid(1, value.size() - 2);
+        break;
+    }
+    const QString rawLine = contents.trimmed();
+    if (value.isEmpty() && !rawLine.contains(QLatin1Char('\n')) && !rawLine.contains(QLatin1Char('\r'))
+        && !rawLine.contains(QLatin1Char('=')))
+        value = rawLine;
+    if (value.isEmpty() || value.size() > 4096
+        || value.contains(QLatin1Char('\n')) || value.contains(QLatin1Char('\r')))
+    {
+        error = QObject::tr("No single-line key for the selected provider was found.");
+        return {};
+    }
+    return value;
+}
 
 bool boundedTelemetryValue(const QString &value, qsizetype maxBytes)
 {
@@ -735,6 +779,17 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
         selectedEffort = preferences->value(effortKey, QStringLiteral("off")).toString();
     }
     providerSettings.setApiKey(QString());
+    const QString keyPath = qEnvironmentVariable("RANGE_DEEPSEEK_KEY_FILE");
+    if (!keyPath.isEmpty())
+    {
+        // A launcher-supplied credential belongs only to the official DeepSeek endpoint.
+        providerSettings = RAgentSettings(RAgentSettings::Type::DeepSeek);
+        providerSettings.setModel(qEnvironmentVariable("RANGE_DEEPSEEK_MODEL", providerSettings.getModel()));
+        QString error;
+        providerSettings.setApiKey(readProviderKey(keyPath, RAgentSettings::Type::DeepSeek, error));
+        if (!providerSettings.getApiKey().isEmpty())
+            launcherKeyDigest = sha256Hex(providerSettings.getApiKey());
+    }
     if (providerSettings.getType() != RAgentSettings::Type::DeepSeek)
         selectedEffort = QStringLiteral("default");
 
@@ -1154,6 +1209,7 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
     key = new QLineEdit(this);
     key->setObjectName(QStringLiteral("agentApiKey"));
     key->setEchoMode(QLineEdit::Password);
+    key->setText(providerSettings.getApiKey());
     key->setAccessibleName(tr("Assistant API key"));
     key->hide();
 
@@ -1709,6 +1765,8 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
         const bool nativeTask = origin == "document" && value.value("command").toString().startsWith("analysis.")
             && (value.value("command") == QJsonValue("analysis.run") || value.value("command") == QJsonValue("analysis.recover")
                 || value.value("command") == QJsonValue("analysis.cancel"));
+        if (!repairTaskId.isEmpty() && runner.taskId() == repairTaskId && origin == "document" && value.value("command") == "analysis.run")
+            SolverMonitorDialog::openJob(value.value("jobId").toString(), Application::instance()->getMainWindow());
         appendText(trustedExperiment ? tr("Trusted experiment submitted")
                      : nativeTask ? tr("Native task action accepted")
                      : origin == "document" ? tr("Document updated") : tr("Task submitted"),
@@ -1726,6 +1784,7 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
         updateAvailability();
     });
     connect(&runner, &AgentTaskRunner::finished, this, [this](const QString &status, const QString &message) {
+        repairTaskId.clear();
         providerCaptureTaskFinalizing = true;
         if (providerCaptureRecorder && !lastProviderCaptureContext.isEmpty())
         {
@@ -1773,6 +1832,35 @@ bool AgentWidget::prepareDiagnosticReview(const QString &question, const QJsonOb
     goal->setPlainText(question);
     goal->setFocus(Qt::OtherFocusReason);
     return true;
+}
+
+QString AgentWidget::startSolverRepair(const QString &jobId, const QJsonObject &sourceStamp)
+{
+    const auto *session = Application::instance()->getSession();
+    const QString documentId = sourceStamp.value("documentId").toString();
+    const QString revision = sourceStamp.value("revision").toString();
+    const uint id = session->findModelByCommandIdentity(documentId);
+    if (id == RConstants::eod || sourceStamp.value("sessionEpoch").toString() != commandHost->sessionEpoch()
+        || QString::number(session->modelCommandStamp(id).second) != revision)
+        return tr("The source model has changed or closed. Run the current model to diagnose its revision.");
+    if (session->getSelectedModelIDs() != QList<uint>{id})
+        return tr("Select the source model %1, then request the repair again.").arg(session->getModel(id).getName());
+    const QString request = tr("Repair failed solver job %1 on document %2 at revision %3. "
+        "Read its recorded error using native_job_diagnose. Inspect the affected targets and conditions. "
+        "Propose the smallest supported edit consistent with the intended model. Ask if a physical input is ambiguous. "
+        "After applying the approved edit, solve the new revision and report its job ID and outcome.")
+        .arg(jobId, documentId, revision);
+    if (!prepareDiagnosticReview(request, sourceStamp))
+        return tr("Finish the current Assistant task or send or clear its draft before starting this repair.");
+    if (key->text().trimmed().isEmpty())
+    {
+        openSettings();
+        if (key->text().trimmed().isEmpty())
+            return tr("The repair request is in the Assistant draft. Configure an API key and press Send to begin.");
+    }
+    submitDraft();
+    if (runner.isActive()) repairTaskId = runner.taskId();
+    return {};
 }
 
 void AgentWidget::addWorkspaceAction(QAction *action)
@@ -2327,7 +2415,11 @@ void AgentWidget::setProviderSettings(const RAgentSettings &settings)
         return;
     }
     providerSettings = settings;
-    if (key) key->setText(settings.getApiKey());
+    const RAgentSettings deepSeek(RAgentSettings::Type::DeepSeek);
+    if (!launcherKeyDigest.isEmpty() && sha256Hex(settings.getApiKey()) == launcherKeyDigest
+        && (settings.getType() != deepSeek.getType() || QUrl(settings.getApiUrl()) != QUrl(deepSeek.getApiUrl())))
+        providerSettings.setApiKey({});
+    if (key) key->setText(providerSettings.getApiKey());
     if (model && model->currentText() != settings.getModel()) model->setEditText(settings.getModel());
     updateEffortChoices();
     persistConversationPreferences();
@@ -2823,6 +2915,11 @@ QWidget *AgentWidget::createSettingsPage(QWidget *parent)
             return;
         }
         RAgentSettings updated(static_cast<RAgentSettings::Type>(provider->currentData().toInt()));
+        if (QUrl(endpointValue) != QUrl(endpoint->property("acceptedAgentEndpoint").toString()))
+        {
+            const QSignalBlocker blocker(apiKey);
+            apiKey->clear();
+        }
         updated.setApiUrl(endpointValue);
         updated.setModel(modelInput->text().trimmed());
         updated.setApiKey(apiKey->text());
@@ -2846,34 +2943,12 @@ QWidget *AgentWidget::createSettingsPage(QWidget *parent)
         const QString path = QFileDialog::getOpenFileName(page, tr("Select local API key file"), QString(),
                                                           tr("Key files (*.key *.txt *.env*);;All files (*)"));
         if (path.isEmpty()) return;
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly) || file.size() > 65536)
+        QString error;
+        const auto type = static_cast<RAgentSettings::Type>(provider->currentData().toInt());
+        const QString value = readProviderKey(path, type, error);
+        if (value.isEmpty())
         {
-            loadKey->setToolTip(tr("Cannot read this key file."));
-            return;
-        }
-        const QString contents = QString::fromUtf8(file.readAll());
-        const QString variable = provider->currentData().toInt() == int(RAgentSettings::Type::DeepSeek)
-            ? QStringLiteral("DEEPSEEK_API_KEY=") : QStringLiteral("OPENAI_API_KEY=");
-        QString value;
-        for (QString line : contents.split(QLatin1Char('\n')))
-        {
-            line = line.trimmed();
-            if (!line.startsWith(variable)) continue;
-            value = line.mid(variable.size()).trimmed();
-            if (value.size() >= 2 && ((value.startsWith(QLatin1Char('"')) && value.endsWith(QLatin1Char('"')))
-                                      || (value.startsWith(QLatin1Char('\'')) && value.endsWith(QLatin1Char('\'')))))
-                value = value.mid(1, value.size() - 2);
-            break;
-        }
-        const QString rawLine = contents.trimmed();
-        if (value.isEmpty() && !rawLine.contains(QLatin1Char('\n')) && !rawLine.contains(QLatin1Char('\r'))
-            && !rawLine.contains(QLatin1Char('=')))
-            value = rawLine;
-        if (value.isEmpty() || value.size() > 4096
-            || value.contains(QLatin1Char('\n')) || value.contains(QLatin1Char('\r')))
-        {
-            loadKey->setToolTip(tr("No single-line key for the selected provider was found."));
+            loadKey->setToolTip(error);
             return;
         }
         apiKey->setText(value);
@@ -3237,6 +3312,13 @@ void AgentWidget::requestTurn(const QString &requestId, const QJsonArray &messag
     request.setRawHeader("Authorization", "Bearer " + providerKeyValue.toUtf8());
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setTransferTimeout(60000);
+    if (network == &defaultNetwork)
+    {
+        const auto port = settings.getProxyPort();
+        defaultNetwork.setProxy(settings.getProxyHost().isEmpty() || port <= 0 || port > 65535
+            ? QNetworkProxy(QNetworkProxy::DefaultProxy) : QNetworkProxy(QNetworkProxy::HttpProxy,
+                settings.getProxyHost(), static_cast<quint16>(port), settings.getProxyUser(), settings.getProxyPassword()));
+    }
     auto *pending = network->post(request, body);
     if (!pending)
     { failBeforeRequest(tr("The provider request could not be started.")); return; }

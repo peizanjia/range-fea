@@ -33,6 +33,7 @@
 
 #include <rmodel_command_session.h>
 #include <rtrusted_mechanics_service.h>
+#include <rmodel_command_service.h>
 #if RANGE_ENABLE_AGENT
 #include <ragent_conversation_store.h>
 #include <rpiezo_agent_contract.h>
@@ -57,6 +58,7 @@
 #include "results_variable_selector.h"
 #include "results_variable_tree.h"
 #include "solver_manager.h"
+#include "solver_start_dialog.h"
 #include "workflow_widget.h"
 #include "control_monitor_widget.h"
 #include <QDockWidget>
@@ -72,6 +74,8 @@
 #include <QCheckBox>
 #include <QPushButton>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QPointer>
 #include <QMenu>
 #include <QTabBar>
 #include <QVBoxLayout>
@@ -1305,6 +1309,190 @@ private slots:
         QVERIFY(output->toolTip().contains("Recent output only"));
     }
 
+    void checkAndSolveOpensJobMonitorOnlyAfterAcceptance()
+    {
+        auto *application = Application::instance();
+        auto *session = application->getSession();
+        auto *window = application->getMainWindow();
+        auto *settings = application->getApplicationSettings();
+        auto &manager = SolverManager::getInstance();
+        QTRY_VERIFY_WITH_TIMEOUT(!ModelCommandHost::isBusy(), 15000);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+#ifdef RANGE_WORKFLOW_SOURCE_ROOT
+        const QString source = QDir(QStringLiteral(RANGE_WORKFLOW_SOURCE_ROOT))
+            .filePath("fea-solver/examples/stage9/stage9_truss4.ram");
+#else
+        QFAIL("The checkout-local stage9 fixture path is required.");
+        const QString source;
+#endif
+        const QString input = directory.filePath("monitor-source.ram");
+        QVERIFY2(QFile::copy(source, input), qPrintable(source));
+        Model model;
+        ModelIO::open(model, input);
+        // Match the existing native-job tiny-truss fixture: its external
+        // controller is a CLI benchmark setting, outside this GUI submission.
+        model.getProblemSetup().setStructuralControlSetup(RStructuralControlSetup());
+        model.getProblemSetup().getStructuralDynamicsSetup().setEnabled(false);
+        model.getProblemSetup().setRestart(false);
+        model.getTimeSolver().setEnabled(false);
+        QVERIFY(model.getNLines() > 0);
+        for (uint index = 0; index < model.getNPoints(); ++index)
+            model.getPoint(index).setMaterial(model.getLine(0).getMaterial());
+        ModelIO::save(model, input, false);
+        const QString previousSolver = settings->getSolverPath();
+        const QByteArray previousLogMode = qgetenv("RANGE_TEST_TRUSTED_FAILURE_LOG_MODE");
+        const bool wasVisible = window->isVisible();
+        const QByteArray previousGeometry = window->saveGeometry();
+        const QByteArray previousLayout = window->saveState();
+        auto *workflow = window->findChild<WorkflowWidget *>("workflowWidget");
+        QVERIFY(workflow);
+        auto *pages = workflow->findChild<QTabWidget *>("workflowPages");
+        QVERIFY(pages);
+        QPointer<QWidget> previousPage = pages->currentWidget();
+        const auto restore = qScopeGuard([&] {
+            settings->setSolverPath(previousSolver);
+            if (previousLogMode.isNull()) qunsetenv("RANGE_TEST_TRUSTED_FAILURE_LOG_MODE");
+            else qputenv("RANGE_TEST_TRUSTED_FAILURE_LOG_MODE", previousLogMode);
+            for (auto *dialog : window->findChildren<QDialog *>("solverMonitorDialog")) dialog->close();
+            if (previousPage) pages->setCurrentWidget(previousPage);
+            window->restoreState(previousLayout);
+            window->restoreGeometry(previousGeometry);
+            // cleanup() waits for jobs to stop, then clears the Session, including
+            // this selected fixture model, on success and on assertion failure.
+            if (!wasVisible) window->hide();
+        });
+        // main() handles --file= before QApplication and writes a real log,
+        // advertising the same transport capability as a native solver.
+        settings->setSolverPath(QCoreApplication::applicationFilePath());
+        qputenv("RANGE_TEST_TRUSTED_FAILURE_LOG_MODE", "monitor-pause");
+        session->addModel(model);
+        const uint modelID = session->getNModels() - 1;
+        session->setModelSelected(modelID, true);
+        const auto validation = manager.validateRun(modelID);
+        QVERIFY2(validation.value("valid").toBool(), QJsonDocument(validation).toJson().constData());
+        window->resize(1440, 1000);
+        window->show();
+        auto *solve = window->findChild<QToolButton *>("workspaceSolve");
+        QVERIFY(solve);
+        QTRY_VERIFY(solve->isEnabled());
+        const int jobsBefore = manager.jobsQuery(0, 200).value("jobs").toArray().size();
+        bool accept = false;
+        int answered = 0;
+        QString unexpectedDialog;
+        QElapsedTimer wait;
+        QTimer answer;
+        answer.setInterval(10);
+        connect(&answer, &QTimer::timeout, this, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto *start = qobject_cast<SolverStartDialog *>(dialog);
+            if (!start || wait.elapsed() > 10000)
+            {
+                unexpectedDialog = dialog->windowTitle();
+                dialog->reject();
+                return;
+            }
+            auto *buttons = start->findChild<QDialogButtonBox *>();
+            if (!buttons) return;
+            for (auto *button : buttons->buttons())
+                if ((!accept && buttons->standardButton(button) == QDialogButtonBox::Cancel)
+                    || (accept && buttons->buttonRole(button) == QDialogButtonBox::AcceptRole))
+                {
+                    ++answered;
+                    QTest::mouseClick(button, Qt::LeftButton);
+                    return;
+                }
+        });
+        wait.start(); answer.start();
+        QTest::mouseClick(solve, Qt::LeftButton);
+        answer.stop();
+        QCOMPARE(unexpectedDialog, QString());
+        QCOMPARE(answered, 1);
+        QCOMPARE(manager.jobsQuery(0, 200).value("jobs").toArray().size(), jobsBefore);
+        QVERIFY(!window->findChild<QDialog *>("solverMonitorDialog"));
+
+        accept = true;
+        wait.restart(); answer.start();
+        QTest::mouseClick(solve, Qt::LeftButton);
+        answer.stop();
+        QCOMPARE(unexpectedDialog, QString());
+        QCOMPARE(answered, 2);
+        QPointer<QDialog> monitor = window->findChild<QDialog *>("solverMonitorDialog");
+        QVERIFY(monitor);
+        QVERIFY(monitor->isVisible());
+        QVERIFY(!monitor->isModal());
+        QCOMPARE(monitor->windowModality(), Qt::NonModal);
+        QVERIFY(!QApplication::activeModalWidget());
+        auto *status = monitor->findChild<QLabel *>("solverMonitorStatus");
+        auto *log = monitor->findChild<QPlainTextEdit *>("solverMonitorLog");
+        QVERIFY(status); QVERIFY(log);
+        const auto jobs = manager.jobsQuery(0, 200).value("jobs").toArray();
+        QCOMPARE(jobs.size(), jobsBefore + 1);
+        QString jobId;
+        const QString documentId = session->modelCommandStamp(modelID).first;
+        for (const auto &value : jobs)
+        {
+            const auto job = value.toObject();
+            if (job.value("sourceRuntimeStamp").toObject().value("documentId").toString() == documentId)
+                jobId = job.value("jobId").toString();
+        }
+        QVERIFY(!jobId.isEmpty());
+        // The controlled solver remains quiet for 3.5 seconds. Its clock must
+        // advance even when no process output or lifecycle update arrives.
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("Running"), 10000);
+        const auto elapsedText = [status] {
+            return status->text().section("Elapsed ", 1).section(QChar(0x00b7), 0, 0).trimmed();
+        };
+        const QString initialElapsed = elapsedText();
+        QVERIFY(!initialElapsed.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(elapsedText() != initialElapsed, 2500);
+        QCOMPARE(manager.jobQuery(jobId).value("state").toString(), QString("running"));
+        QVERIFY(log->toPlainText().isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(manager.jobQuery(jobId).value("state").toString(), QString("failed"), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().contains("Failed", Qt::CaseInsensitive), 5000);
+        const QString message = manager.jobQuery(jobId).value("message").toString();
+        QVERIFY(!message.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(message), 5000);
+        QVERIFY(status->text().contains("23"));
+        QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains("TRUSTED_FAILURE_LOG_SENTINEL"), 5000);
+        const QString terminalStatus = status->text();
+        const QString unrelated = QStringLiteral("UNRELATED_GLOBAL_SOLVER_OUTPUT_SENTINEL");
+        manager.readyReadStandardOutput(unrelated);
+        manager.jobStarted();
+        manager.jobFinished();
+        QTest::qWait(1200); // Cross the monitor refresh interval after terminal state.
+        QCOMPARE(status->text(), terminalStatus);
+        QVERIFY(!log->toPlainText().contains(unrelated));
+        monitor->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        auto *choice = workflow->findChild<QComboBox *>("nativeResultJobChoice");
+        auto *reopen = workflow->findChild<QPushButton *>("nativeJobMonitor");
+        QVERIFY(choice); QVERIFY(reopen);
+        QToolButton *jobsButton = nullptr;
+        for (auto *button : window->findChildren<QToolButton *>())
+            if (button->text() == "Jobs" && button->isVisible()) jobsButton = button;
+        QVERIFY(jobsButton);
+        QTest::mouseClick(jobsButton, Qt::LeftButton);
+        // The Study shortcut exposes the dock and Document FE output page;
+        // hidden workflow widgets deliberately do not refresh their job list.
+        QTRY_VERIFY(workflow->isVisible());
+        QCOMPARE(pages->currentWidget(), reopen->parentWidget());
+        QTRY_VERIFY_WITH_TIMEOUT(choice->findData(jobId) >= 0, 5000);
+        choice->setCurrentIndex(choice->findData(jobId));
+        QTRY_VERIFY(reopen->isEnabled());
+        QTest::mouseClick(reopen, Qt::LeftButton);
+        QTRY_VERIFY(window->findChild<QDialog *>("solverMonitorDialog")
+            && window->findChild<QDialog *>("solverMonitorDialog")->isVisible());
+        auto *reopened = window->findChild<QDialog *>("solverMonitorDialog");
+        auto *reopenedStatus = reopened->findChild<QLabel *>("solverMonitorStatus");
+        auto *reopenedLog = reopened->findChild<QPlainTextEdit *>("solverMonitorLog");
+        QVERIFY(reopenedStatus); QVERIFY(reopenedLog);
+        QTRY_VERIFY(reopenedStatus->text().contains(message));
+        QTRY_VERIFY(reopenedLog->toPlainText().contains("TRUSTED_FAILURE_LOG_SENTINEL"));
+    }
+
     void solverOutputAlertsPreserveSelectedView()
     {
         auto *central = Application::instance()->getMainWindow()->findChild<CentralTabWidget *>();
@@ -2021,6 +2209,293 @@ private slots:
         changed.insert(QStringLiteral("target"), target);
         QVERIFY(!exactTrustedRodPreview(QStringLiteral("experiment"), changed,
             validation.normalizedSpec, budgets, documentId, 3));
+    }
+
+    void deepSeekRepairsFailedNativeFrameFromMonitor()
+    {
+        const QString inputPath = qEnvironmentVariable("RANGE_TEST_NATIVE_REPAIR_INPUT");
+        const QString credentialsPath = qEnvironmentVariable("RANGE_TEST_DEEPSEEK_CREDENTIALS_FILE");
+        if (inputPath.isEmpty() || credentialsPath.isEmpty())
+            QSKIP("Opt-in private native-frame repair with a live provider.");
+        const QString modelName = qEnvironmentVariable("RANGE_TEST_DEEPSEEK_MODEL");
+        QCOMPARE(modelName, QStringLiteral("deepseek-v4-pro"));
+        const QString evidencePath = qEnvironmentVariable("RANGE_TEST_EVIDENCE_EXPORT");
+        QVERIFY(!evidencePath.isEmpty());
+        QFile credentials(credentialsPath);
+        QVERIFY(credentials.open(QIODevice::ReadOnly));
+        QVERIFY(credentials.size() < 65536);
+        QString apiKey;
+        for (auto line : QString::fromUtf8(credentials.readAll()).split('\n'))
+        {
+            line = line.trimmed();
+            if (line.startsWith("DEEPSEEK_API_KEY=")) apiKey = line.mid(17).trimmed();
+            else if (line.startsWith("sk-") && !line.contains(' ')) apiKey = line;
+        }
+        QVERIFY(!apiKey.isEmpty());
+        const QUrl proxy(qEnvironmentVariable("HTTPS_PROXY", qEnvironmentVariable("https_proxy")));
+        QVERIFY(proxy.isEmpty() || (proxy.isValid() && proxy.scheme() == "http" && !proxy.host().isEmpty()
+            && proxy.port(80) > 0 && proxy.port(80) <= 65535));
+        auto *application = Application::instance();
+        auto *session = application->getSession();
+        auto *window = application->getMainWindow();
+        auto *widget = window->findChild<AgentWidget *>();
+        QVERIFY(widget);
+        auto *runner = widget->taskRunner();
+        auto *applicationSettings = application->getApplicationSettings();
+        const uint previousThreads = applicationSettings->getNThreads();
+        const auto previousProvider = widget->getProviderSettings();
+        const QByteArray previousLayout = window->saveState();
+        const QByteArray previousGeometry = window->saveGeometry();
+        const bool wasVisible = window->isVisible();
+        const auto restore = qScopeGuard([&] {
+            if (runner->isActive()) runner->cancel();
+            widget->setProviderSettings(previousProvider);
+            applicationSettings->setNThreads(previousThreads);
+            for (auto *dialog : window->findChildren<QDialog *>("solverMonitorDialog")) dialog->close();
+            window->restoreState(previousLayout); window->restoreGeometry(previousGeometry);
+            if (!wasVisible) window->hide();
+        });
+        applicationSettings->setNThreads(4);
+        QTemporaryDir workspace;
+        QVERIFY(workspace.isValid());
+        workspace.setAutoRemove(false); // Retain the actual native logs and receipts for this opt-in rehearsal.
+        QString failedJob, repairedJob;
+        int repairApprovals = 0, runApprovals = 0;
+        auto &manager = SolverManager::getInstance();
+        QElapsedTimer rehearsalTime; rehearsalTime.start();
+        const auto progress = [&](const QString &stage) {
+            // Deliberately exclude provider messages, tool arguments, original
+            // source paths, credentials and raw solver output from progress.
+            QJsonObject report{{"stage", stage}, {"elapsedMs", double(rehearsalTime.elapsed())},
+                {"retainedWorkspace", workspace.path()}, {"failedJobId", failedJob},
+                {"repairedJobId", repairedJob}, {"repairApprovals", repairApprovals},
+                {"runApprovals", runApprovals}};
+            for (const auto &entry : {qMakePair(QString("initialJob"), failedJob),
+                                      qMakePair(QString("rerunJob"), repairedJob)})
+                if (!entry.second.isEmpty())
+                {
+                    const auto record = manager.jobMonitorSnapshot(entry.second);
+                    report.insert(entry.first, QJsonObject{{"state", record.value("state")},
+                        {"processExited", record.value("processExited")},
+                        {"processExitCode", record.value("processExitCode")}});
+                }
+            QSaveFile file(evidencePath + ".progress.json");
+            if (file.open(QIODevice::WriteOnly)) { file.write(QJsonDocument(report).toJson()); file.commit(); }
+            qInfo().noquote() << "Native repair rehearsal:" << stage << "elapsed-ms" << rehearsalTime.elapsed()
+                             << "repair-approvals" << repairApprovals << "run-approvals" << runApprovals;
+            std::fflush(stdout); std::fflush(stderr);
+        };
+        const auto finalProgress = qScopeGuard([&] {
+            progress(QTest::currentTestFailed() ? "test-failed" : "test-finished");
+        });
+        QTimer heartbeat;
+        heartbeat.setInterval(30000);
+        connect(&heartbeat, &QTimer::timeout, &heartbeat, [&] { progress("heartbeat"); });
+        heartbeat.start();
+        progress("workspace-retained");
+        QString error;
+        QVERIFY(session->openProject(workspace.path(), &error));
+        Model model;
+        ModelIO::open(model, inputPath);
+        model.setName("Private frame repair rehearsal");
+        ModelIO::save(model, workspace.filePath("frame-source.rbm"), false);
+        // Keep the embedded model material without importing it into the private library.
+        QTimer materialPrompt;
+        materialPrompt.setInterval(20);
+        connect(&materialPrompt, &QTimer::timeout, &materialPrompt, [] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog || (dialog->windowTitle() != "Unknown materials" && dialog->windowTitle() != "Different materials")) return;
+            for (auto *button : dialog->findChildren<QPushButton *>())
+                if (button->text().remove('&') == "No") { button->click(); return; }
+        });
+        materialPrompt.start();
+        session->addModel(model);
+        const uint modelID = session->getNModels() - 1;
+        session->setModelSelected(modelID, true);
+        const QString documentId = session->modelCommandStamp(modelID).first;
+        QObject jobObservationScope;
+        QHash<QString, QString> observedStates;
+        connect(&manager, &SolverManager::nativeJobUpdated, &jobObservationScope,
+            [&](const QString &id, const QJsonObject &) {
+                const auto record = manager.jobMonitorSnapshot(id);
+                if (record.value("sourceRuntimeStamp").toObject().value("documentId") != QJsonValue(documentId)) return;
+                if (failedJob.isEmpty()) failedJob = id;
+                else if (id != failedJob && runApprovals > 0) repairedJob = id;
+                const QString state = record.value("state").toString();
+                if (observedStates.value(id) == state) return;
+                observedStates.insert(id, state);
+                const QString safeState = QStringList{"queued", "running", "cancelling", "failed", "succeeded", "cancelled"}
+                    .contains(state) ? state : QString("other");
+                progress("native-job:" + safeState);
+            });
+        const auto targets = RModelCommandService::targets(session->getModel(modelID), documentId,
+            QString::number(session->modelCommandStamp(modelID).second), {{"limit", 200}});
+        QCOMPARE(targets.value("status").toString(), QString("ok"));
+        QString supportTarget;
+        for (const auto &value : targets.value("targets").toArray())
+        {
+            const auto target = value.toObject();
+            if (target.value("label").toString() != "Clamped feet (y = 0)") continue;
+            QVERIFY(supportTarget.isEmpty());
+            QCOMPARE(target.value("nodeCount").toInt(), 51);
+            QVERIFY(target.value("boundaryConditions").toArray().isEmpty());
+            supportTarget = target.value("id").toString();
+        }
+        QVERIFY(!supportTarget.isEmpty());
+        const auto validation = manager.validateRun(modelID);
+        QVERIFY(validation.value("valid").toBool());
+        window->resize(1440, 1000); window->show();
+        auto *solve = window->findChild<QToolButton *>("workspaceSolve");
+        QVERIFY(solve); QTRY_VERIFY(solve->isEnabled());
+        QTimer accept;
+        accept.setInterval(20);
+        QElapsedTimer dialogWait; dialogWait.start();
+        int accepted = 0;
+        connect(&accept, &QTimer::timeout, this, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto *start = qobject_cast<SolverStartDialog *>(dialog);
+            if (!start || dialogWait.elapsed() > 10000) { dialog->reject(); return; }
+            auto *buttons = start->findChild<QDialogButtonBox *>();
+            if (!buttons) return;
+            for (auto *button : buttons->buttons())
+                if (buttons->buttonRole(button) == QDialogButtonBox::AcceptRole)
+                { ++accepted; QTest::mouseClick(button, Qt::LeftButton); return; }
+        });
+        accept.start(); QTest::mouseClick(solve, Qt::LeftButton); accept.stop();
+        QCOMPARE(accepted, 1);
+        for (const auto &value : manager.jobsQuery(0, 200).value("jobs").toArray())
+        {
+            const auto job = value.toObject();
+            if (job.value("sourceRuntimeStamp").toObject().value("documentId") == QJsonValue(documentId))
+                failedJob = job.value("jobId").toString();
+        }
+        QVERIFY(!failedJob.isEmpty());
+        progress("initial-manual-job-submitted");
+        QTRY_COMPARE_WITH_TIMEOUT(manager.jobQuery(failedJob).value("state").toString(), QString("failed"), 900000);
+        progress("initial-manual-job-failed");
+        const QJsonObject boundaryArguments{{"targetId", supportTarget}, {"kind", "displacement"},
+            {"values", QJsonArray{0, 0, 0}}, {"unit", "m"}};
+        const auto expected = RModelCommandService::preview(session->getModel(modelID),
+            "entity.boundary.set", boundaryArguments);
+        QVERIFY(expected.valid);
+        const QString expectedFingerprint = RModelCommandService::stateFingerprint(expected.candidate);
+        RAgentSettings provider(RAgentSettings::Type::DeepSeek);
+        provider.setApiUrl("https://api.deepseek.com/chat/completions");
+        provider.setModel(modelName); provider.setApiKey(apiKey);
+        if (!proxy.isEmpty())
+        {
+            provider.setProxyHost(proxy.host());
+            provider.setProxyPort(proxy.port(80));
+            provider.setProxyUser(proxy.userName());
+            provider.setProxyPassword(proxy.password());
+        }
+        provider.setRetryCount(0); provider.setTimeout(120000);
+        widget->setProviderSettings(provider);
+        QCOMPARE(widget->getProviderSettings().getModel(), modelName);
+        QCOMPARE(widget->getProviderSettings().getApiUrl(), QString("https://api.deepseek.com/chat/completions"));
+        auto *automatic = widget->findChild<QCheckBox *>("agentAutomaticChanges");
+        QVERIFY(automatic); automatic->setChecked(false);
+        auto *streaming = widget->findChild<QCheckBox *>("agentStreamResponses");
+        QVERIFY(streaming); streaming->setChecked(false);
+        auto *effort = widget->findChild<QComboBox *>("agentThinkingEffort");
+        QVERIFY(effort); effort->setCurrentIndex(effort->findData("off"));
+        QSignalSpy finished(runner, &AgentTaskRunner::finished);
+        QSignalSpy toolResults(runner, &AgentTaskRunner::toolResultObserved);
+        QSignalSpy actions(runner, &AgentTaskRunner::actionCompleted);
+        bool unexpectedProposal = false, unchangedOtherInputs = false;
+        QObject scope;
+        connect(runner, &AgentTaskRunner::toolResultObserved, &scope, [&](const QJsonObject &result) {
+            const QString name = result.value("toolName").toString();
+            const QString status = result.value("status").toString();
+            const QStringList permitted{"native_job_diagnose", "document_inputs", "document_targets",
+                "document_propose", "context_query", "native_job", "native_jobs", "native_job_wait"};
+            if (!permitted.contains(name)) return;
+            const QString safeStatus = QStringList{"ok", "error", "accepted", "rejected", "pending"}.contains(status)
+                ? status : QString("other");
+            progress("tool:" + name + ":" + safeStatus);
+        });
+        connect(runner, &AgentTaskRunner::userInputRequested, &scope,
+            [&, runner](const QString &id, const QString &, const QJsonArray &) {
+                progress("answering-authorized-support-intent");
+                QTimer::singleShot(0, runner, [runner, id] {
+                    runner->answerQuestion(id, "The intended supports are all three clamped feet: the existing "
+                        "Clamped feet (y = 0) group contains all 51 support nodes. Fix global displacement "
+                        "X, Y and Z to zero metres for that group only. This exact support repair and one "
+                        "rerun are authorized. Keep every other applied input unchanged.");
+                });
+            });
+        connect(runner, &AgentTaskRunner::proposalReady, &scope,
+            [&](const QString &, const QString &id, const QJsonObject &preview) {
+                const QString command = preview.value("command").toString();
+                const auto args = preview.value("arguments").toObject();
+                const bool sameDocument = preview.value("target").toObject().value("documentId") == QJsonValue(documentId);
+                bool allowed = false;
+                if (sameDocument && command == "entity.boundary.set" && repairApprovals == 0 && runApprovals == 0)
+                {
+                    auto exact = args; exact.remove("timeS");
+                    allowed = exact == boundaryArguments && (!args.contains("timeS") || args.value("timeS").toDouble(-1) == 0);
+                    if (allowed) ++repairApprovals;
+                }
+                else if (sameDocument && command == "analysis.run" && repairApprovals == 1 && runApprovals == 0)
+                {
+                    unchangedOtherInputs = RModelCommandService::stateFingerprint(session->getModel(modelID)) == expectedFingerprint;
+                    allowed = unchangedOtherInputs && args.size() == 1 && args.value("warningsAccepted").isBool();
+                    if (allowed) ++runApprovals;
+                }
+                if (!allowed) unexpectedProposal = true;
+                progress(allowed ? "exact-preview-approved" : "unexpected-preview-rejected");
+                QTimer::singleShot(0, runner, [runner, id, allowed] {
+                    runner->authorizePending(id, allowed);
+                    if (!allowed) runner->cancel();
+                });
+            });
+        QPointer<QDialog> monitor;
+        const auto findFailedMonitor = [&] {
+            for (auto *dialog : window->findChildren<QDialog *>("solverMonitorDialog"))
+                for (auto *label : dialog->findChildren<QLabel *>())
+                    if (dialog->isVisible() && label->text().contains(failedJob))
+                    { monitor = dialog; return true; }
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(findFailedMonitor(), 10000);
+        QPointer<QPushButton> repair = monitor->findChild<QPushButton *>("solverMonitorRepair");
+        QTRY_VERIFY_WITH_TIMEOUT(monitor && repair && repair->isEnabled(), 10000);
+        progress("starting-assistant-from-failed-job-monitor");
+        QTest::mouseClick(repair, Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty(), 600000);
+        QVERIFY(!unexpectedProposal);
+        QCOMPARE(repairApprovals, 1); QCOMPARE(runApprovals, 1);
+        QVERIFY(unchangedOtherInputs);
+        QCOMPARE(finished.last()[0].toString(), QString("completed"));
+        bool diagnosed = false;
+        for (const auto &event : toolResults)
+        {
+            const auto result = event[0].toJsonObject();
+            if (result.value("toolName") == "native_job_diagnose" && result.value("status") == "ok") diagnosed = true;
+        }
+        QVERIFY(diagnosed);
+        for (const auto &value : manager.jobsQuery(0, 200).value("jobs").toArray())
+        {
+            const auto job = value.toObject();
+            if (job.value("jobId").toString() != failedJob
+                && job.value("sourceRuntimeStamp").toObject().value("documentId") == QJsonValue(documentId))
+                repairedJob = job.value("jobId").toString();
+        }
+        QVERIFY(!repairedJob.isEmpty()); QVERIFY(repairedJob != failedJob);
+        progress("corrected-job-observed");
+        QTRY_COMPARE_WITH_TIMEOUT(manager.jobQuery(repairedJob).value("state").toString(), QString("succeeded"), 300000);
+        progress("corrected-job-succeeded");
+        QCOMPARE(manager.jobQuery(failedJob).value("state").toString(), QString("failed"));
+        const QJsonObject report{{"schema", "range.live-native-repair-rehearsal/v1"}, {"model", modelName},
+            {"failedJobId", failedJob}, {"failedState", "failed"}, {"repairedJobId", repairedJob},
+            {"repairedState", "succeeded"}, {"supportNodes", 51}, {"threads", 4},
+            {"boundaryArguments", boundaryArguments}, {"nativeJobDiagnosed", diagnosed},
+            {"otherInputsUnchangedBeforeRerun", unchangedOtherInputs}, {"actions", actions.size()}};
+        const QByteArray bytes = QJsonDocument(report).toJson();
+        QVERIFY(!bytes.contains(apiKey.toUtf8()));
+        QFile evidence(evidencePath); QVERIFY(evidence.open(QIODevice::WriteOnly));
+        QCOMPARE(evidence.write(bytes), qint64(bytes.size()));
     }
 
     void deepSeekAppliesLiveGuiCommand()
@@ -3418,6 +3893,7 @@ int runTrustedFailureSolver(int argc, char **argv)
             || !logFile.flush()) return 92;
         return 23;
     }
+    if (failureLogMode == QByteArrayLiteral("monitor-pause")) QThread::msleep(3500);
     const QByteArray sentinel = QByteArrayLiteral("TRUSTED_FAILURE_LOG_SENTINEL\n");
     if (logFile.write(sentinel) != sentinel.size() || !logFile.flush()) return 92;
     return 23;
@@ -3438,6 +3914,8 @@ int main(int argc, char **argv)
     }
     if (argc > 1 && QByteArray(argv[1]).startsWith("--file="))
         return runTrustedFailureSolver(argc, argv);
+    if (qEnvironmentVariableIsSet("RANGE_TEST_NATIVE_REPAIR_INPUT") && !qEnvironmentVariableIsSet("QTEST_FUNCTION_TIMEOUT"))
+        qputenv("QTEST_FUNCTION_TIMEOUT", "1800000");
     lifecycleBootTrace("main entered");
     const QString runtimeTemplate = qEnvironmentVariable("RANGE_TEST_RUNTIME_TEMPLATE");
     QTemporaryDir settingsDirectory(runtimeTemplate);

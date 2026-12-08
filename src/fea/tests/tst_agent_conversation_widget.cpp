@@ -361,6 +361,41 @@ class TestAgentConversationWidget : public QObject
 {
     Q_OBJECT
 private slots:
+    void launcherKeyUsesOfficialDeepSeekEndpoint()
+    {
+        const QByteArray previousPath = qgetenv("RANGE_DEEPSEEK_KEY_FILE");
+        const QByteArray previousModel = qgetenv("RANGE_DEEPSEEK_MODEL");
+        const auto restore = qScopeGuard([&] {
+            if (previousPath.isNull()) qunsetenv("RANGE_DEEPSEEK_KEY_FILE");
+            else qputenv("RANGE_DEEPSEEK_KEY_FILE", previousPath);
+            if (previousModel.isNull()) qunsetenv("RANGE_DEEPSEEK_MODEL");
+            else qputenv("RANGE_DEEPSEEK_MODEL", previousModel);
+        });
+        auto *application = Application::instance();
+        auto *preferences = application->getApplicationSettings();
+        PreferenceSnapshot snapshot(preferences);
+        preferences->setValue("aiAgent/endpoint", "https://example.invalid/chat/completions");
+        QTemporaryDir directory;
+        QFile file(directory.filePath("provider.key"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("test-launcher-key");
+        file.close();
+        qputenv("RANGE_DEEPSEEK_KEY_FILE", file.fileName().toUtf8());
+        qputenv("RANGE_DEEPSEEK_MODEL", "deepseek-v4-pro");
+        WorkflowProcess workflow;
+        FixtureNetworkAccessManager network;
+        AgentWidget widget(application->getSession()->getModelCommandHost(), &workflow, nullptr, &network);
+        auto provider = widget.getProviderSettings();
+        QCOMPARE(provider.getModel(), QString("deepseek-v4-pro"));
+        QCOMPARE(provider.getApiUrl(), QString("https://api.deepseek.com/chat/completions"));
+        QVERIFY(provider.getApiKey() == "test-launcher-key");
+        provider.setApiUrl("https://example.invalid/chat/completions");
+        widget.setProviderSettings(provider);
+        QVERIFY(widget.getProviderSettings().getApiKey().isEmpty());
+        for (const auto &name : preferences->allKeys())
+            QVERIFY(!preferences->value(name).toString().contains("test-launcher-key"));
+    }
+
     void diagnosticReviewKeepsTheOriginalDocumentAndDraft()
     {
         auto *session = Application::instance()->getSession();

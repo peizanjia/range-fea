@@ -240,6 +240,15 @@ private slots:
         widget.refresh();
         QVERIFY(widget.displaySnapshot().value("failureDiagnosis").toObject().isEmpty());
         QVERIFY(!widget.findChild<QPushButton *>("diagnosticsRepairReview")->isEnabled());
+        evidence.job.remove("trustedFailureDiagnosis");
+        evidence.job.insert("documentRepairEligible", true);
+        widget.refresh();
+        auto *repair = widget.findChild<QPushButton *>("diagnosticsRepairReview");
+        QVERIFY(repair->isEnabled());
+        QSignalSpy actions(&widget, &StudyDiagnosticsWidget::nativeActionRequested);
+        repair->click();
+        QCOMPARE(actions.size(), 1);
+        QVERIFY(actions.first().at(1).toJsonObject().value("question").toString().contains("native_job_diagnose"));
     }
 
     void realResidualLogUsesExistingNativePlot()

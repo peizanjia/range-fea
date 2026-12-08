@@ -1564,6 +1564,236 @@ QString boundedFileTail(QFile &file, qsizetype maximumBytes, qint64 *fileSize, b
     return text;
 }
 
+// This projection deliberately contains only host-authored categories and numeric
+// facts. Solver output and model labels are untrusted text, never instructions.
+QJsonObject nativeFailureLogEvidence(const QString &text)
+{
+    QJsonObject evidence{{"category", "unknown"}};
+    const QString number = QStringLiteral("([+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?)");
+    for (const auto &entry : {qMakePair(QStringLiteral("Structural stress"), QStringLiteral("structural_nonconvergence")),
+                              qMakePair(QStringLiteral("Heat"), QStringLiteral("heat_nonconvergence"))})
+    {
+        const QRegularExpression pattern(entry.first + QStringLiteral(" solve did not converge \\(residual ")
+            + number + QStringLiteral(", allowed ") + number + QStringLiteral("\\)\\."));
+        auto matches = pattern.globalMatch(text);
+        while (matches.hasNext())
+        {
+            const auto match = matches.next();
+            bool residualOk = false, allowedOk = false;
+            const double residual = match.captured(1).toDouble(&residualOk);
+            const double allowed = match.captured(2).toDouble(&allowedOk);
+            if (residualOk && allowedOk && std::isfinite(residual) && std::isfinite(allowed)
+                && residual >= 0.0 && allowed >= 0.0 && residual > allowed)
+                evidence = {{"category", entry.second}, {"residual", residual}, {"allowedResidual", allowed}};
+        }
+        if (evidence.value("category") != QJsonValue("unknown")) return evidence;
+    }
+    const std::pair<const char *, const char *> signatures[]{
+        {"Structural stress solve returned invalid or non-finite displacements.", "structural_nonfinite_solution"},
+        {"Structural stress solve produced a non-finite residual or convergence tolerance.", "structural_nonfinite_residual"},
+        {"TRUSS1 arc-length corrector did not converge", "structural_continuation_nonconvergence"},
+        {"Axisymmetric element has a singular meridian Jacobian.", "invalid_element_geometry"},
+        {"BEAM1 requires positive A, Iy, Iz and J on line '", "invalid_beam_section"},
+        {"Beam Poisson ratio must be greater than -1.", "invalid_material_parameter"}};
+    for (const auto &signature : signatures)
+        if (text.contains(QLatin1String(signature.first)))
+            return {{"category", QString::fromLatin1(signature.second)}};
+    return evidence;
+}
+
+QJsonObject nativeFailureModelFacts(const RModel &model)
+{
+    QJsonObject facts{{"basis", "current-live-document"}, {"restrictionAssessment", "unknown"}};
+    // Bound work as well as output; an incomplete scan must never prove absence.
+    if (model.getNNodes() > 200000 || model.getNElements() > 200000 || model.getNElementGroups() > 4096)
+    {
+        facts.insert("inspectionComplete", false);
+        return facts;
+    }
+    quint64 membershipCount = 0;
+    for (uint i = 0; i < model.getNElementGroups(); ++i)
+    {
+        membershipCount += model.getElementGroupPtr(i)->size();
+        if (membershipCount > 400000)
+        {
+            facts.insert("inspectionComplete", false);
+            return facts;
+        }
+    }
+    bool planar = model.getProblemTaskTree().getProblemTypeMask() == R_PROBLEM_STRESS
+        && !model.getProblemSetup().getStructuralDynamicsSetup().getEnabled()
+        && !model.getTimeSolver().getEnabled() && model.getNVolumes() == 0;
+    QSet<uint> faceNodes, coveredElements;
+    bool hasFaces = false, scanComplete = true;
+    for (uint s = 0; s < model.getNSurfaces(); ++s)
+    {
+        const auto &surface = model.getSurface(s);
+        if (surface.empty()) continue;
+        hasFaces = true;
+        planar &= surface.getStructuralFormulation() == RElementFormulation::PlaneStress
+            || surface.getStructuralFormulation() == RElementFormulation::PlaneStrain;
+        for (uint i = 0; i < surface.size(); ++i)
+        {
+            if (surface.get(i) >= model.getNElements()) { planar = false; continue; }
+            const auto &element = model.getElement(surface.get(i));
+            coveredElements.insert(surface.get(i));
+            planar &= element.getType() == R_ELEMENT_TRI1 || element.getType() == R_ELEMENT_TRI2
+                || element.getType() == R_ELEMENT_QUAD1 || element.getType() == R_ELEMENT_QUAD2;
+            for (uint n = 0; n < element.size(); ++n) faceNodes.insert(element.getNodeId(n));
+        }
+    }
+    const auto boundaryElements = [&](const RElementGroup &group, bool zeroMeasure, bool point) {
+        planar &= zeroMeasure;
+        for (uint i = 0; i < group.size(); ++i)
+        {
+            if (group.get(i) >= model.getNElements()) { planar = false; continue; }
+            coveredElements.insert(group.get(i));
+            const auto &element = model.getElement(group.get(i));
+            planar &= point ? element.getType() == R_ELEMENT_POINT
+                : (element.getType() == R_ELEMENT_TRUSS1 || element.getType() == R_ELEMENT_TRUSS2);
+            for (uint n = 0; n < element.size(); ++n) planar &= faceNodes.contains(element.getNodeId(n));
+        }
+    };
+    for (uint p = 0; p < model.getNPoints(); ++p)
+        boundaryElements(model.getPoint(p), model.getPoint(p).getVolume() == 0.0, true);
+    for (uint l = 0; l < model.getNLines(); ++l)
+    {
+        const auto &line = model.getLine(l);
+        boundaryElements(line, line.getCrossArea() == 0.0 && line.getSecondMomentY() == 0.0
+            && line.getSecondMomentZ() == 0.0 && line.getTorsionalConstant() == 0.0, false);
+    }
+    planar &= hasFaces && coveredElements.size() == model.getNElements();
+    for (uint n : faceNodes)
+    {
+        if (n >= model.getNNodes()) { planar = false; continue; }
+        const auto &node = model.getNode(n);
+        planar &= std::isfinite(node.getX()) && std::isfinite(node.getY()) && node.getZ() == 0.0;
+    }
+    const auto &interaction = model.getProblemSetup().getStructuralInteractionSetup();
+    const bool nonGroupRestraints = !interaction.getLinearConstraints().empty()
+        || !interaction.getCouplings().empty() || !interaction.getPrescribedMotions().empty()
+        || model.getProblemSetup().getStructuralPiezoLayeredSetup().enabled
+        || model.getProblemSetup().getStructuralPiezoAxialSetup().enabled
+        || model.getProblemSetup().getStructuralTrussDynamicsSetup().enabled
+        || model.getProblemSetup().getStructuralCableSetup().enabled
+        || model.getProblemSetup().getStructuralPiezoSetup().enabled
+        || std::any_of(interaction.getActuators().begin(), interaction.getActuators().end(),
+            [](const RStructuralActuator &actuator) { return actuator.type == RStructuralActuatorType::BaseMotion; });
+    bool x = false, y = false, alternativeDisplacement = false;
+    QJsonArray supports, materials;
+    uint supportCount = 0;
+    const auto inspectGroup = [&](const RElementGroup &group, const char *entityType) {
+        if (group.getNBoundaryConditions() > 64) { scanComplete = false; return; }
+        for (uint c = 0; c < group.getNBoundaryConditions(); ++c)
+        {
+            const auto &condition = group.getBoundaryCondition(c);
+            if (condition.getType() != R_BOUNDARY_CONDITION_DISPLACEMENT
+                && condition.getType() != R_BOUNDARY_CONDITION_DISPLACEMENT_NORMAL
+                && condition.getType() != R_BOUNDARY_CONDITION_DISPLACEMENT_ROLLER) continue;
+            ++supportCount;
+            const bool alternative = condition.getType() != R_BOUNDARY_CONDITION_DISPLACEMENT
+                || condition.getHasLocalDirection();
+            if (!group.empty()) alternativeDisplacement |= alternative;
+            QJsonArray components;
+            if (condition.size() > 16) { scanComplete = false; continue; }
+            for (uint c = 0; c < condition.size(); ++c)
+            {
+                const auto &component = condition.getComponent(c);
+                const auto type = component.getType();
+                if (type != R_VARIABLE_DISPLACEMENT_X && type != R_VARIABLE_DISPLACEMENT_Y
+                    && type != R_VARIABLE_DISPLACEMENT_Z && type != R_VARIABLE_DISPLACEMENT) continue;
+                QJsonArray samples;
+                for (uint i = 0; i < std::min<uint>(component.size(), 4); ++i)
+                    if (std::isfinite(component.getKey(i)) && std::isfinite(component.getValue(i)))
+                        samples.append(QJsonObject{{"timeS", component.getKey(i)}, {"value", component.getValue(i)}});
+                components.append(QJsonObject{{"variableId", RVariable::getId(type)}, {"enabled", component.getEnabled()},
+                    {"samples", samples}, {"sampleCount", double(component.size())}, {"truncated", component.size() > 4}});
+                if (!group.empty() && !alternative && component.getEnabled())
+                {
+                    x |= type == R_VARIABLE_DISPLACEMENT_X;
+                    y |= type == R_VARIABLE_DISPLACEMENT_Y;
+                }
+            }
+            if (supports.size() < 32)
+                supports.append(QJsonObject{{"entityType", QString::fromLatin1(entityType)}, {"physicalId", double(group.getPhysicalId())},
+                    {"elementCount", double(group.size())}, {"type", RBoundaryCondition::getId(condition.getType())},
+                    {"hasLocalDirection", condition.getHasLocalDirection()}, {"components", components}});
+        }
+    };
+    uint materialGroupCount = 0;
+    const auto requiredProperties = RMaterialProperty::getRequiredTypes(model.getProblemTaskTree().getProblemTypeMask());
+    const auto inspectMaterial = [&](const RElementGroup &group, const char *entityType) {
+        if (group.empty()) return;
+        ++materialGroupCount;
+        if (materials.size() >= 32) return;
+        QJsonArray properties;
+        const auto &material = group.getMaterial();
+        for (const auto type : {RMaterialProperty::ModulusOfElasiticity, RMaterialProperty::PoissonRatio, RMaterialProperty::Density,
+                                RMaterialProperty::ThermalExpansionCoefficient})
+        {
+            const uint position = material.findPosition(type);
+            if (position >= material.size()) continue;
+            const auto &property = material.get(position);
+            QJsonArray samples;
+            for (uint i = 0; i < std::min<uint>(property.size(), 4); ++i)
+                if (std::isfinite(property.getKey(i)) && std::isfinite(property.getValue(i)))
+                    samples.append(QJsonObject{{"key", property.getKey(i)}, {"value", property.getValue(i)}});
+            properties.append(QJsonObject{{"type", RMaterialProperty::getId(type)}, {"samples", samples},
+                {"sampleCount", double(property.size())}, {"truncated", property.size() > 4}});
+        }
+        // Empty materials on proven zero-measure planar boundary targets are
+        // permitted by the native setup checker; report no spurious deficit.
+        const bool materialFreeBoundary = planar && material.size() == 0
+            && (QString::fromLatin1(entityType) == "point" || QString::fromLatin1(entityType) == "line");
+        QJsonArray missingProperties;
+        if (!materialFreeBoundary)
+            for (const auto type : requiredProperties)
+                if (material.findPosition(type) == material.size()) missingProperties.append(RMaterialProperty::getId(type));
+        materials.append(QJsonObject{{"entityType", QString::fromLatin1(entityType)}, {"physicalId", double(group.getPhysicalId())},
+            {"propertyCount", double(material.size())}, {"properties", properties},
+            {"missingRequiredPropertyIds", missingProperties}, {"materialFreePlanarBoundary", materialFreeBoundary},
+            {"requiredPropertiesBasis", "native_problem_property_requirements"}});
+    };
+    for (uint i = 0; i < model.getNPoints(); ++i) inspectGroup(model.getPoint(i), "point");
+    for (uint i = 0; i < model.getNLines(); ++i) inspectGroup(model.getLine(i), "line");
+    for (uint i = 0; i < model.getNSurfaces(); ++i) inspectGroup(model.getSurface(i), "surface");
+    for (uint i = 0; i < model.getNVolumes(); ++i) inspectGroup(model.getVolume(i), "volume");
+    // Report populated materials first so auxiliary boundary groups cannot
+    // consume the entire bounded projection before the structural surfaces.
+    for (bool populated : {true, false})
+    {
+        for (uint i = 0; i < model.getNPoints(); ++i)
+            if ((model.getPoint(i).getMaterial().size() > 0) == populated) inspectMaterial(model.getPoint(i), "point");
+        for (uint i = 0; i < model.getNLines(); ++i)
+            if ((model.getLine(i).getMaterial().size() > 0) == populated) inspectMaterial(model.getLine(i), "line");
+        for (uint i = 0; i < model.getNSurfaces(); ++i)
+            if ((model.getSurface(i).getMaterial().size() > 0) == populated) inspectMaterial(model.getSurface(i), "surface");
+        for (uint i = 0; i < model.getNVolumes(); ++i)
+            if ((model.getVolume(i).getMaterial().size() > 0) == populated) inspectMaterial(model.getVolume(i), "volume");
+    }
+    facts.insert("inspectionComplete", scanComplete);
+    facts.insert("pureXYPlanarStructuralMesh", planar);
+    facts.insert("supportGroups", supports);
+    facts.insert("supportConditionCount", double(supportCount));
+    facts.insert("supportGroupsTruncated", supportCount > 32);
+    facts.insert("materials", materials);
+    facts.insert("materialGroupCount", double(materialGroupCount));
+    facts.insert("materialGroupsOmitted", double(materialGroupCount - uint(materials.size())));
+    facts.insert("materialsTruncated", materialGroupCount > uint(materials.size()));
+    facts.insert("nonGroupStructuralRestraintsPresent", nonGroupRestraints);
+    facts.insert("alternativeDisplacementConstraintsPresent", alternativeDisplacement);
+    QJsonArray missing;
+    if (planar && scanComplete && !alternativeDisplacement && !nonGroupRestraints)
+    {
+        if (!x) missing.append("x");
+        if (!y) missing.append("y");
+        facts.insert("restrictionAssessment", missing.isEmpty() ? "in_plane_components_present_stability_not_assessed"
+            : "missing_in_plane_translational_restraints");
+    }
+    facts.insert("missingInPlaneTranslations", missing);
+    return facts;
+}
+
 bool proposeAuthorizedMeshRefinement(const QJsonObject &problemSpec,
                                      const QJsonObject &authorization,
                                      const QJsonObject &verificationReport,
@@ -2707,7 +2937,7 @@ QJsonObject ModelCommandHost::handleReadOnly(const QJsonObject &request, const Q
         QStringLiteral("document.targets.query"), QStringLiteral("document.inputs.query"),
         QStringLiteral("piezo.experiment.query"),
         QStringLiteral("document.source.validate"), QStringLiteral("native.jobs.query"),
-        QStringLiteral("native.job.query"), QStringLiteral("native.job.recovery.query"),
+        QStringLiteral("native.job.query"), QStringLiteral("native.job.diagnose"), QStringLiteral("native.job.recovery.query"),
         QStringLiteral("native.result.catalog.query"), QStringLiteral("native.result.channels.query"),
         QStringLiteral("native.result.series.query"), QStringLiteral("native.result.summary.query"),
         QStringLiteral("native.result.nodal.query"), QStringLiteral("native.result.element.query"),
@@ -2752,7 +2982,9 @@ QJsonObject ModelCommandHost::handleReadOnly(const QJsonObject &request, const Q
     if (!sourceIsCurrent())
         return denied(QStringLiteral("STALE_SOURCE_SNAPSHOT"), tr("The question source changed; ask again with a fresh context."));
     const auto parameters = request.value(QStringLiteral("parameters")).toObject();
-    const QString targetId = parameters.value(QStringLiteral("target")).toObject().value(QStringLiteral("documentId")).toString();
+    const QString targetId = operation == QStringLiteral("native.job.diagnose")
+        ? parameters.value(QStringLiteral("documentId")).toString()
+        : parameters.value(QStringLiteral("target")).toObject().value(QStringLiteral("documentId")).toString();
     if (!pinnedIds.isEmpty() && !targetId.isEmpty() && !pinnedIds.contains(targetId))
         return denied(QStringLiteral("READ_ONLY_SCOPE_DENIED"), tr("The requested document is outside this question's source snapshot."));
     if (operation == "experiment.query" && !pinnedIds.isEmpty())
@@ -3371,6 +3603,91 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             return invalid(QStringLiteral("JOB_NOT_FOUND"), tr("No native job with this ID is registered."));
         addHostJobSource(&job, jobId);
         return ok({{QStringLiteral("job"), job}});
+    }
+    if (operation == QStringLiteral("native.job.diagnose"))
+    {
+        if (!exactKeys(parameters, {"jobId", "documentId", "documentRevision"})
+            || !validToken(parameters.value("jobId")) || !validToken(parameters.value("documentId"))
+            || !parameters.value("documentRevision").isString())
+            return invalid("INVALID_PARAMETERS", tr("Diagnosis requires exactly jobId, documentId and a revision string."));
+        const QString revisionText = parameters.value("documentRevision").toString();
+        bool revisionOk = false;
+        const quint64 revision = revisionText.toULongLong(&revisionOk);
+        if (!revisionOk || revisionText != QString::number(revision))
+            return invalid("INVALID_PARAMETERS", tr("The document revision must be a canonical unsigned integer string."));
+        const QString jobId = parameters.value("jobId").toString();
+        const QString documentId = parameters.value("documentId").toString();
+        const auto job = SolverManager::getInstance().jobMonitorSnapshot(jobId);
+        if (!job.value("error").toString().isEmpty() || job.value("jobId") != QJsonValue(jobId))
+            return invalid("JOB_RECORD_UNAVAILABLE", tr("The registered native job record could not be validated."));
+        const QJsonObject source{{"documentId", documentId}, {"revision", revisionText}, {"sessionEpoch", state->sessionEpoch}};
+        if (job.value("sourceRuntimeStamp").toObject() != source)
+            return invalid("JOB_SOURCE_MISMATCH", tr("The failed job does not match this document, revision and host session."));
+        if (!job.value("documentRepairEligible").toBool())
+            return invalid("JOB_NOT_DOCUMENT_REPAIR_ELIGIBLE", tr("This job is not an ordinary source-document solve eligible for document repair diagnosis."));
+        if (job.value("state") != QJsonValue("failed"))
+            return invalid("JOB_NOT_FAILED", tr("Diagnosis requires a failed native job."));
+        if (isMutationBlocked() || activeModalInteraction())
+            return invalid("MODEL_BUSY", tr("The current document cannot be inspected during a mutation or modal interaction."));
+        QJsonObject facts;
+        {
+            TrySessionLock guard(session);
+            if (!guard.ownsLock()) return invalid("MODEL_BUSY", tr("The current document is busy."));
+            const uint modelID = session->findModelByCommandIdentity(documentId);
+            if (modelID >= session->getNModels()) return invalid("DOCUMENT_CLOSED", tr("The source document closed."));
+            const auto stamp = session->modelCommandStamp(modelID);
+            if (stamp.first != documentId || stamp.second != revision || session->hasDocumentDraft(modelID))
+                return invalid("STALE_SOURCE", tr("The failed job source is no longer the current document revision."));
+            facts = nativeFailureModelFacts(session->getModel(modelID));
+        }
+        QString log;
+        qint64 logSize = 0;
+        bool truncated = false, content = false;
+        QString captureError;
+        const QString logPath = job.value("solverLog").toString();
+        // The caller cannot nominate a path. Reopen only the independently
+        // validated registry's absolute regular file, without following links.
+        if (QFileInfo(logPath).isAbsolute())
+        {
+            const QString normalizedPath = QDir::cleanPath(QDir::fromNativeSeparators(logPath));
+            auto file = TrustedArtifactPaths::openRegularFileNoFollow(normalizedPath, &captureError);
+            if (file)
+            {
+                const QString openedPath = QDir::cleanPath(QDir::fromNativeSeparators(
+                    TrustedArtifactPaths::canonicalPathFromOpenHandle(*file)));
+#ifdef Q_OS_WIN
+                constexpr auto pathSensitivity = Qt::CaseInsensitive;
+#else
+                constexpr auto pathSensitivity = Qt::CaseSensitive;
+#endif
+                if (openedPath.compare(normalizedPath, pathSensitivity) == 0)
+                    log = boundedFileTail(*file, 256 * 1024, &logSize, &truncated, &captureError, &content);
+            }
+        }
+        const bool available = captureError.isEmpty() && content;
+        QJsonObject evidence = nativeFailureLogEvidence(available ? log : QString{});
+        evidence.insert("source", "registered-solver-log");
+        evidence.insert("available", available);
+        evidence.insert("fileSizeBytes", double(logSize));
+        evidence.insert("captureStatus", available ? "available" : "unavailable_or_empty");
+        evidence.insert("truncated", truncated);
+        const QString category = evidence.value("category").toString();
+        QString code = QStringLiteral("NATIVE_FAILURE_UNCLASSIFIED");
+        QString summary = tr("The available registered solver evidence does not identify a recognized failure.");
+        if (category != "unknown")
+        {
+            code = QStringLiteral("NATIVE_") + category.toUpper();
+            summary = tr("The registered solver log reports %1.").arg(category);
+        }
+        if (category == "structural_nonconvergence"
+            && !facts.value("missingInPlaneTranslations").toArray().isEmpty())
+        {
+            code = QStringLiteral("STRUCTURAL_MISSING_IN_PLANE_RESTRAINTS");
+            summary = tr("The structural residual exceeds its allowed value; the current planar model has missing in-plane translational restraints. This is a supported contributor, not a complete stability assessment.");
+        }
+        return ok({{"jobId", jobId}, {"sourceRuntimeStamp", source}, {"state", "failed"}, {"code", code},
+            {"summary", summary}, {"evidence", evidence}, {"modelFacts", facts},
+            {"inputSnapshotSha256", job.value("inputSnapshotSha256")}});
     }
     if (operation == QStringLiteral("native.job.recovery.query"))
     {
@@ -4336,6 +4653,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             QJsonObject{{QStringLiteral("id"), QStringLiteral("document.inputs.query")}, {QStringLiteral("version"), 1}, {QStringLiteral("readOnly"), true}},
             QJsonObject{{QStringLiteral("id"), QStringLiteral("native.jobs.query")}, {QStringLiteral("version"), 1}, {QStringLiteral("readOnly"), true}},
             QJsonObject{{QStringLiteral("id"), QStringLiteral("native.job.query")}, {QStringLiteral("version"), 1}, {QStringLiteral("readOnly"), true}},
+            QJsonObject{{QStringLiteral("id"), QStringLiteral("native.job.diagnose")}, {QStringLiteral("version"), 1}, {QStringLiteral("readOnly"), true}},
             QJsonObject{{"id", "mesh.job.query"}, {"version", 1}, {"readOnly", true},
                 {"identity", "owned-attempt-and-exact-source-target-revision"}},
             QJsonObject{{QStringLiteral("id"), QStringLiteral("native.job.recovery.query")}, {QStringLiteral("version"), 1}, {QStringLiteral("readOnly"), true}},

@@ -167,6 +167,7 @@ qt_add_executable(fea
     src/session_entity_id.cpp
     src/session_node_id.cpp
     src/solver_manager.cpp
+    src/solver_monitor_dialog.cpp
     src/solver_setup_checker.cpp
     src/solver_start_dialog.cpp
     src/solver_task.cpp
@@ -344,6 +345,7 @@ qt_add_executable(fea
     src/session_entity_id.h
     src/session_node_id.h
     src/solver_manager.h
+    src/solver_monitor_dialog.h
     src/solver_setup_checker.h
     src/solver_start_dialog.h
     src/solver_task.h

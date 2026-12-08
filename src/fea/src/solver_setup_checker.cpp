@@ -193,11 +193,16 @@ void SolverSetupChecker::checkMaterials(QStringList &warnings, QStringList &erro
 
         if (materialFree(pElementGroup)) continue;
 
-        if (!pElementGroup->getMaterial().hasProperties(materialProperties))
+        const auto &material = pElementGroup->getMaterial();
+        QStringList missing;
+        for (const auto property : materialProperties)
         {
-            QString errorMessage = QObject::tr("Entity %1 has a material that is missing required properties.").arg(pElementGroup->getName());
-            warnings.append(errorMessage);
+            if (material.findPosition(property) == material.size())
+                missing.append(RMaterialProperty::getName(property));
         }
+        if (!missing.isEmpty())
+            warnings.append(QObject::tr("Material %1 on %2 is missing %3.")
+                .arg(material.getName(), pElementGroup->getName(), missing.join(", ")));
     }
 }
 

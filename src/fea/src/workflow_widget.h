@@ -77,6 +77,7 @@ private:
     QComboBox *nativeMode;
     QComboBox *nativeJobChoice;
     QPushButton *nativeCancelButton;
+    QPushButton *nativeMonitorButton;
     QPushButton *nativeRecoveryButton, *nativeRecoveryApply;
     QLabel *nativeRecoveryStatus;
     QString nativeRecoveryPreviewId, nativeRecoveryJobId;

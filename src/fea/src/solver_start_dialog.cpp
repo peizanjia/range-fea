@@ -11,6 +11,7 @@
 #include "model_io.h"
 #include "session.h"
 #include "solver_manager.h"
+#include "solver_monitor_dialog.h"
 #include "solver_start_dialog.h"
 #include "solver_task.h"
 
@@ -151,7 +152,8 @@ int SolverStartDialog::exec()
     session->setProblemChanged(modelID);
 
     QString error;
-    if (manager.submitValidated(task, QJsonObject(), true, &error).isEmpty())
+    const QString jobId = manager.submitValidated(task, QJsonObject(), true, &error);
+    if (jobId.isEmpty())
     {
         const uint currentID = session->findModelByCommandIdentity(identity);
         if (!chosenPath.isEmpty() && currentID != RConstants::eod &&
@@ -159,5 +161,6 @@ int SolverStartDialog::exec()
             session->getModel(currentID).setFileName(QString());
         return rejectStart(error.isEmpty() ? tr("The solver job could not be submitted.") : error);
     }
+    SolverMonitorDialog::openJob(jobId, this->parentWidget());
     return QDialog::Accepted;
 }

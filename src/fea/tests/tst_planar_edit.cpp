@@ -302,10 +302,15 @@ private slots:
         RMaterial material;
         // A nonempty material passes the missing-material gate; the checker can
         // separately warn that its physical-property list is incomplete.
+        material.setName("Test concrete");
         material.add(RMaterialProperty(RMaterialProperty::Density));
         model.getSurface(0).setMaterial(material);
         QStringList warnings, errors;
         SolverSetupChecker(model).perform(warnings, errors);
+        const QString materialWarning = warnings.filter("Test concrete").value(0);
+        QVERIFY(materialWarning.contains(model.getSurface(0).getName()));
+        QVERIFY(materialWarning.contains(RMaterialProperty::getName(RMaterialProperty::ThermalExpansionCoefficient)));
+        QVERIFY(!materialWarning.contains(RMaterialProperty::getName(RMaterialProperty::Density)));
         for (const auto &message : errors)
             QVERIFY2(!message.contains(QStringLiteral("material"), Qt::CaseInsensitive), qPrintable(message));
 
