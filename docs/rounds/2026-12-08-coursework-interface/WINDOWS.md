@@ -81,6 +81,7 @@ Start-Process -FilePath "$app\bin\fea.exe" -WorkingDirectory "$run\practice"
 | 4 | 在 **Results → Control comparison** 依次导入 `piezo/` 中无控、LQR、MPC 三份 CSV。 | 末端 Z 位移 RMS 约为 0.684757、0.478869、0.446974 mm。复现实时计算时分别使用同名 RBM。 |
 | 5 | 对刚完成的 00 作业打开 **Study → Residual diagnostics** 和 **Results → Reliability**。在 **Assistant** 从操作菜单发起本机求解。 | 作业与所选文档对应。联网演示时另在该机填写 API，并检查能否获得响应；分发包只含演示数据。 |
 | 6 | 打开独立天线窗口，保留 E437 推杆和传感器、N5 敲击，点 **Run**。完成后把增益设为 0 再运行。 | 默认工况显示开闭环应变与驱动电压；零增益时应变曲线重合，电压为零。[天线演示操作单](../../../src/fea/examples/antenna-control/README.md) |
+| 7 | 在天线窗口点 **Open configuration…**，打开 `n5-ringdown.json`，选择 **Observed displacement**，点 **Run**。 | 120 s 曲线显示 N5 的上下振动，完成摘要列出最后 30 s 的开环、闭环位移峰峰值。 |
 
 ## 已复核内容
 

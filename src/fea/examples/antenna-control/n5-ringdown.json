@@ -1,0 +1,34 @@
+{
+  "actuator_ids": [257, 427],
+  "sensor_ids": [697, 832],
+  "hammer_node_id": 5,
+  "observation_node_id": 5,
+  "observation_direction": [0, 0, 1],
+  "replacement": "axial_with_guide",
+  "preload_scale": 1,
+  "bias_voltage_v": 0,
+  "method": "full",
+  "duration_s": 120,
+  "fe_dt_s": 0.005,
+  "control_dt_s": 0.01,
+  "output_every_controls": 2,
+  "damping": {
+    "mass_coefficient_per_s": 0.006455427797957405,
+    "stiffness_coefficient_s": 0.0007548952413715583
+  },
+  "excitation": {
+    "kind": "impulse", "start_s": 0.02, "width_s": 0.004, "pulse_substeps": 5,
+    "impulse_ns": 0.01, "direction": [0, 0, 1]
+  },
+  "initial": {"displacement_m": 0, "velocity_m_per_s": 0},
+  "noise": {"mean_strain": 0, "std_strain": 1e-9, "seed": 123},
+  "controller": {
+    "kind": "modal_observer",
+    "observer_modes": 5,
+    "observer_process_velocity_std": 1e-5,
+    "band_low_hz": 0.15, "band_high_hz": 0.55,
+    "gain_v_per_strain_rate": 3e9,
+    "voltage_min_v": -50, "voltage_max_v": 50,
+    "slew_v_per_s": 1000, "driver_rise_time_s": 0.005
+  }
+}

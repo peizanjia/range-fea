@@ -388,6 +388,9 @@ void AntennaTraceModel::reset(const QList<int> &actuators, const QList<int> &sen
         add("sensor_strain", tr("Closed measured strain E%1"), sensors.at(i), i);
         add("sensor_noise_strain", tr("Noise strain E%1"), sensors.at(i), i);
     }
+    columns.append({"interval_mean_force_n", tr("Interval mean force X (N)"), "interval_mean_force_x_n", 0});
+    columns.append({"interval_mean_force_n", tr("Interval mean force Y (N)"), "interval_mean_force_y_n", 1});
+    columns.append({"interval_mean_force_n", tr("Interval mean force Z (N)"), "interval_mean_force_z_n", 2});
     endResetModel();
 }
 

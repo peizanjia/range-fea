@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from scipy import sparse
@@ -95,6 +96,59 @@ class AntennaControlTest(unittest.TestCase):
         _, repeated = run()
         self.assertEqual(records, repeated)
 
+    def test_tail_peak_to_peak_uses_signed_samples_inside_the_final_quarter(self):
+        assembly = TwoModeAntenna()
+        assembly.summary = {"observation_node_id": 5}
+        settings = {"duration_s": 0.999, "control_dt_s": 0.001}
+        dense, records = run(settings, assembly=assembly)
+        sparse, sparse_records = run({**settings, "output_every_controls": 1000}, assembly=assembly)
+        tail = dense["tail_displacement"]
+        self.assertEqual(tail, sparse["tail_displacement"])
+        self.assertEqual(len(sparse_records), 2)
+        self.assertEqual(tail["observation_node_id"], 5)
+        self.assertAlmostEqual(tail["start_time_s"], 0.750)
+        self.assertAlmostEqual(tail["end_time_s"], 0.999)
+        tail_records = [row for row in records if row["time_s"] >= 0.75 * settings["duration_s"]]
+        self.assertEqual(tail["sample_count"], len(tail_records))
+        for case in ("open", "closed"):
+            displacements = [row[f"{case}_displacement_m"] for row in tail_records]
+            self.assertLess(min(displacements), 0)
+            self.assertAlmostEqual(tail[f"{case}_peak_to_peak_m"], max(displacements) - min(displacements))
+        self.assertNotEqual(tail["open_peak_to_peak_m"], tail["closed_peak_to_peak_m"])
+        self.assertAlmostEqual(tail["reduction_percent"],
+                               100 * (1 - tail["closed_peak_to_peak_m"] / tail["open_peak_to_peak_m"]))
+
+    def test_tail_peak_to_peak_is_independent_of_the_control_sampling_interval(self):
+        settings = {"duration_s": 0.999, "controller": {"gain_v_per_strain_rate": 0}}
+        dense, _ = run({**settings, "control_dt_s": 0.001})
+        sparse, _ = run({**settings, "control_dt_s": 0.003, "output_every_controls": 1000})
+        self.assertEqual(dense["tail_displacement"], sparse["tail_displacement"])
+
+    def test_tail_peak_to_peak_preserves_zero_and_tiny_ranges_without_a_percentage(self):
+        for initial_displacement in (0.0, 1e-15):
+            with self.subTest(initial_displacement=initial_displacement):
+                result, _ = run({"excitation": {"kind": "none"}, "noise": {"std_strain": 0},
+                                 "initial": {"displacement_m": initial_displacement}})
+                tail = result["tail_displacement"]
+                self.assertGreater(tail["sample_count"], 1)
+                self.assertIsNone(tail["reduction_percent"])
+                for case in ("open", "closed"):
+                    self.assertLess(tail[f"{case}_peak_to_peak_m"], 1e-12)
+                    if initial_displacement:
+                        self.assertGreater(tail[f"{case}_peak_to_peak_m"], 0)
+                    else:
+                        self.assertEqual(tail[f"{case}_peak_to_peak_m"], 0)
+
+    def test_one_tail_endpoint_has_no_peak_to_peak_or_percentage(self):
+        result, _ = run({"duration_s": 0.003, "control_dt_s": 0.001, "excitation": {"kind": "none"}})
+        tail = result["tail_displacement"]
+        self.assertEqual(tail["sample_count"], 1)
+        self.assertAlmostEqual(tail["start_time_s"], 0.003)
+        self.assertEqual(tail["start_time_s"], tail["end_time_s"])
+        self.assertIsNone(tail["open_peak_to_peak_m"])
+        self.assertIsNone(tail["closed_peak_to_peak_m"])
+        self.assertIsNone(tail["reduction_percent"])
+
     def test_zero_gain_keeps_independent_noisy_trajectory_equal_to_baseline(self):
         summary, records = run({"controller": {"gain_v_per_strain_rate": 0},
                                 "bias_voltage_v": 15, "initial": {"velocity_m_per_s": 0.02}})
@@ -130,6 +184,62 @@ class AntennaControlTest(unittest.TestCase):
             np.testing.assert_allclose(result["force_impulse_ns"], np.array([1, 0, 1]) * 0.01 / np.sqrt(2))
         self.assertAlmostEqual(coarse["closed"]["rms_displacement_m"], fine["closed"]["rms_displacement_m"],
                                delta=2e-6)
+
+    def test_impact_only_steps_preserve_force_controller_clock_and_tail_window(self):
+        load = {"kind": "impulse", "start_s": 0.0925, "width_s": 0.006, "impulse_ns": 0.02}
+        settings = {"duration_s": 0.12, "control_dt_s": 0.01, "noise": {"std_strain": 0}}
+        mixed, series = run(settings | {"fe_dt_s": 0.005, "excitation": load | {"pulse_substeps": 5}})
+        uniform, reference = run(settings | {"fe_dt_s": 0.001, "excitation": load})
+        self.assertEqual(mixed["fe_steps"], 24 + 2 * 4)
+        self.assertEqual(mixed["fe_step_range_s"], [0.001, 0.005])
+        self.assertEqual(mixed["control_intervals"], 12)
+        self.assertEqual(mixed["tail_displacement"]["sample_count"], 15)
+        self.assertAlmostEqual(mixed["tail_displacement"]["start_time_s"], 0.09)
+        np.testing.assert_allclose(mixed["force_impulse_ns"], [0, 0, 0.02], atol=1e-14)
+        np.testing.assert_allclose(mixed["force_impulse_ns"], uniform["force_impulse_ns"])
+        np.testing.assert_allclose([s["time_s"] for s in series], [s["time_s"] for s in reference])
+        for key in ("open_displacement_m", "closed_displacement_m", "voltage_v"):
+            np.testing.assert_allclose(series[10][key], reference[10][key], atol=1e-16)
+
+    def test_full_duration_substeps_match_uniform_dynamics_and_driver(self):
+        load = {"kind": "impulse", "start_s": 0, "width_s": 0.1, "impulse_ns": 0.01}
+        settings = {"duration_s": 0.1, "control_dt_s": 0.005}
+        mixed, series = run(settings | {"fe_dt_s": 0.005, "excitation": load | {"pulse_substeps": 5}})
+        uniform, reference = run(settings | {"fe_dt_s": 0.001, "excitation": load})
+        self.assertEqual(mixed["fe_steps"], uniform["fe_steps"])
+        self.assertEqual(mixed["fe_step_range_s"], [0.001, 0.001])
+        for key in ("open_displacement_m", "closed_displacement_m", "voltage_v", "current_a"):
+            np.testing.assert_allclose([s[key] for s in series], [s[key] for s in reference], rtol=1e-13)
+
+    def test_impact_cell_boundaries_and_trace_interval_force(self):
+        settings = {"duration_s": 0.16, "fe_dt_s": 0.005, "control_dt_s": 0.01,
+                    "output_every_controls": 2}
+        for start, width, duration, cells in ((0.145, 0.005, 0.16, 1), (0.005, 0.065, 0.16, 13),
+                                               (0.05, 0.01, 0.06, 2), (0.14499, 0.005, 0.16, 2)):
+            load = {"start_s": start, "width_s": width, "pulse_substeps": 5}
+            result, _ = run(settings | {"duration_s": duration, "excitation": load})
+            self.assertEqual(result["fe_steps"], round(duration / 0.005) + 4 * cells)
+        result, series = run(settings | {"excitation": {"start_s": 0.02, "width_s": 0.004, "pulse_substeps": 5}})
+        self.assertEqual(max(abs(s["force_n"][2]) for s in series), 0)
+        intervals = np.diff([s["time_s"] for s in series])
+        mean_forces = np.asarray([s["interval_mean_force_n"] for s in series[1:]])
+        np.testing.assert_allclose(intervals @ mean_forces, result["force_impulse_ns"], atol=1e-15)
+        self.assertAlmostEqual(mean_forces[:, 2].max(), 0.5)
+
+    def test_observer_input_is_time_weighted_across_mixed_structural_steps(self):
+        previous_means = []
+
+        def request_one_volt(measurement, applied_voltage):
+            previous_means.append(applied_voltage.item())
+            return np.array([1.0])
+
+        settings = {"duration_s": 0.02, "fe_dt_s": 0.005, "control_dt_s": 0.01,
+                    "controller": {"driver_rise_time_s": 0.04},
+                    "excitation": {"start_s": 0.005, "width_s": 0.004, "pulse_substeps": 5}}
+        with patch("range_workflow.antenna_control.StrainRateFeedback.update", side_effect=request_one_volt):
+            run(settings)
+        # A 40 ms ramp reaches 0.25 V at the first 10 ms feedback sample.
+        np.testing.assert_allclose(previous_means, [0.0, 0.125], atol=1e-15)
 
     def test_csv_force_and_callback_share_the_same_time_grid(self):
         with TemporaryDirectory() as path:

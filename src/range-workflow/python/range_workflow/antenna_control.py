@@ -19,6 +19,9 @@ from .antenna_dynamics import (ModalObserverFeedback, Newmark, StrainRateFeedbac
                                collocated_pairing, mass_normal_modes, project_dynamics)
 
 
+TAIL_PERCENTAGE_RESOLUTION_M = 1e-12
+
+
 @dataclass
 class Excitation:
     kind: str = "impulse"
@@ -27,6 +30,7 @@ class Excitation:
     start_s: float = 0.02
     direction: tuple[float, float, float] = (0.0, 0.0, 1.0)
     file: str | None = None
+    pulse_substeps: int = 1
 
 
 @dataclass
@@ -159,12 +163,15 @@ class RunConfig:
         if self.excitation.kind not in ("impulse", "csv", "callback", "none"):
             raise ValueError("excitation.kind must be impulse, csv, callback or none")
         if self.excitation.kind == "impulse":
+            _integer(self.excitation.pulse_substeps, "excitation.pulse_substeps")
             _number(self.excitation.impulse_ns, "excitation.impulse_ns", nonnegative=True)
             _number(self.excitation.width_s, "excitation.width_s", positive=True)
             _number(self.excitation.start_s, "excitation.start_s", nonnegative=True)
-            if self.excitation.impulse_ns and self.excitation.width_s < 4 * self.fe_dt_s * (1 - 1e-12):
+            pulse_dt = self.fe_dt_s / self.excitation.pulse_substeps
+            if self.excitation.impulse_ns and self.excitation.width_s < 4 * pulse_dt * (1 - 1e-12):
                 raise ValueError("The half-sine impact pulse requires at least four FE steps")
-            if self.excitation.impulse_ns and self.excitation.start_s + self.excitation.width_s > self.duration_s:
+            end_time = self.excitation.start_s + self.excitation.width_s
+            if self.excitation.impulse_ns and _grid_position(end_time, self.duration_s) > 1:
                 raise ValueError("The full impact pulse must lie inside the integration interval")
         if self.excitation.kind == "csv" and (not isinstance(self.excitation.file, str) or not self.excitation.file):
             raise ValueError("excitation.file is required for a CSV time history")
@@ -271,8 +278,8 @@ def force_history(excitation, directory, dt, duration, callback=None):
     # The Newmark load is interpolated in time between FE endpoints. Normalize
     # that applied history so the impulse is unchanged when dt is refined or
     # the beginning and end of the pulse fall between FE endpoints.
-    first = math.ceil(excitation.start_s / dt)
-    last = math.floor((excitation.start_s + excitation.width_s) / dt)
+    first = math.ceil(_grid_position(excitation.start_s, dt))
+    last = math.floor(_grid_position(excitation.start_s + excitation.width_s, dt))
     relative_times = (np.arange(first, last + 1) * dt - excitation.start_s) / excitation.width_s
     discrete_area = dt * np.sin(np.pi * np.clip(relative_times, 0, 1)).sum()
     amplitude = direction * excitation.impulse_ns / discrete_area
@@ -282,6 +289,24 @@ def force_history(excitation, directory, dt, duration, callback=None):
         return np.sin(np.pi * fraction) * amplitude if 0 < fraction < 1 else np.zeros(3)
 
     return pulse
+
+
+def _grid_position(time, step):
+    ratio = time / step
+    nearest = round(ratio)
+    return nearest if abs(ratio - nearest) <= 4 * math.ulp(ratio) else ratio
+
+
+def _integration_ticks(base_steps, subdivisions, first, stop):
+    """Integer clock shared by fine impact steps, normal FE steps and feedback samples."""
+    yield 0, 0
+    for cell in range(base_steps):
+        tick = cell * subdivisions
+        if first <= cell < stop:
+            for part in range(1, subdivisions + 1):
+                yield tick + part, 1
+        else:
+            yield tick + subdivisions, subdivisions
 
 
 def _evaluate_force(source, time):
@@ -296,6 +321,8 @@ class _ResponseMetrics:
         self.peak = np.zeros(2)
         self.integral = np.zeros(2)
         self.previous = np.zeros(2)
+        self.tail_min = np.full(2, np.inf)
+        self.tail_max = np.full(2, -np.inf)
         self.surface_peak = np.zeros(2)
         self.surface_final = np.zeros(2)
         self.surface_integral = np.zeros(2)
@@ -303,11 +330,25 @@ class _ResponseMetrics:
         self.strain_integral = np.zeros((channels, 2))
         self.previous_strain = np.zeros((channels, 2))
 
-    def displacement(self, data, dt):
+    def displacement(self, data, dt, *, in_tail):
         squares = np.square(data)
         self.integral += 0.5 * dt * (squares + self.previous)
         self.peak = np.maximum(self.peak, np.abs(data))
         self.previous = squares
+        if in_tail:
+            self.tail_min = np.minimum(self.tail_min, data)
+            self.tail_max = np.maximum(self.tail_max, data)
+
+    def tail_report(self, sample_count):
+        opened = closed = reduction = None
+        if sample_count >= 2:
+            opened, closed = (self.tail_max - self.tail_min).tolist()
+            # The percentage reporting floor leaves the measured displacement range intact.
+            roundoff = 64 * np.finfo(float).eps * self.peak[0]
+            if opened > max(TAIL_PERCENTAGE_RESOLUTION_M, roundoff):
+                reduction = 100 * (1 - closed / opened)
+        return {"open_peak_to_peak_m": opened, "closed_peak_to_peak_m": closed,
+                "reduction_percent": reduction}
 
     def sampled(self, surface, strain, dt):
         self.surface_integral += 0.5 * dt * (np.square(surface) + np.square(self.surface_final))
@@ -392,8 +433,18 @@ def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
                  config_directory: Path = Path("."), force_callback=None):
     """Advance independent free responses together and emit samples as they finish."""
     stride, intervals = config.validate()
-    dt = config.fe_dt_s
-    source = force_history(config.excitation, config_directory, dt, config.duration_s, force_callback)
+    base_dt = config.fe_dt_s
+    base_steps = stride * intervals
+    hammer = config.excitation
+    subdivisions = hammer.pulse_substeps if hammer.kind == "impulse" and hammer.impulse_ns else 1
+    tick_dt = base_dt / subdivisions
+    first, stop = 0, 0
+    if subdivisions > 1:
+        first = max(0, math.floor(_grid_position(hammer.start_s, base_dt)))
+        stop = min(base_steps, math.ceil(_grid_position(hammer.start_s + hammer.width_s, base_dt)))
+    control_ticks = stride * subdivisions
+    end_tick = base_steps * subdivisions
+    source = force_history(hammer, config_directory, tick_dt, config.duration_s, force_callback)
     control_dt = config.control_dt_s
     damping = (config.damping.mass_coefficient_per_s, config.damping.stiffness_coefficient_s)
     coupling = assembly.B
@@ -441,7 +492,11 @@ def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
     stiffness, mass, damping_matrix = project_dynamics(assembly.K, assembly.M, omega, modes, *damping)
     restoring = assembly.restoring_force_and_tangent if config.method == "nonlinear" else None
     restoring_force = getattr(assembly, "restoring_force", None) if restoring is not None else None
-    integrator = Newmark(stiffness, mass, damping_matrix, dt, restoring, restoring_force=restoring_force)
+    integrator = Newmark(stiffness, mass, damping_matrix, base_dt, restoring, restoring_force=restoring_force)
+    integrators = {subdivisions: integrator}
+    if subdivisions > 1:
+        integrators[1] = Newmark(stiffness, mass, damping_matrix, tick_dt, restoring,
+                                 restoring_force=restoring_force)
 
     driver = VoltageRamp(config.controller, config.bias_voltage_v, len(assembly.actuator_ids))
     incremental_voltage = np.zeros((len(assembly.actuator_ids), 2))
@@ -457,6 +512,8 @@ def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
     tension_monitor = _TensionMonitor(assembly.cable_reference_tension)
     rng = np.random.default_rng(config.noise.seed)
     impulse = np.zeros(3)
+    impulse_since_output = np.zeros(3)
+    last_output_tick = 0
     peak_force = np.linalg.norm(previous_force)
     peak_voltage = np.full(len(assembly.actuator_ids), abs(config.bias_voltage_v), dtype=float)
     peak_current = np.zeros_like(peak_voltage)
@@ -467,29 +524,35 @@ def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
     saturation_count = 0
     slew_count = 0
     progress_stride = max(1, intervals // 40)
-    total_steps = stride * intervals
+    total_steps = base_steps + (stop - first) * (subdivisions - 1)
+    tail_start_tick = end_tick - end_tick // 4
+    tail_first_time = None
+    tail_sample_count = 0
 
     emit({"type": "progress", "stage": "integrate", "fraction": 0.25,
           "message": "Advancing open and closed responses"})
-    for step in range(total_steps + 1):
-        time = step * dt
+    for tick, step_ticks in _integration_ticks(base_steps, subdivisions, first, stop):
+        time = tick * tick_dt
+        dt = step_ticks * tick_dt
         force_xyz = previous_force
-        if step:
+        if tick:
             force_xyz = _evaluate_force(source, time)
-            impulse += (previous_force + force_xyz) * (0.5 * dt)
+            impulse_step = (previous_force + force_xyz) * (0.5 * dt)
+            impulse += impulse_step
+            impulse_since_output += impulse_step
             peak_force = max(peak_force, np.linalg.norm(force_xyz))
             previous_force = force_xyz
             voltage, rate, mean, slew_limited = driver.step(dt)
             incremental_voltage[:, 1] = voltage
             voltage_rate[:, 1] = rate
-            voltage_average += mean / stride
+            voltage_average += mean * (step_ticks / control_ticks)
             slew_count += int(slew_limited)
             structural_force = force_basis @ force_xyz
             force = np.column_stack((structural_force, structural_force))
             if restoring is None:
                 force[:, 1] += coupling @ incremental_voltage[:, 1]
             try:
-                state = integrator.step(state, force, incremental_voltage)
+                state = integrators[step_ticks].step(state, force, incremental_voltage)
             except ValueError as exc:
                 raise ValueError(f"{exc} (t={time:.9g} s)") from exc
 
@@ -497,7 +560,12 @@ def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
         point_displacement = observation @ q
         if not np.isfinite(point_displacement).all():
             raise ValueError(f"The displacement diverged at t={time:.9g} s")
-        response.displacement(point_displacement, dt if step else 0)
+        in_tail = tick >= tail_start_tick
+        if in_tail:
+            if tail_first_time is None:
+                tail_first_time = time
+            tail_sample_count += 1
+        response.displacement(point_displacement, dt, in_tail=in_tail)
         physical_q = q if modes is None else modes @ q
         tension = tension_monitor.observe([assembly.cable_tension(q_case) for q_case in physical_q.T])
         capacitive_current = assembly.capacitance[:, None] * voltage_rate
@@ -513,20 +581,20 @@ def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
                 assembly.charge(q_case, rate_zero) for q_case in q.T
             ])
         current = capacitive_current + ((motion_charge - previous_motion_charge) / dt
-                                        if step else motion_current)
+                                        if tick else motion_current)
         previous_motion_charge = motion_charge
         power = incremental_voltage[:, 1] * motion_current[:, 1]
-        if step:
+        if tick:
             mechanical_work += 0.5 * dt * (power + previous_power)
         previous_power = power
         absolute_voltage = incremental_voltage + config.bias_voltage_v
         peak_current = np.maximum(peak_current, np.abs(current[:, 1]))
         interval_peak_current = np.maximum(interval_peak_current, np.abs(current))
         peak_voltage = np.maximum(peak_voltage, np.abs(absolute_voltage[:, 1]))
-        if step % stride:
+        if tick % control_ticks:
             continue
 
-        interval = step // stride
+        interval = tick // control_ticks
         if not np.isfinite(physical_q).all() or not np.isfinite(current).all():
             raise ValueError(f"The structural or electrical response diverged at t={time:.9g} s")
         clean_strain = (sensing @ physical_q if restoring is None else np.column_stack([
@@ -535,10 +603,13 @@ def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
         noise = rng.normal(config.noise.mean_strain, config.noise.std_strain, sensing.shape[0])
         measurement = clean_strain[:, 1] + noise
         surface = [float(assembly.surface_error(q_case)) for q_case in physical_q.T]
-        response.sampled(surface, clean_strain, control_dt if step else 0.0)
-        if interval % config.output_every_controls == 0 or step == total_steps:
+        response.sampled(surface, clean_strain, control_dt if tick else 0.0)
+        if interval % config.output_every_controls == 0 or tick == end_tick:
+            span = (tick - last_output_tick) * tick_dt
+            mean_force = impulse_since_output / span if span else force_xyz
             emit({
                 "type": "sample", "time_s": time, "force_n": force_xyz.tolist(),
+                "interval_mean_force_n": mean_force.tolist(),
                 "open_displacement_m": float(point_displacement[0]),
                 "closed_displacement_m": float(point_displacement[1]),
                 "open_surface_rms_m": surface[0], "closed_surface_rms_m": surface[1],
@@ -551,8 +622,10 @@ def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
                 "closed_sensor_strain": clean_strain[:, 1].tolist(),
                 "open_min_tension_n": tension[0], "closed_min_tension_n": tension[1],
             })
+            last_output_tick = tick
+            impulse_since_output.fill(0.0)
         interval_peak_current.fill(0.0)
-        if step < total_steps:
+        if tick < end_tick:
             # Feedback receives only the measured strain and the known average of the
             # voltage actually applied over the previous control interval.
             requested_voltage = policy.update(measurement, voltage_average)
@@ -564,26 +637,35 @@ def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
             emit({"type": "progress", "stage": "integrate", "fraction": 0.25 + 0.75 * interval / intervals,
                   "message": f"Integrated t={time:.4g} s of {config.duration_s:g} s"})
 
-    diagnostics = tension_monitor.report(config.method, dt)
+    max_step_dt = tick_dt if stop - first == base_steps else base_dt
+    diagnostics = tension_monitor.report(config.method, max_step_dt)
     if config.method == "modal":
         diagnostics["warnings"].append("The structural plant used a truncated equilibrium modal basis.")
         diagnostics["highest_retained_frequency_hz"] = float(omega[-1] / (2 * np.pi))
-    if config.controller.driver_rise_time_s < dt * (1 - 1e-12):
+    if config.controller.driver_rise_time_s < max_step_dt * (1 - 1e-12):
         diagnostics["warnings"].append(
             "The voltage driver rise time is shorter than the FE step. Refine fe_dt_s to resolve peak current.")
+    observation_node = getattr(assembly, "summary", {}).get(
+        "observation_node_id", config.observation_node_id or config.hammer_node_id)
     return {
         "type": "summary", "protocol_version": 1,
         "method": config.method, "integrator": "Newmark average acceleration",
         "controller": controller_info, "config": asdict(config),
         "actuator_ids": list(map(int, assembly.actuator_ids)), "sensor_ids": list(map(int, assembly.sensor_ids)),
         "open": response.report(0, config.duration_s), "closed": response.report(1, config.duration_s),
+        "tail_displacement": {
+            "observation_node_id": observation_node,
+            "start_time_s": tail_first_time, "end_time_s": end_tick * tick_dt,
+            "sample_count": tail_sample_count, **response.tail_report(tail_sample_count),
+        },
         "force_impulse_ns": impulse.tolist(), "peak_force_n": float(peak_force),
         "force_impulse_integration": "trapezoidal at FE endpoints",
         "peak_voltage_v": peak_voltage.tolist(), "peak_current_a": peak_current.tolist(),
         "actuator_incremental_mechanical_work_j": mechanical_work.tolist(),
         "voltage_saturated_samples": saturation_count, "slew_limited_fe_steps": slew_count,
         "structural_dofs": int(assembly.K.shape[0]), "integrated_dofs": int(stiffness.shape[0]),
-        "fe_steps": total_steps, "control_intervals": intervals, "diagnostics": diagnostics,
+        "fe_steps": total_steps, "fe_step_range_s": [tick_dt, max_step_dt],
+        "control_intervals": intervals, "diagnostics": diagnostics,
         "surface_rms_reference": "preloaded equilibrium, area weighted without rigid translation and rotation",
         "measurement_reference": "incremental strain relative to the biased preloaded equilibrium",
         "sampled_metrics_interval_s": control_dt,

@@ -142,6 +142,25 @@ private slots:
         QCOMPARE(dialog.property("sampleCount").toInt(), 0);
     }
 
+    void openRingdownPreset()
+    {
+        AntennaControlDialog dialog;
+        dialog.show();
+        chooseFile(dialog.findChild<QPushButton *>("antennaOpenConfig"), QDir(exampleDir()).filePath("n5-ringdown.json"));
+        const auto field = [&dialog](const char *name) { return dialog.findChild<QLineEdit *>(name); };
+        QCOMPARE(dialog.property("runState").toString(), QString("dirty"));
+        QCOMPARE(field("antennaActuatorIds")->text(), QString("E257, E427"));
+        QCOMPARE(field("antennaSensorIds")->text(), QString("E697, E832"));
+        QCOMPARE(field("antennaObservationNode")->text(), QString("N5"));
+        field("antennaHammerNode")->setText("N15");
+        QCOMPARE(field("antennaObservationNode")->text(), QString("N5"));
+        QCOMPARE(field("antenna_duration_s")->text().toDouble(), 120.);
+        QCOMPARE(field("antenna_pulse_substeps")->text().toInt(), 5);
+        QCOMPARE(field("antenna_observer_process_velocity_std")->text().toDouble(), 1e-5);
+        QCOMPARE(dialog.findChild<QComboBox *>("antennaMethod")->currentData().toString(), QString("full"));
+        QCOMPARE(dialog.findChild<QComboBox *>("antennaController")->currentData().toString(), QString("modal_observer"));
+    }
+
     void runLiveAndExport()
     {
         AntennaControlDialog dialog;
@@ -167,6 +186,13 @@ private slots:
         {
             QVERIFY2(QFileInfo(preset).isFile(), qPrintable(preset));
             chooseFile(dialog.findChild<QPushButton *>("antennaOpenConfig"), preset);
+            if (QFileInfo(preset).fileName() == QStringLiteral("n5-ringdown.json"))
+            {
+                auto *response = dialog.findChild<QComboBox *>("antennaResponseSignal");
+                QVERIFY(response);
+                response->setCurrentIndex(response->findText("Observed displacement"));
+                QCOMPARE(response->currentText(), QString("Observed displacement"));
+            }
         }
         if (capture.isEmpty()) duration->setText("0.12");
         run->click();
@@ -192,7 +218,7 @@ private slots:
         }
         auto *traces = static_cast<AntennaTraceModel *>(table->model());
         QCOMPARE(dialog.property("sampleCount").toInt(), traces->rowCount());
-        QVERIFY(traces->rowCount() > 10);
+        QVERIFY(traces->rowCount() > 1);
         const auto peakDrive = [&] {
             double peak = 0;
             const int voltage = traces->column("voltage_v", 0);
@@ -217,9 +243,25 @@ private slots:
         QVERIFY(!report.isEmpty());
         const auto actual = report.value("config").toObject();
         const double endTime = duration->text().toDouble();
+        const int controls = report.value("control_intervals").toInt();
+        const int outputStride = actual.value("output_every_controls").toInt(1);
+        QCOMPARE(traces->rowCount(), 1 + (controls + outputStride - 1) / outputStride);
         QCOMPARE(actual.value("duration_s").toDouble(), endTime);
         QCOMPARE(traces->number(traces->rowCount() - 1, traces->column("time_s")), endTime);
-        QCOMPARE(report.value("fe_steps").toInt(), int(std::lround(endTime / actual.value("fe_dt_s").toDouble())));
+        const double feStep = actual.value("fe_dt_s").toDouble();
+        const auto hammer = actual.value("excitation").toObject();
+        if (QFileInfo(preset).fileName() == QStringLiteral("n5-ringdown.json"))
+        {
+            QCOMPARE(report.value("fe_steps").toInt(), int(std::lround(endTime / feStep)) + 4);
+            const int meanForce = traces->column("interval_mean_force_n", 2);
+            QVERIFY(meanForce >= 0);
+            double impulse = 0.;
+            for (int row = 1; row < traces->rowCount(); ++row)
+                impulse += traces->number(row, meanForce) * (traces->number(row, 0) - traces->number(row - 1, 0));
+            QVERIFY(std::abs(impulse - 0.01) < 1e-12);
+        }
+        else if (hammer.value("pulse_substeps").toInt(1) == 1)
+            QCOMPARE(report.value("fe_steps").toInt(), int(std::lround(endTime / feStep)));
         if (!preset.isEmpty())
         {
             const auto requested = readObject(preset);
@@ -243,6 +285,8 @@ private slots:
         gain->setText("0");
         voltageMax->setText("10");
         duration->setText("0.04");
+        // Resolve the 4 ms CSV hammer even when the preceding job used impact-only substeps.
+        dialog.findChild<QLineEdit *>("antenna_fe_dt_s")->setText("0.0005");
         excitation->setCurrentIndex(excitation->findData("csv"));
         forceFile->setText(QDir(exampleDir()).filePath("hammer.csv"));
         QCOMPARE(state(), QString("dirty"));

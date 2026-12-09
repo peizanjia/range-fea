@@ -6,6 +6,8 @@
 
 课程的第二个独立算例使用固定臂根的索网天线。现场入口为 **Physics → Antenna vibration control…**。同轴压电推杆、外环锤击、实时示波和开闭环对照的点击顺序见[天线演示操作单](../../../src/fea/examples/antenna-control/README.md)。
 
+演示外环点的振动衰减时，在该窗口点 **Open configuration…** 载入 [n5-ringdown.json](../../../src/fea/examples/antenna-control/n5-ringdown.json)，在 **Scope** 选择 **Observed displacement**，点 **Run**。仿真完成后，N5 的 90–120 s 峰峰值列在曲线下方的运行摘要中。
+
 ## 先画一块双孔板
 
 这个小例用于熟悉点击顺序。画布和求解器使用 m，下列输入已换算成 m。

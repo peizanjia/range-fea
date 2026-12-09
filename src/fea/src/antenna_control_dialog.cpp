@@ -491,6 +491,12 @@ private:
         addNumber(control, "controller", "driver_rise_time_s", tr("Driver rise time (s)"), 0.0005)
             ->setToolTip(tr("Time for the driver to ramp from its present terminal voltage to a new target. The voltage slew limit also applies."));
         addNumber(control, "controller", "observer_modes", tr("Observer modes"), 12, true);
+        addNumber(control, "controller", "observer_process_velocity_std",
+                  tr("Process noise σ (√kg·m/s)"), 0.001)
+            ->setToolTip(tr("Per-update process noise standard deviation for the mass-normalized modal velocity and frequency-scaled displacement states."));
+        addNumber(control, "controller", "observer_noise_floor_strain",
+                  tr("Measurement floor (strain)"), 1e-11)
+            ->setToolTip(tr("Minimum strain measurement noise standard deviation assumed by the modal observer."));
         addNumber(control, "noise", "mean_strain", tr("Noise mean (strain)"), 0);
         addNumber(control, "noise", "std_strain", tr("Noise deviation (strain)"), 1e-9);
         addNumber(control, "noise", "seed", tr("Noise seed"), 123, true);
@@ -501,6 +507,8 @@ private:
                              {tr("None"), "none"}, {tr("External Python callback"), "callback"}});
         addNumber(load, "excitation", "impulse_ns", tr("Impulse (N·s)"), 0.01);
         addNumber(load, "excitation", "width_s", tr("Pulse width (s)"), 0.004);
+        addNumber(load, "excitation", "pulse_substeps", tr("FE substeps during impact"), 1, true)
+            ->setToolTip(tr("Subdivide each structural step intersecting the hammer pulse. The controller keeps its sampling period."));
         addNumber(load, "excitation", "start_s", tr("Start time (s)"), 0.02);
         direction = edit(load, tr("Direction X, Y, Z"), "antennaForceDirection");
         direction->setToolTip(tr("The impulse and single-column force history act along this global direction."));
@@ -691,7 +699,8 @@ private:
                     {{"open_current_a", openLabel, index}, {"current_a", closedLabel, index}});
                 break;
             case 3:
-                signalScope->setSeries(tr("Applied force (N)"), 1, {{"force_n", tr("Force"), index}});
+                signalScope->setSeries(tr("Applied force (N)"), 1,
+                    {{"force_n", tr("At sample"), index}, {"interval_mean_force_n", tr("Preceding interval mean"), index}});
                 break;
             case 4:
                 signalScope->setSeries(tr("Control interval peak current (mA)"), 1000,
@@ -745,8 +754,7 @@ private:
         const auto hammerId = config.value("hammer_node_id").toInt(geometry->defaultHammerNodeId());
         hammer->setText(hammerId > 0 ? displayIds({hammerId}, 'N') : QString());
         const auto observationId = config.value("observation_node_id").toInt();
-        observation->setText(observationId > 0 && observationId != hammerId
-            ? displayIds({observationId}, 'N') : QString());
+        observation->setText(observationId > 0 ? displayIds({observationId}, 'N') : QString());
         observationDirection->setText(displayDirection(config.value("observation_direction").toArray()));
         selectValue(method, config.value("method"), true);
         selectValue(replacement, config.value("replacement"), true);
@@ -833,7 +841,8 @@ private:
             error = tr("Enter one movable observation-node ID or leave it empty to use the load node.");
             return {};
         }
-        combined["observation_node_id"] = observationIds.isEmpty() ? hammerIds.front() : observationIds.front();
+        combined["observation_node_id"] = observationIds.isEmpty() ? QJsonValue(QJsonValue::Null)
+                                                                   : QJsonValue(observationIds.front());
         const auto observationVector = readDirection(observationDirection->text());
         if (observationVector.isEmpty())
         {
@@ -1065,6 +1074,22 @@ private:
             metrics += '\n';
         }
         metrics += globalMetrics;
+        const auto tail = stats.value("tail_displacement").toObject();
+        if (!tail.isEmpty())
+        {
+            const int node = tail.value("observation_node_id").toInt();
+            const auto openRange = tail.value("open_peak_to_peak_m");
+            const auto closedRange = tail.value("closed_peak_to_peak_m");
+            metrics += '\n' + tr("N%1 tail displacement (%2–%3 s)").arg(node)
+                .arg(tail.value("start_time_s").toDouble(), 0, 'g', 9)
+                .arg(tail.value("end_time_s").toDouble(), 0, 'g', 9);
+            if (openRange.isDouble() && closedRange.isDouble())
+                metrics += tr("   Peak-to-peak (mm)   Open %1   Closed %2")
+                    .arg(openRange.toDouble() * 1000, 0, 'g', 5)
+                    .arg(closedRange.toDouble() * 1000, 0, 'g', 5);
+            else
+                metrics += tr("   Fewer than two structural samples in this window");
+        }
         const auto diagnostics = stats.value("diagnostics").toObject();
         QStringList warnings;
         for (const auto &item : diagnostics.value("warnings").toArray())

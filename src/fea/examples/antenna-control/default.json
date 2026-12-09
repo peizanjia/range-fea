@@ -2,7 +2,7 @@
   "actuator_ids": [437],
   "sensor_ids": [437],
   "hammer_node_id": 5,
-  "observation_node_id": 5,
+  "observation_node_id": null,
   "replacement": "axial_only",
   "preload_scale": 1.0,
   "bias_voltage_v": 0.0,
