@@ -24,6 +24,9 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+Uninstallable=not IsPortableInstall
+CreateUninstallRegKey=not IsPortableInstall
 UninstallDisplayIcon={app}\bin\@PROJECT_TARGET_NAME@.exe
 
 [Languages]
@@ -44,8 +47,14 @@ Source: "@ISS_STAGING_DIR@\runtime\*"; DestDir: "{app}\runtime"; Flags: ignoreve
 Source: "@ISS_STAGING_DIR@\share\*"; DestDir: "{app}\share"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\@PROJECT_FAMILY_NAME@\@PROJECT_SHORT_NAME@\@PROJECT_SHORT_NAME@"; Filename: "{app}\bin\@PROJECT_TARGET_NAME@.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\@PROJECT_SHORT_NAME@"; Filename: "{app}\bin\@PROJECT_TARGET_NAME@.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\@PROJECT_FAMILY_NAME@\@PROJECT_SHORT_NAME@\@PROJECT_SHORT_NAME@"; Filename: "{app}\bin\@PROJECT_TARGET_NAME@.exe"; WorkingDir: "{app}"; Check: not IsPortableInstall
+Name: "{autodesktop}\@PROJECT_SHORT_NAME@"; Filename: "{app}\bin\@PROJECT_TARGET_NAME@.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: not IsPortableInstall
 
 [Run]
 Filename: "{app}\bin\@PROJECT_TARGET_NAME@.exe"; Description: "{cm:LaunchProgram,@PROJECT_HUMAN_NAME@}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function IsPortableInstall: Boolean;
+begin
+  Result := ExpandConstant('{param:PORTABLE|0}') = '1';
+end;
