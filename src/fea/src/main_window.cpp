@@ -1136,6 +1136,20 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
         if (selected.size() == 1 && selected.first() == session->findModelByCommandIdentity(documentId))
             group->button(ResultsWorkspace)->click();
     });
+#if RANGE_ENABLE_AGENT
+    connect(session->getModelCommandHost(), &ModelCommandHost::eventPublished, group,
+            [this, group, assistantDock](const QJsonObject &event) {
+        if (event.value("type") != QJsonValue("document.result_field_displayed")) return;
+        const auto selected = session->getSelectedModelIDs();
+        if (selected.size() != 1) return;
+        const auto stamp = session->modelCommandStamp(selected.first());
+        if (event.value("documentId") != QJsonValue(stamp.first)
+            || event.value("revision") != QJsonValue(QString::number(stamp.second))) return;
+        const bool assistantVisible = assistantDock->isVisible() && !assistantDock->visibleRegion().isEmpty();
+        group->button(ResultsWorkspace)->click();
+        if (assistantVisible) assistantDock->raise();
+    }, Qt::QueuedConnection);
+#endif
 
     const auto updateIdentity = [this, title, project] {
         const auto selected = session->getSelectedModelIDs();
