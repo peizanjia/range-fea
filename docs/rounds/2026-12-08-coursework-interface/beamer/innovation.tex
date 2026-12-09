@@ -2,122 +2,123 @@
 
 \subfile{agent-loop}
 
-% Screenshot crops: coursework-planar-canvas-20261208/final-assist-{actions,repair-draft}.png.
-% Native execution evidence: coursework-planar-canvas-20261208/verify-agent-native/tests.log.
-\begin{frame}{Assistant 执行本机分析任务}
-  \Key{Assistant $\to$ 提供商设置}\par\smallskip
-  \small 在侧栏菜单配置 DeepSeek 或兼容接口的端点、模型和密钥。
-
-  \medskip
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{.48\textwidth}
-      \textbf{用操作菜单调用本机求解器}
-
-      \smallskip
-      \Shot[.29\textheight]{inn-assist-actions.png}{Actions $\to$ Check and solve locally\ldots}
-      \small 先检查当前模型，再在原生窗口确认启动。
+% Assistant screenshot: coursework-planar-canvas-20261208/final-assist-actions.png.
+\begin{frame}{Agent 可以对当前文档做什么}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{.38\textwidth}\centering
+      \includegraphics[width=.95\linewidth,height=.24\textheight,keepaspectratio]{inn-assist-actions.png}\par
+      {\scriptsize\color{Navy}课程框架的 Assistant 操作菜单}\par\medskip
+      \includegraphics[width=.95\linewidth,height=.22\textheight,keepaspectratio]{inn-assist-draft.png}\par
+      {\scriptsize\color{Navy}另一双孔板的诊断草稿带有文档编号与修订号。}
     \end{column}
-    \begin{column}{.48\textwidth}
-      \textbf{从诊断页生成修复草稿}
-
-      \smallskip
-      \Shot[.29\textheight]{inn-assist-draft.png}{诊断转入可编辑输入框，保留文档和修订号。}
-      \small 审阅建议和作用对象，再确认是否执行修改。
+    \begin{column}{.57\textwidth}
+      \small
+      \Step{读取}{查当前文档的分析类型、材料、实体与边界条件，也可读登记作业的状态和失败诊断。}
+      \Step{修改}{可预览常参数固体材料或固支约束变更，按目标、单位和修订号校验。}
+      \Step{求解与读回}{预检后提交本机求解。按作业编号核验结果，可打开结果或查询节点位移和单元场。}
+      \Step{授权}{只读任务锁定启动时的文档与作业。修改或提交须逐次批准，或落在预授权范围内。}
+      \Step{能力边界}{只执行已登记的命令。例如，点力编辑限纯应力分析的单节点组。开发者可添加命令实现、参数规则与授权检查。}
     \end{column}
   \end{columns}
-  \medskip
-  \begin{block}{已验收的动作}
-    \small 预设提供商响应驱动工具调用。杆件、梁件及授权数值修复均启动了真实本机求解。
-  \end{block}
-  \note{打开常驻的 Codex 样式 Assistant 侧栏。右上角菜单可配置 DeepSeek 或兼容接口，此次验收用受控提供商响应驱动工具动作。左图来自课程框架，指向入口 Check and solve locally，接入原生预检和求解。右图来自缺材料孔板，Study 的 Review improvements in Assist 只把当前诊断、文档标识和修订号写成待审草稿。修复要预览影响范围并由操作者确认。工具链测试用真实求解器运行拉伸杆、悬臂梁和带受控修复的杆模态算例。}
+  \note{左上是课程开孔框架的 Assistant 菜单，左下是一份独立双孔板在 Study 中产生的诊断草稿，见 final-assist-repair-draft.png。
+    已支持的编辑随分析与实体类型筛选，例如模态设置、结构动力学、常数固体材料和固支约束。
+    Auto 不会把中途选中的其他文档加入原任务授权。需要启动求解时，预检有警告须另行明确接受。
+    网格生成、接收和压电配置即使在 Auto 模式也需要人工批准。
+    结果读取先取得登记的工件及其来源身份，再查具体节点或单元。工具列表以当前构建报告的 capability 为准。
+    模型可以检索随软件提供的操作手册。用户调整任务授权，开发者扩展工具和校验规则。模型的自然语言回复不授予系统命令行访问权。
+    来源为 AGENT\_OPERATIONS.md、NATIVE\_MODEL\_OPERATIONS.md 与 NATIVE\_RESULTS.md。}
 \end{frame}
 
-\begin{frame}{局部加密：框架的哪些位置需要更多单元？}
-  \Key{Mesh $\to$ Adaptive refinement $\to$ Start adaptive}\par\smallskip
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{.53\textwidth}
-      \Shot[.55\textheight]{inn-frame-adaptive.png}{双孔试样 A 的实际复算窗口。蓝色斜线标出本轮受力失衡贡献较大的单元，集中在梁柱内角。}
+% Source job and result hash: study-monitor-20261208/agent-repair/verification.json.
+% Screenshot: the recorded repaired-result.rbm reopened in isolated Range FEA on Linux.
+\begin{frame}{DeepSeek 补上三处柱脚固支后，复算成功}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{.57\textwidth}
+      \centering
+      \includegraphics[width=\linewidth,trim=237bp 285bp 389bp 286bp,clip]{agent-repaired-result.png}\par\smallskip
+      {\scriptsize\color{Navy}Range FEA 重开成功作业的结果文件。三个柱脚均显示固定分量。}
     \end{column}
-    \begin{column}{.44\textwidth}
-      {\small 从位移恢复应力，检查单元内部及公共边上的力平衡。按贡献从大到小标记，直到累计达到平方指标总和的 50\%。}\par\medskip
-      {\small\begin{tabular}{@{}lrrr@{}}
-        \toprule
-        & 初始 & 第 1 轮 & 第 2 轮 \\
-        \midrule
-        TRI2 单元数 & 604 & 636 & 688 \\
-        残差指标 $\eta$ & .512 & .476 & .377 \\
-        梁顶下挠 (mm) & .9373 & .9407 & .9433 \\
-        \bottomrule
-      \end{tabular}}\par\medskip
-      {\small 每轮四段机柜力合计 840 N，柱脚竖向反力合计 1201.429 N。第二轮后用完本次求解预算，尚未达到 20\% 的指标目标。}
+    \begin{column}{.40\textwidth}
+      \Step{定位}{静力作业失败。Agent 查询失败记录，查到三处柱脚未固支。}
+      \Step{修复}{先向操作者核对三处柱脚应固支，再提交预览。获准后将 \textbf{51 个节点}设为 $u_x=u_y=u_z=0$。}
+      \Step{复算}{第二次批准启动复算。原生求解器成功完成，Range 读回结果。}
     \end{column}
   \end{columns}
-  \note{打开随包的 08-gmsh-adaptive-seed-A.rbm。两孔在初始 Gmsh 网格上已按圆弧布点。软件按当前解决定下一批细分区域，未预设孔边优先。灰线是已求解的第二轮网格，蓝线是下一轮的拟加密位置，13 个单元占 688 个的 1.89\%。本次求解次数上限为三次，包含基准。各轮采用相同的评价边，机柜力保持 840 N，自重约 361.429 N，反力与两者之和平衡。归一化指标只衡量平衡残差，不能直接给出位移的误差百分比。独立三节点 L 形件基准的单元数从 630 增至 925，指标从 0.918 降至 0.662。正式孔位排序使用同档细网格和狭缝尺寸控制。}
+  \note{本次集成演练实际调用 DeepSeek 和原生求解器。测试程序给定三处固支的工况，代替操作者分别批准
+    entity.boundary.set 与 analysis.run。核对复算前其余输入。热膨胀系数是同类框架预检的另一项警告。
+    失败作业为 2026120815090001，修复目标是实体组 g:2。
+    图是隔离软件重开 2026120815170001 的真实已验结果所得。来源为
+    artifacts/study-monitor-20261208 下的 live-repair-test.txt，以及 agent-repair 下的 verification.json、求解日志、结果清单和 repaired-result.rbm。}
 \end{frame}
 
-% Screenshot crop: coursework-planar-canvas-20261208/final-piezo-control-comparison.png.
-% Initial-state-inclusive baseline: piezo-control-repair-20261112/native/verification.json.
-\begin{frame}{压电悬臂的主动减振}
-  \Key{Results $\to$ Control comparison}\par\smallskip
+\begin{frame}{Refine Mesh 按力平衡残差标记单元}
   \begin{columns}[T,onlytextwidth]
-    \begin{column}{.65\textwidth}
-      \Shot[.59\textheight]{inn-piezo-curves.png}{独立悬臂数值算例。上图为末端位移，下图为 MPC 请求和实际施加电压。}
-    \end{column}
-    \begin{column}{.32\textwidth}
-      \textbf{末端位移 RMS（mm）}
-
-      \smallskip
-      \begin{tabular}{@{}lr@{}}
-        \hline
-        无控 & 0.684757 \\
-        LQR & 0.478869 \\
-        MPC & 0.446974 \\
-        \hline
-      \end{tabular}
-
-      \smallskip
-      {\small 同时刻配对 1660 点，
-      $0.0002$ 至 $0.332\,\mathrm{s}$。}
-
-      \medskip
-      {\small 作业基准含初始点。无控 $0.6850$，MPC $0.4475\,\mathrm{mm}$。}
-    \end{column}
-  \end{columns}
-  \medskip
-  \small 测振后预测响应，按 $\pm100\,\mathrm{V}$ 和 $10\,\mathrm{kV/s}$ 约束施加电压。根部贴片电致伸缩，以弯矩抑振。
-  \note{演示从 Physics 的 Piezo control 配置控制器，再到 Results 打开 Control comparison。数值梁从 1 mm 的首阶末端振幅释放，软件读取有限元振动状态，投影到首阶降阶模型，每 10 ms 更新电压。LQR 根据当前状态反馈，MPC 预测一段未来响应并逐次施加当前首个动作。悬臂贴片电致伸缩产生控制弯矩。例中电压限幅为正负 100 V，变化率限值为 10 kV/s，可以在下图辨认台阶请求与斜坡施加。界面 RMS 用 0.0002 至 0.332 s 的全部配对样点。作业参照另计了初态，调参 MPC 相对无控下降约 34.7\%。}
-\end{frame}
-
-% Screenshot crops: coursework-planar-canvas-20261208/final-study-{before-repair,diagnostics}.png
-% and final-results-reliability.png. The precheck and registered job are distinct documents.
-\begin{frame}{从求解预检到结果可靠性}
-  \Key{Study $\to$ Residual diagnostics \qquad Results $\to$ Reliability}\par\smallskip
-  \begin{columns}[T,onlytextwidth]
-    \begin{column}{.50\textwidth}
-      \textbf{双孔板预检定位缺材料}
-
-      \smallskip
-      \Shot[.095\textheight]{inn-study-material.png}{文档修订 1，尚无对应作业。}
-      \Shot[.095\textheight]{inn-study-error-row.png}{报错指向 \texttt{Planar region 1 face}。}
-      \small 核对文档和修订，给该面补材料、检查约束，再点 \textbf{Check and solve}。
+    \begin{column}{.49\textwidth}
+      \Key{从当前位移解恢复应力并乘厚度}\par\smallskip
+      {\small
+      \begin{tabular}{@{}ll@{}}
+        单元内部 & $r_K=\nabla\!\cdot\!\mathbf N_h+\mathbf b$ \\[.46em]
+        相邻单元公共边 & $j_e=\mathbf N_h^+\mathbf n^++\mathbf N_h^-\mathbf n^-$ \\[.46em]
+        自由或受载边 & $j_e=\mathbf N_h\mathbf n-\bar{\mathbf q}$
+      \end{tabular}\par\medskip
+      $\mathbf N_h=t\sigma_h$ 为膜力张量。体项的平方积分乘单元尺度平方，边项乘边长。再按刚度加权，得到 $\eta_K^2$。边项只计自由分量。\par\medskip
+      用弹性应变能 $U_h$ 归一化为无量纲指标
+      \[
+        \eta=\sqrt{\frac{\sum_K \eta_K^2}{2U_h}}\,.
+      \]
+      梁顶下挠精度另用同一位置的细网格结果判断。}
     \end{column}
     \begin{column}{.46\textwidth}
-      \textbf{课程开孔框架的已登记作业}
-
+      \Step{Dörfler 标记}{将 $\eta_K^2$ 从大到小排序，取累计达到总和 50\% 的最少单元。}
+      \Step{TRI2 实际细分}{按二次等参映射生成子单元，共用边节点。补分邻居以保持相容，显式圆弧上的新节点落回原圆。}
+      \Step{传递工况}{材料、厚度、重力和柱脚约束按实体组继承。机柜边细分时分配子边合力，保持每段 210 N。}
+      \Step{再求解}{在新网格重算残差，用 Adaptive target 判断是否达到目标。}
       \smallskip
-      \Shot[.095\textheight]{inn-study-job.png}{修订 2 的作业成功完成。}
-      \Shot[.095\textheight]{inn-reliability-check.png}{该结果的独立数值复核未登记。}
+      \includegraphics[width=.90\linewidth,trim=6bp 46bp 587bp 515bp,clip]{refine-target-control.png}\par
+      {\scriptsize\color{Navy}试样 A 的 40\% 目标及启动按钮}
     \end{column}
   \end{columns}
+  \note{课程平面应力使用六节点 TRI2。二次等参映射提供位移梯度、应力及应力散度的数值积分。
+    体力 $\mathbf b$ 为厚度积分后的体力。自由边的给定边力 $\bar{\mathbf q}$ 为零。实际实现除以局部膜刚度尺度，内部边的贡献在两个邻接单元平分。
+    程序适用于同一面单元族 TRI1、TRI2 或 QUAD1 的小变形线弹性平面应力或平面应变，以及支持的机械载荷。
+    非零热膨胀系数和非零点力超出这个残差估计范围。
+    达到目标、连续两次相对改善不超过 2\% 或触及预算时停止。阈值控件截自 12 月 9 日同次运行的 01-start.png。
+    实现见 RMeshAdaptivity::estimate、RMeshSensitivity::refineMarked 与 MeshSensitivityDialog。
+    策略来源见 \href{https://doi.org/10.1137/0733054}{Dörfler, SIAM J. Numer. Anal., 1996}。}
+\end{frame}
 
-  \medskip
+% Two screenshots and all table values: coursework-adaptive-clicks-20261209 (same run).
+\begin{frame}{试样 A 加密两轮后达到 40\% 指标目标}
   \small
-  \begin{tabular}{@{}l@{\qquad}l@{}}
-    \textbf{作业身份} & 核对文档、修订、作业与结果文件。 \\
-    \textbf{求解残差与反力} & 分别核对离散方程收敛、反力合计与外载平衡。 \\
-    \textbf{独立复算} & 用独立程序对照同网格的位移和反力。 \\
-  \end{tabular}
-  \par\smallskip
-  独立杆件修复测试经三次本机求解，达到首阶频率相对误差 $2\%$ 的容差。
-  \note{左图的双孔板是尚未求解的预检例，首条报错指出哪个面缺材料，另有一条约束警告。确认该文档及修订后回到 Physics 赋材料，按工况核对约束，再用 Check and solve 发起新计算。右图是另一份文档中的课程框架作业，用来演示成功记录的来源和有效范围。登记的文件身份、迭代残差和支反力平衡各有记录口径。第 13 页是独立程序的同网格复核，界面这条作业未登记独立验证。另有一个授权的小杆件模态算例通过增加网格分段，经过三次本机求解，满足了首阶频率的相对误差容差。}
+  \Key{Mesh → Adaptive refinement → Start adaptive}\par\smallskip
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{.49\textwidth}
+      \includegraphics[width=\linewidth,trim=9bp 146bp 8bp 90bp,clip]{refine-initial.png}\par
+      {\scriptsize\color{Navy}初始 7 个蓝色单元累计贡献达到 50\%。}
+    \end{column}
+    \begin{column}{.49\textwidth}
+      \includegraphics[width=\linewidth,trim=9bp 146bp 8bp 90bp,clip]{refine-target-met.png}\par
+      {\scriptsize\color{Navy}灰线为两轮后的网格，蓝线为最后一次估计的标记。}
+    \end{column}
+  \end{columns}
+  \medskip
+  \centering
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    同次原生复算 & 初始 & 第 1 轮 & 第 2 轮 \\
+    \midrule
+    TRI2 面单元数 & 604 & 636 & 688 \\
+    归一化指标 $\eta$ & 51.22\% & 47.57\% & 37.67\% \\
+    同一测点 $u_y$ (mm) & $-0.9410$ & $-0.9444$ & $-0.9471$ \\
+    \bottomrule
+  \end{tabular}\par\smallskip
+  {\scriptsize 测点 $(x,y)=(3.06406,\,3.60743)\,\mathrm{m}$，位于左跨梁内。}\par
+  \note{从 08-gmsh-adaptive-seed-A.rbm 开始，初始两孔采用 Gmsh 曲边 TRI2 网格。
+    两图与表取自 12 月 9 日同一个交互研究 mesh-study-yqqnpq。50\% 是每轮标记的平方贡献份额，
+    40\% 是整个研究的归一化残差终止目标。第二轮估计仍显示 13 个标记，因目标已达到没有第三轮细分。
+    第三次求解也用完了含基准的三次预算。窗口通用状态行提示预算用尽，自适应研究收据的终态为 converged，
+    按该终态判定 37.67\% 达到 40\% 目标。初始及两轮的节点数为 1409、1479、1585。
+    表中位移取固定探针坐标，梁顶极值用另一组评价位置。
+    来源为 artifacts/coursework-adaptive-clicks-20261209 下的 02-marked.png、03-target-met.png 和 study.json。
+    12 月 8 日另设 20\% 目标，三次求解后因预算停止，逐组荷载核查在《双孔框架的局部自适应网格》。}
 \end{frame}

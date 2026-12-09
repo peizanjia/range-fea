@@ -3,269 +3,137 @@
 \begin{document}
 \section{穿梁双孔的布置优化}
 
-\begin{frame}{双跨框架的穿梁开孔与机柜荷载（尾号 141）}
-\begin{columns}[c,onlytextwidth]
-\begin{column}{.54\textwidth}
-  \centering
-  \FrameDrawing[2]{.55}\par
-  \smallskip
-  {\small 图中尺寸单位为 mm，$x$ 自左柱外侧向右量。\\梁高 800 mm，三处柱脚固支。}\par
-  \medskip
-  \begin{block}{设计任务}
-  供水管和回水管各需一个直径 200 mm 的圆孔。选择左跨孔位，使梁顶最大下挠尽量小。
-  \end{block}
-\end{column}
-\begin{column}{.43\textwidth}
-  \Key{学号决定机柜的水平偏移量}\par
-  \smallskip
-  \((a,b,c)=(1,4,1)\)，\(14a+3b+5c+ab=35\)。
+\begin{frame}{尾号 141 的机柜荷载与开孔任务}
+在左跨布置两个直径 200 mm 的圆孔，使左跨梁顶的最大下挠尽量小。
+
+\medskip
+{\centering
+\includegraphics[width=.73\linewidth]{opt-shot-loads.png}\par
+{\small Range FEA 实景。红箭头为机柜荷载，蓝色符号标出三处固支柱脚。}\par}
+
+\medskip
+\begin{columns}[T,onlytextwidth]
+\begin{column}{.51\textwidth}
+  由尾号 \((a,b,c)=(1,4,1)\) 得水平偏移
   \[
-    d=150(35\bmod 22)=1950\ \mathrm{mm}.
+    d=150\big[(14a+3b+5c+ab)\bmod 22\big]=1950\ \mathrm{mm}.
   \]
-  {\small\setlength{\tabcolsep}{3.5pt}
+  每段向下均布 \(0.35\ \mathrm{N/mm}\)，另计自重。
+\end{column}
+\begin{column}{.46\textwidth}
   \begin{tabular}{@{}lrr@{}}
   \toprule
-       & \multicolumn{2}{c}{加载区间的全局 $x$ 坐标（mm）}\\
+      & \multicolumn{2}{c}{机柜区间的全局 \(x\) 坐标（mm）}\\
   \cmidrule(l){2-3}
   梁跨 & 第一段 & 第二段\\
   \midrule
-  左跨 & $[1950,2550]$ & $[3550,4150]$\\
-  右跨 & $[8350,8950]$ & $[9950,10550]$\\
+  左跨 & \(1950\)–\(2550\) & \(3550\)–\(4150\)\\
+  右跨 & \(8350\)–\(8950\) & \(9950\)–\(10550\)\\
   \bottomrule
-  \end{tabular}}\par
-  \medskip
-  {\small 每段向下均布 \(0.35\ \mathrm{N/mm}\)，长 600 mm。四段合力 840 N，另计梁柱自重。}
+  \end{tabular}
 \end{column}
 \end{columns}
-\note{坐标原点在左柱外侧柱脚，向右为 $x$ 正向，向上为 $y$ 正向。四段箭头按加载区间绘制。无孔框架自重 363 N，三个柱脚的竖向反力合计 1203 N。题面依据为《大作业考核 2026-2》第 2--7 页。}
+\note{题面见《大作业考核 2026-2》第 2--7 页。供水、回水各需一孔。取左柱外侧柱脚为原点，向右为 \(x\) 正向，向上为 \(y\) 正向。两跨净长各 6000 mm，梁高 800 mm。尾号表达式得 35，除以 22 余 13。每段长 600 mm、合力 210 N，四段共 840 N。无孔自重 363 N，三处柱脚的竖向反力合计 1203 N。模型采用平面应力，\(E=30\) GPa，\(\nu=0.20\)，厚度 \(t=1\) mm。图为课堂载荷界面裁图，原始截图在 \texttt{artifacts/coursework-planar-canvas-20261208/} 的 \texttt{final-baseline-cabinet-loads.png}。画布坐标为 m，表中的坐标为 mm。}
 \end{frame}
 
-\begin{frame}{四个孔心坐标的约束优化}
-\begin{block}{设计目标}
-\[
-  \mathbf p^\star\in\underset{\mathbf p\in\mathcal D}{\operatorname{arg\,min}}\; W(\mathbf p),
-  \qquad
-  W(\mathbf p)=\max_{400\le x\le6400}\bigl[-u_y(x,4100;\mathbf p)\bigr].
-\]
-\end{block}
-\medskip
-\begin{columns}[T,onlytextwidth]
-\begin{column}{.50\textwidth}
-  \Key{设计变量与可行域 \(\mathcal D\)}\par
-  \smallskip
-  两孔心为 \(\mathbf c_i=(x_i,y_i)\)，\(i=1,2\)。
-  \[
-    \mathbf p=(x_1,y_1,x_2,y_2)^{\mathsf T}\in\mathbb R^4 .
-  \]
-  \(\displaystyle 520\le x_i\le6280,\quad3420\le y_i\le3980,\)\par
-  \(\displaystyle \|\mathbf c_2-\mathbf c_1\|_2>200.\)\par
-  \smallskip
-  {\small 坐标单位为 mm。孔缘至梁边、柱面的搜索净距取 20 mm。}
-\end{column}
-\begin{column}{.46\textwidth}
-  \Key{给定孔位后的有限元计算}\par
-  \[
-    \mathbf K(\mathbf p)\,\mathbf u
-      =\mathbf f_q(\mathbf p)+\mathbf f_g(\mathbf p).
-  \]
-  \small 两个孔从材料域中扣除，重新划分曲边六节点三角形网格，按剩余材料组装刚度与自重。\par
-  \medskip
-  平面应力模型，\(E=30\ \mathrm{GPa}\)，\(\nu=0.20\)，厚度 \(t=1\ \mathrm{mm}\)。
-\end{column}
-\end{columns}
-\note{向下位移取正。内层最大值沿整条左跨梁顶求取，外层在可行孔位中最小化这个峰值。机柜荷载的位置和强度固定，网格改变时重新分配等效节点力。题面给出 20 mm 保护层，本研究取 20 mm 作为外边净距。数值程序另设 $10^{-6}$ mm 几何容差，并合并交换孔号后的等价布局。}
-\end{frame}
-
-\begin{frame}{评估代价与优化方法的选择}
-\begin{columns}[T,onlytextwidth]
-\begin{column}{.47\textwidth}
-  \begin{block}{一次孔位评估需要多久}
-  同一孔位重新划分网格、解静力方程并提取梁顶峰值。
-  \end{block}
-  \medskip
-  \centering
-  {\small\begin{tabular}{@{}lrr@{}}
-  \toprule
-  网格（mm） & 选型估算（s） & 实测中位数（s）\\
-  \midrule
-  粗筛 \enspace $50/10$ & $\approx1.5$ & 1.34\\
-  细算 \enspace $25/5$  & $\approx7$   & 8.34\\
-  \bottomrule
-  \end{tabular}}\par
-  \medskip
-  \raggedright{\small 两个尺寸依次为整体、一般孔边的目标边长。方案 A，Gmsh 与 SciPy 单线程，各测 3 次。}
-\end{column}
-\begin{column}{.49\textwidth}
-  \Key{本题采用多起点直接搜索}\par
-  \smallskip
-  四个连续变量，单次粗算只需数秒。用 Sobol 点覆盖可行域，在较好的布局附近逐步缩小移孔步长，入围后再细算。\par
-  \bigskip
-  \Key{高代价工程仿真可采用贝叶斯优化}\par
-  \smallskip
-  若三维非线性分析限制了可计算的孔位数，可由高斯过程估计下挠及其不确定性，按期望改进（EI）选择下一组实算孔位。
-\end{column}
-\end{columns}
-\vfill
-{\scriptsize 贝叶斯优化方法见
-\href{https://doi.org/10.1023/A:1008306431147}{Jones, Schonlau \& Welch (1998), \textit{Journal of Global Optimization}, 13, 455--492.}}
-\note{估算用于制定搜索预算。独立作业程序对方案 A 以一个进程、一个线程连续计时，每档三次，每次重新建网，统计整次目标评估，不含模型导出。该口径限于所列网格。相同协议下，Range FEA 组装并调用 CHOLMOD 的两档中位数分别为 2.51 和 10.98 s。两份逐次记录在 coursework-beamer-part1-20261209 的 timing-scipy.json 和 timing.json。}
-\end{frame}
-
-\begin{frame}{无孔应力场与 Sobol 全域粗筛}
+\begin{frame}{在四维可行域内最小化梁顶峰值}
 \begin{columns}[c,onlytextwidth]
-\begin{column}{.48\textwidth}
-  \centering
-  \includegraphics[width=\linewidth,height=.58\textheight,keepaspectratio]{opt-stress.pdf}\par
-  {\small 无孔左跨的 von Mises 应力。虚线框为取样梁段。}
-\end{column}
-\begin{column}{.48\textwidth}
-  \Key{从无孔解选初始位置}\par
-  \smallskip
-  在 \(2000\le x\le4000\) mm 梁段，梁高中部的 \(\lvert\sigma_x\rvert\) 中位数为 0.212 MPa，顶、底外缘分别为 2.783 和 2.711 MPa。先在 \(y=3700\) mm 附近试孔。\par
+\begin{column}{.55\textwidth}
+  \Key{孔心坐标与几何约束}\par\smallskip
+  \(\mathbf c_i=(x_i,y_i)\)，\(\mathbf p=(x_1,y_1,x_2,y_2)^{\mathsf T}\in\mathbb R^4\)。\par\smallskip
+  可行域 \(\mathcal D\) 由下列条件确定（mm）
+  \[
+  \begin{aligned}
+    520 &\le x_i\le 6280,\quad 3420\le y_i\le 3980
+      &&(i=1,2),\\
+    g &= \lVert\mathbf c_2-\mathbf c_1\rVert_2-200>0.
+  \end{aligned}
+  \]
+  孔缘距梁顶、梁底和柱面至少 20 mm。\par
   \medskip
-  \begin{block}{在 \(50/10\) mm 网格上评估}
-  \begin{itemize}
-    \item 四维 Sobol 序列给出 256 对孔位，248 对满足几何约束。
-    \item 加入 30 组近距、分散和边界布局。278 组试算中，266 组得到有效的 \(W\)。
-  \end{itemize}
-  \end{block}
+  \Key{目标与评价量}\par
+  \[
+  \begin{aligned}
+     W(\mathbf p)
+       &=\max_{400\le x\le 6400}\bigl[-u_y(x,4100;\mathbf p)\bigr],\\
+     \mathbf p^\star
+       &\in\underset{\mathbf p\in\mathcal D}{\operatorname{arg\,min}}\ W(\mathbf p).
+  \end{aligned}
+  \]
+  向下取正。另记梁底跨中 \(M=(3400,3300)\) mm 的下挠 \(w_M\)。
+\end{column}
+\begin{column}{.42\textwidth}
+  \centering
+  \includegraphics[width=\linewidth]{opt-seed-mesh.png}\par
+  \smallskip
+  {\small Range FEA 网格界面，初始布局 A 的两孔及梁顶、梁底（画布单位 m）。}
 \end{column}
 \end{columns}
-\note{应力图来自 Range FEA 正式无孔模型。右侧数据来自独立程序的节点水平正应力恢复，中部取 $3700\pm60$ mm，外缘各取 60 mm。Sobol 使用固定扰动种子 141。12 个额外的极窄缝试样在粗网格出现非正单元雅可比。应力用于构造起点，各组的评分量统一为 $W$。}
+\note{位移 \(u_y\) 以向上为正，\(W\) 取左跨梁顶整条评价边上的最大向下位移。内层取峰值，外层选孔位。若下确界由可行孔位取得，则该孔位属于所列 \(\operatorname{arg\,min}\)。有限搜索给出的是候选中的最小值。每个孔位扣除两个圆孔后重新生成曲边六节点三角形，按照剩余材料组装 \(\mathbf K(\mathbf p)\mathbf u=\mathbf f_q(\mathbf p)+\mathbf f_g(\mathbf p)\)。机柜的物理荷载固定，按网格分配等效节点力。程序对孔间距使用 \(10^{-6}\) mm 的几何容差，并合并交换孔号后的等价布局。图为初始布局 A，两个孔心为 \((2700,3700)\) 和 \((3000,3700)\) mm。原始截图在 \texttt{artifacts/coursework-planar-canvas-20261208/} 的 \texttt{final-course-hole-mesh.png}。约束见正式复算的 \texttt{results/summary.json}。}
 \end{frame}
 
-\begin{frame}{多起点变步长直接搜索}
-\begin{columns}[c,onlytextwidth]
-\begin{column}{.49\textwidth}
-  \Key{一次被接受的试移}\par
-  \smallskip
-  {\small A 的初始孔心（mm）\par
-  \(\mathbf c_1=(2700,3700),\quad \mathbf c_2=(3000,3700)\)。}\par
-  \centering
-  \begin{tikzpicture}[x=.012cm,y=.012cm,>=Latex,font=\small]
-    \definecolor{TrialBlue}{HTML}{1B6193}
-    \definecolor{TrialOrange}{HTML}{A24A19}
-    \draw[TrialBlue,thick] (0,0) circle[radius=100];
-    \draw[TrialBlue,thick,dashed] (300,0) circle[radius=100];
-    \draw[TrialOrange,thick] (225,0) circle[radius=100];
-    \foreach \cx in {0,225,300}{\fill[Ink] (\cx,0) circle[radius=2.5pt];}
-    \draw[->,Ink] (300,125)--node[above]{75 mm}(225,125);
-    \node[below] at (0,-105){固定孔};
-    \node[below] at (270,-105){右孔};
-  \end{tikzpicture}\par
-  {\small 虚线为右孔初始位置，实线为保留位置。}
-\end{column}
-\begin{column}{.48\textwidth}
-  \Key{试移与接受规则}\par
-  \smallskip
-  取粗筛中 \(W\) 较小、布局有差异的 3 个起点。试移单孔、平移双孔或改变孔间距。若本轮最小 \(W\) 下降，接受该步，否则将步长减半。\par
-  \medskip
-  {\small\setlength{\tabcolsep}{4pt}
-  \begin{tabular}{@{}lrr@{}}
-  \toprule
-  步长 $(\Delta x,\Delta y)$ & 保留的 $x_2$ & $W$\\
-  \multicolumn{3}{r}{单位均为 mm}\\[-2pt]
-  \midrule
-  起点          & 3000 & 0.94594249\\
-  $(150,75)$    & 3000 & 0.94594249\\
-  $(75,37.5)$   & \textbf{2925} & \textbf{0.94546029}\\
-  \bottomrule
-  \end{tabular}}\par
-  \smallskip
-  {\small 搜索期间沿用 \(50/10\) mm 网格。}
-\end{column}
-\end{columns}
-\note{三个起点分别是近距方案 A、分散方案 B 和 Sobol 第 017 号布局，共新增 261 次有限元评估。A 的初始净距为 100 mm。右孔先向左试移 150 mm 会造成相交，同轮其他可行方向也没有改善。缩步后左移 75 mm，净距还剩 25 mm，峰值降低，所以接受。逐轮记录见正式复算的 results/steps.csv。}
-\end{frame}
-
-\begin{frame}{入围方案的分级复算与孔间加密}
+\begin{frame}{多起点直接搜索与分级网格复核}
 \begin{columns}[c,onlytextwidth]
 \begin{column}{.57\textwidth}
-  \begin{tabular}{@{}lrl@{}}
-  \toprule
-  网格（mm） & 组数 & 入围依据\\
-  \midrule
-  $35/7$ & 8 & 粗筛前三名，并保留其他布局\\
-  $25/5$ & 4 & 上轮前两名，并保留其他布局\\
-  $20/4$ & 9 & 原 4 组与 5 个新增净距方案\\
-  \bottomrule
-  \end{tabular}\par
-  \bigskip
-  \Key{在领先孔位附近单独改变净距 \(g\)}\par
-  \smallskip
-  \(25/5\) mm 档的第一名净距为 7.10 mm。固定该孔对的中点和连心线方向，再沿连心线对称移动两孔，补算 \(g=0.01,\ 0.5,\ 1,\ 3,\ 5\) mm。
+  \Key{一次评估的选型估算}\par\smallskip
+  从建网到提取 \(W\)，粗算约 \Key{1.5 s}，细算约 \Key{7 s}。\par
+  本题只有四个变量，粗网格能承担数百次试算，适合直接搜索。高代价的三维非线性分析可用贝叶斯优化减少实算次数。\par
+  \medskip
+  \Step{全域粗筛}{按整体/孔边目标边长 \(50/10\) mm 评估 Sobol 点和补充布局，278 组中有 266 组得到有效 \(W\)。}
+  \Step{局部试移}{从 3 个较好且布局不同的起点出发。接受使 \(W\) 降低的试移，无改善时将步长减半。}
+  \Step{逐级复算}{\(35/7\) mm 档复算 8~组，\(25/5\) mm 档复算 4~组。加入 5~个孔间净距方案，统一用 \(20/4\) mm 档比较 9~组。}
 \end{column}
-\begin{column}{.40\textwidth}
+\begin{column}{.39\textwidth}
   \centering
-  \includegraphics[width=\linewidth,height=.49\textheight,keepaspectratio]{opt-gap-mesh.pdf}\par
+  \includegraphics[width=.88\linewidth,height=.49\textheight,keepaspectratio]{opt-gap-mesh.pdf}\par
   \smallskip
-  {\small 窄缝中点的目标边长取 \(0.35g\)。当 \(g=0.5\) mm 时，此处加密至 0.175 mm。}
+  {\small 终选窄缝单元图，取自正式网格连接关系。\(g=0.5\) mm 时，缝中点目标边长为 \(0.35g=0.175\) mm。}
 \end{column}
 \end{columns}
-\note{各档均在同档网格规则下比较 $W$。35/7 与 25/5 的候选除名次靠前者外，还按四维坐标间距保留不同布局。专项复算固定的孔对中点为 $(2859.375,3709.375)$ mm。在 $g<20$ mm 时，尺寸场取原孔边尺寸场与 $0.35(g+\rho^2/(100\,\mathrm{mm}))$ 的较小值，$\rho$ 为到孔对中点的距离。图来自终选网格的真实单元连接关系。}
+\note{每档网格的两项尺寸依次是整体和常规孔边的目标边长。估算用于定搜索预算，粗算对应 \(50/10\) mm，细算对应 \(25/5\) mm。布局 A 单进程单线程复测，每档 3 次。独立 Gmsh/SciPy 程序用时中位数为 1.34 和 8.34 s，Range FEA 与 CHOLMOD 为 2.51 和 10.98 s。均统计新建网格、求解和提取峰值的全流程。逐次计时见 \texttt{coursework-beamer-part1-20261209} 下的 \texttt{timing-scipy.json} 与 \texttt{timing.json}。\par}
+
+\note{256 组 Sobol 点中有 248 组满足几何约束，另补 30 组。12 个极窄缝试样在粗网格出现非正雅可比。无孔解在 \(2000\le x\le4000\) mm 梁段的 \(\lvert\sigma_x\rvert\) 中位数，梁高中部为 0.212 MPa，顶、底各为 2.783 和 2.711 MPa，因此在 \(y=3700\) mm 附近构造初始布局。局部搜索中，布局 A 的右孔在缩步后向左移 75 mm，\(W\) 从 0.94594249 降至 0.94546029 mm，详见正式计算的 \texttt{results/steps.csv}。\par}
+
+\note{在 \(25/5\) mm 档领先布局的同一中点和连心线方向上，增加 \(g=0.01,0.5,1,3,5\) mm 的候选。缝部加密规则与分级记录见 \texttt{results/refinement\_trace.json}。贝叶斯优化可由高斯过程拟合已有实算结果，并用期望改进选择下一组孔位，方法见 \href{https://doi.org/10.1023/A:1008306431147}{Jones、Schonlau 与 Welch，1998}。}
 \end{frame}
 
 \begin{frame}{九组细算中，净距 0.5 mm 的孔位下挠最小}
 \begin{columns}[c,onlytextwidth]
-\begin{column}{.47\textwidth}
+\begin{column}{.55\textwidth}
   \centering
-  \includegraphics[width=\linewidth,height=.48\textheight,keepaspectratio]{opt-final-layout.pdf}\par
+  \includegraphics[width=\linewidth]{opt-curves.pdf}\par
   \smallskip
-  {\small\begin{tabular}{@{}lrr@{}}
-    \toprule
-    孔心（mm） & $x$ & $y$\\
-    \midrule
-    供水 & 2759.537 & 3700.299\\
-    回水 & 2959.213 & 3718.451\\
-    \bottomrule
-  \end{tabular}}
+  {\small 正式有限元结果提取的梁顶曲线与峰值区放大图。}
 \end{column}
-\begin{column}{.49\textwidth}
-  \Key{同档网格下的前三名}\par
-  \medskip
-  \begin{tabular}{@{}crr@{}}
-  \toprule
-  名次 & 净距 $g$（mm） & 最大下挠 $W$（mm）\\
-  \midrule
-  1 & \textbf{0.50} & \textbf{0.94593514}\\
-  2 & 1.00 & 0.94593756\\
-  3 & 0.01 & 0.94593878\\
-  \bottomrule
-  \end{tabular}\par
-  \bigskip
-  最终孔心距为 200.5 mm。前两名的 \(W\) 仅差 \(2.42\times10^{-6}\) mm，近邻方案的排序仍对网格精度敏感。
-\end{column}
-\end{columns}
-\note{左图两轴等比例。孔距按未舍入的坐标计算。报告的是九组有限候选在 20/4 mm 与相同狭缝加密规则下的数值最小值。原始孔心与排序见 Range FEA 复算的 results/finalists.csv。}
-\end{frame}
-
-\begin{frame}{无孔与终选双孔的梁顶下挠曲线}
-\begin{columns}[c,onlytextwidth]
-\begin{column}{.56\textwidth}
-  \centering
-  \includegraphics[width=\linewidth,height=.66\textheight,keepaspectratio]{opt-curves.pdf}
-\end{column}
-\begin{column}{.41\textwidth}
-  \Key{同档细网格的位移（mm）}\par
-  \medskip
-  {\small\setlength{\tabcolsep}{3.5pt}
+\begin{column}{.42\textwidth}
+  \Key{终选孔心（mm）}\par\smallskip
   \begin{tabular}{@{}lrr@{}}
   \toprule
-  评价量 & 无孔 & 双孔\\
+       & \(x\) & \(y\)\\
   \midrule
-  梁顶峰值 $W$   & 0.950541 & 0.945935\\
-  梁底跨中 $w_M$ & 0.934795 & 0.930521\\
+  供水 & \(2759.537\) & \(3700.299\)\\
+  回水 & \(2959.213\) & \(3718.451\)\\
+  \bottomrule
+  \end{tabular}\par
+  \medskip
+  \Key{同档细网格的向下位移（mm）}\par\smallskip
+  {\setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lrr@{}}
+  \toprule
+       & 无孔 & 双孔\\
+  \midrule
+  梁顶峰值 \(W\) & 0.950541 & 0.945935\\
+  梁底跨中 \(w_M\) & 0.934795 & 0.930521\\
   \bottomrule
   \end{tabular}}\par
-  \bigskip
-  梁顶最大下挠降低 \Key{0.485\%}。\par
+  \smallskip
+  \(W\) 降低 \Key{0.485\%}，\(w_M\) 降低 \Key{0.457\%}。\par
   \medskip
-  梁底 \(M=(3400,3300)\) mm 的下挠变化率为
-  \[
-    \eta=\frac{w_{M,1}-w_{M,0}}{w_{M,0}}=-0.457\% .
-  \]
+  前两名的 \(W\) 仅差 \(2.42\times 10^{-6}\) mm，排序仍对网格敏感。
 \end{column}
 \end{columns}
-\note{下挠统一以向下为正。图中 601 个位置用于绘制曲线，峰值由各二次边的端点及边内驻点确定。无孔与开孔的峰值横坐标分别为 3042.513 与 3036.449 mm。无孔和开孔的模型均计入对应自重，开孔去除的自重为 1.571 N。同网格下独立 SciPy 组装与 Range FEA 的双孔峰值绝对差约为 $2.03\times10^{-12}$ mm。}
+\note{\(M=(3400,3300)\) mm。两模型均采用 \(20/4\) mm 网格设置，双孔模型按同一窄缝规则加密，计入各自自重，开孔去除自重 1.571 N。曲线用 601 个位置绘制，峰值由二次边的端点和边内驻点确定。无孔、双孔的峰值横坐标分别为 3042.513 与 3036.449 mm。对比数据见正式复算的 \texttt{results/summary.json}、\texttt{comparison/top\_edge\_curves.csv}。\par}
+
+\note{孔心按三位小数显示。原始坐标、排名及其数值见 \texttt{results/finalists.csv}。前三名的净距为 0.5、1.0 和 0.01 mm，对应 \(W=0.94593514,\,0.94593756,\,0.94593878\) mm。终选是这九组有限候选在指定细网格规则下的最小值。两套程序的同网格峰值一致性见 \texttt{comparison/comparison.json}，这项一致性检验使用相同的几何网格。}
 \end{frame}
 \end{document}

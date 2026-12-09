@@ -1,0 +1,140 @@
+% !TeX program = xelatex
+\documentclass[main.tex]{subfiles}
+\begin{document}
+
+% Native GUI source: artifacts/control-workbench-20261209/native-entry/operator-latest/
+% 04-workbench-from-native-model.png, cropped to source identity, Setup and geometry.
+\begin{frame}{从 Range 模型选取作动杆与测量杆}
+  \Key{Model → Open…\quad 打开 antenna.rbm，再选 Physics → Control workbench…}
+  \begin{columns}[c,onlytextwidth]
+    \column{.43\textwidth}
+      \Shot[.53\textheight]{control-bind}{独立控制窗口绑定了当前文档的第 1 版。}
+    \column{.54\textwidth}
+      \Shot[.47\textheight]{control-geometry}{在网格上拾取杆或节点，标签显示对应的物理编号。}
+  \end{columns}
+  \small E257、E427 是压电推杆，E697、E832 测应变。敲击和位移观测都选外环 N5 的 $Z$ 向。\\
+  本入口已验证随包的固定臂根天线拓扑。后文的悬臂从独立的 Piezo control 入口配置。
+  \note{左图和右图同出原生导入的界面。主窗口选中 Clamped antenna，独立窗口的来源行显示 Range model、名称与 revision 1。计算从文档读取网格、材料、截面、点质量、索预张力及臂根约束。这个天线后端识别随包网格、小臂拓扑和六分量固定支承。可在支持的几何上修改材料、截面和预张力后从当前修订重开。下文的 120 秒演示从保存了同一原生模型与端口设置的 antenna-ringdown.rcontrol 工程重开。来源见 artifacts/control-workbench-20261209/native-entry/operator-latest 与 src/fea/examples/antenna-control/README.md。}
+\end{frame}
+
+% Qt widget captures: artifacts/coursework-beamer-20261210/control/antenna-{pushrod,controller}.png
+% Settings are read from src/fea/examples/antenna-control/antenna-ringdown.rcontrol.
+\begin{frame}{天线控制回路如何把应变变成作动力？}
+  \centering
+  \begin{tikzpicture}[
+    cbox/.style={draw=Navy,rounded corners=2pt,fill=Paleblue,minimum height=.63cm,
+      align=center,text=Ink,font=\small,inner xsep=5pt},
+    signal/.style={draw=Navy,line width=.65pt,-{Latex[length=1.7mm]}}]
+    \node[cbox] (plant) at (0,0) {天线有限元模型};
+    \node[cbox] (sensor) at (3.35,0) {两路杆件应变};
+    \node[cbox] (law) at (6.55,0) {模态观测与反馈};
+    \node[cbox] (rod) at (10.1,0) {限压驱动与推杆};
+    \draw[signal] (plant)--(sensor); \draw[signal] (sensor)--(law); \draw[signal] (law)--(rod);
+    \draw[signal] (rod.south)--++(0,-.38) -| (plant.south);
+    \node[fill=white,font=\scriptsize,text=Navy] at (5.1,-.7) {两端节点受到沿杆轴的反向力};
+  \end{tikzpicture}\par\smallskip
+  \begin{columns}[T,onlytextwidth]
+    \column{.46\textwidth}
+      \Key{Pushrod\quad 由电压产生轴向伸缩}\par\smallskip
+      \includegraphics[width=\linewidth,height=.32\textheight,keepaspectratio]{control-rod}\par\smallskip
+      \small 有源段长 60 mm，保留杆件的被动弯曲和扭转刚度。
+    \column{.50\textwidth}
+      \Key{Controller\quad 用含噪应变估计低频振动}\par\smallskip
+      \includegraphics[width=\linewidth,height=.45\textheight,keepaspectratio]{control-law}
+  \end{columns}
+  \note{上方框图按天线工作台的真实信号顺序绘制，两个设置区为打开便携工程后抓取的真实 Qt 控件。E697、E832 提供轴向应变；本工况采用模态观测器，反馈频带为 0.15 到 0.55 Hz，控制采样 10 ms。观察位移 N5 用于评价性能。天线还提供同位应变率反馈。压电推杆在电场下伸缩，向杆的两个端点施加等大反向的共线力。控制器请求经幅值、驱动上升时间和变化率限制后施加。数值和界面来源为 src/fea/examples/antenna-control/n5-ringdown.json、antenna-ringdown.rcontrol 以及 artifacts/coursework-beamer-20261210/control 的 Pushrod 与 Controller 分页。}
+\end{frame}
+
+% Built-in choices: artifacts/manual-gui-workflow-audit-20261107/screenshots/H-16-controller-choices.png.
+% Matching external Qt connection card: artifacts/coursework-beamer-20261210/control/piezo-external*.png.
+\begin{frame}{主程序的压电工作台可选择经典算法或外部控制器}
+  \Key{Physics → Piezo control → Controllers / state source}
+  \begin{columns}[c,onlytextwidth]
+    \column{.27\textwidth}
+      \Shot[.45\textheight]{control-choices}{控制器菜单}
+    \column{.68\textwidth}
+      \Key{external\quad 外部程序读取传感量，返回电极电压}\par\smallskip
+      \includegraphics[width=.77\linewidth,height=.25\textheight,keepaspectratio]{control-external}\par\smallskip
+      \includegraphics[width=.95\linewidth,height=.072\textheight,keepaspectratio]{control-handshake}\par\smallskip
+      \small 可启动标准输入输出子进程，也可连接本机 TCP。图中 Python 程序已完成握手与端口校验。悬臂响应的对照采用内置控制器。
+  \end{columns}
+  \small 内置选项包括速度反馈、PI、PD、PID、离散状态空间、LQR 与 MPC。\quad
+  天线工作台的 Controller 页另提供同位应变率反馈和模态观测器。
+  \note{本页切换至主程序的 Piezo control 面板。下拉菜单来自真实压电编辑器。右图重新打开 cantilever-MPC.rbm，在同一类面板选 external，配置随源码的 pure\_provider.py，经标准输入输出完成冻结和握手，初始控制状态 integral 为零。握手检验端口映射与单位，不推进动力响应。本页截图对应这次接口连接。协议为 range-external-io/1，控制器读选定测量、返回绝对电极电压；本机 FE 负责限幅和积分。末页的悬臂数值演示采用内置控制器。来源见 artifacts/coursework-beamer-20261210/control/piezo.log 以及 docs/rounds/2026-10-12-piezo-delivery/design/PIEZO\_EXTERNAL\_INTERFACES\_DESIGN.md 第八节。}
+\end{frame}
+
+% GUI capture and independent CSV run: artifacts/coursework-beamer-20261210/control/
+% antenna-load.png, antenna-csv.png, antenna-csv-run.png, csv-force-receipt.json.
+\begin{frame}{回到天线工作台，在 Load 页定义敲击或读入外力时程}
+  \begin{columns}[T,onlytextwidth]
+    \column{.48\textwidth}
+      \Key{内置半正弦敲击}\par\smallskip
+      \includegraphics[width=\linewidth,height=.42\textheight,keepaspectratio]{control-hammer}\par\smallskip
+      \small 在 $0.020\,\mathrm{s}$ 开始沿 $+Z$ 敲击 N5，持续 4 ms，冲量为 $0.01\,\mathrm{N\,s}$。
+    \column{.48\textwidth}
+      \Key{从文件读入三分量节点力}\par\smallskip
+      \includegraphics[width=\linewidth]{control-csv-mode}\par
+      \includegraphics[width=\linewidth]{control-csv}\par\smallskip
+      \includegraphics[width=\linewidth,height=.25\textheight,keepaspectratio]{control-csv-force}\par\smallskip
+      \small 三角脉冲在 22 ms 采到 5 N。虚线表示前一采样间隔的平均力。
+  \end{columns}
+  \note{左边是 120 秒天线工况的内置激励。右边在同一双杆工程的 Load 页选 Force history CSV，将随包 hammer.csv 装入输入框并点击 Run 做 0.10 秒短算；下方是实算示波器上的施加力。表的时间列以秒计；力可用单列沿指定方向，也可用全局三分量。样点间线性插值，表外置零。若由程序逐时给力，天线后端另有 Python force\_callback，传入秒、返回全局三分量牛顿。该回调接外力。来源为 src/fea/examples/antenna-control/hammer.csv 与 artifacts/coursework-beamer-20261210/control 的本次 Qt 截图和求解收据。}
+\end{frame}
+
+% Genuine concurrent view switch during the 120 s numerical job.
+% artifacts/control-workbench-20261209/full-120-final/control-live-node-and-strain.png.
+\begin{frame}{点击 Run 后，在计算途中切换测点}
+  \begin{columns}[c,onlytextwidth]
+    \column{.20\textwidth}
+      \Key{启动前}\par\smallskip
+      \includegraphics[width=\linewidth]{control-run}\par\medskip
+      \Key{计算中}\par\smallskip
+      \includegraphics[width=\linewidth]{control-live-status}\par\medskip
+      \small 可在 Scope 换测点、方向或通道。
+    \column{.77\textwidth}
+      \Shot[.60\textheight]{control-live}{上图切到 N19 沿 $(1,0,1)$ 的位移，下图切到 E832 的应变。}
+  \end{columns}
+  \small 开环和闭环从相同初态受同一敲击，均按全阶切线模型的 22,539 个自由度积分。\\
+  模态观测器根据测得的应变估计反馈状态。
+  \note{在上一页的 120 秒内置敲击配置上点 Run。右图为 full-120-final/control-live-node-and-strain.png 的 Scope 裁切；左图分别为启动前与运行中的按钮。这里截取的是计算正在推进的前 0.1 秒。输入方向会归一化，因此上图出现 (0.70711,0,0.70711)。观察位置的切换在现有历史上绘图，控制反馈仍读 E697、E832。Scope 的 Probe node 用来现场查看，Setup 的 Observation node 决定最终摘要中 N5 的性能指标。}
+\end{frame}
+
+% All metrics, the CSV and the plots refer to the same 120 s GUI run.
+% artifacts/control-workbench-20261209/full-120-final/control-{node-and-voltage.png,traces.csv,receipt.json}.
+\begin{frame}{压电推杆使 N5 的尾振峰峰值下降 79.82\%}
+  \begin{columns}[c,onlytextwidth]
+    \column{.67\textwidth}
+      \Shot[.56\textheight]{control-scope}{上图比较 N5 的 $Z$ 向位移，下图是 E257 实际施加的电压。}
+    \column{.30\textwidth}
+      \Key{N5 峰峰值（90–120 s）}\par\medskip
+      \begin{tabular}{@{}lr@{}}\toprule
+         开环 & 0.44322 mm\\
+         闭环 & 0.08944 mm\\\bottomrule
+      \end{tabular}\par\medskip
+      \small 两路峰值电压为 32.09、35.23 V，均在 $\pm 50$ V 限幅内。\par\medskip
+      \includegraphics[width=\linewidth,height=.085\textheight,keepaspectratio]{control-export}
+  \end{columns}
+  \small 同一工况下，前网面形误差的全程 RMS（0–120 s）由 0.01595 增至 0.32907 $\mu$m。\par\smallskip
+  \Key{Export traces} 导出 6001 个时刻的时程 CSV。\quad \Key{Export receipt} 导出工况与响应统计 JSON。
+  \note{来源为 artifacts/control-workbench-20261209/full-120-final 中的控制窗口、control-traces.csv 和 control-receipt.json。收据的 structural\_dofs 与 integrated\_dofs 都为 22539。开闭环共享预应力平衡点的全阶切线模型；降阶观测器只估计控制状态。实际冲量沿 Z 为 0.01 N·s。结构常规步长 5 ms，敲击阶段子步 1 ms，控制每 10 ms 更新，绘图 CSV 每 20 ms 输出。收据逐积分步取 90 到 120 秒的极值。开、闭环分别为 0.443221 和 0.089442 mm，细步长另算得 79.40\%。电压变化率上限为 1000 V/s，收据的限压、限速计数均为零。同一工况的前网面形误差时间 RMS 从 0.01595 增至 0.32907 微米，故演示结论限定在 N5 尾振。}
+\end{frame}
+
+% Actual Results UI: artifacts/coursework-planar-canvas-20261208/final-piezo-control-comparison.png.
+% Accepted full FE histories: artifacts/piezo-control-repair-20261112/native/{none,LQR,MPC}.csv.
+\begin{frame}{压电悬臂的末端位移如何随反馈改变？}
+  \Key{Results → Control comparison\quad 对齐无控、LQR 和 MPC 的时程}
+  \begin{columns}[c,onlytextwidth]
+    \column{.65\textwidth}
+      \Shot[.56\textheight]{inn-piezo-curves}{上图蓝、橙、绿线依次为无控、LQR、MPC 的末端位移。下图比较 MPC 请求与实际施加的电压。}
+    \column{.32\textwidth}
+      \Key{末端位移 RMS（mm）}\par
+      {\small $0.0002$–$0.332$ s，1660 个配对时刻}\par\smallskip
+      \begin{tabular}{@{}lr@{}}\toprule
+        无控 & 0.684757\\ LQR & 0.478869\\ MPC & 0.446974\\\bottomrule
+      \end{tabular}\par\medskip
+      \small 从首阶振型的 1 mm 末端振幅释放；根部贴片施加控制弯矩。
+  \end{columns}
+  \small 原生梁单元推进全阶响应，控制器使用首阶投影。电压限幅 $\pm100$ V，变化率限于 10 kV/s。
+  \note{这是独立于固定臂根天线的数值实验。梁长 1 m，由 4 个 BEAM1 单元离散，前 0.25 m 布置压电贴片。原生求解按 0.2 ms 推进，LQR 与 MPC 每 10 ms 接收全阶有限元状态的首阶投影并更新电压。三组结果在真实 Results 页面导入、对齐。表中三项 RMS 均使用 0.0002–0.332 s 的 1660 个配对样点，按同一口径 MPC 相对无控下降约 34.7\%。原生含初始点的作业基准为 0.684990、0.479354 和 0.447513 mm；MPC 有 442 个结构步受到变化率限制。来源为 artifacts/coursework-planar-canvas-20261208/final-piezo-control-comparison.png、artifacts/piezo-control-repair-20261112/native/verification.json 与三份时程。}
+\end{frame}
+\end{document}
