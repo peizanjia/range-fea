@@ -79,6 +79,8 @@
 
 [演示大纲](展示大纲.md)、[全稿入口](beamer/main.tex)与[第一部分的独立 TeX 入口](beamer/optimization.tex)随分支保存。第一部分从尾号 141 的荷载布置讲到九组孔位的复算排序，并给出无孔和开孔的梁顶位移曲线。本机另有[八页预览](../../../artifacts/coursework-beamer-part1-20261209/第一部分_穿梁双孔优化.pdf)与[含图源文件包](../../../artifacts/coursework-beamer-part1-20261209/第一部分_Beamer源文件.zip)。
 
+第 15 页的 [Agent 工具调用逻辑图](beamer/agent-loop.tex)可单独编译。图中的[三处柱脚修复演练](../../../artifacts/study-monitor-20261208/agent-repair/verification.json)使用真实 DeepSeek 接口，修复与复算由测试程序分别审阅并批准。
+
 在 Linux Release 构建（Ubuntu 26.04、Qt 6.10.2）上完成了下列专项复验。软件实现提交为 `af982a4`。
 
 | 验收项 | 结果和证据 |

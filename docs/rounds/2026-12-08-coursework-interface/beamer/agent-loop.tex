@@ -1,0 +1,62 @@
+% !TeX program = xelatex
+% Runtime: AgentTaskRunner::requestTurn, nextTool, authorizePending and finishTool.
+% Case: artifacts/study-monitor-20261208/agent-repair/verification.json.
+\documentclass[main.tex]{subfiles}
+\begin{document}
+\begin{frame}{Range FEA 的 Agent 如何调用工具}
+  \centering
+  \begin{tikzpicture}[
+    x=1cm,y=1cm,font=\small,text=Ink,
+    flow node/.style={draw=Navy,line width=.65pt,rounded corners=2pt,align=center,
+                 minimum height=.96cm,inner xsep=5pt,inner ysep=3pt},
+    operation/.style={flow node,text width=3.18cm},
+    path line/.style={draw=Navy,line width=.8pt,rounded corners=3pt},
+    arrow/.style={path line,-{Latex[length=2mm]}},
+    caption/.style={font=\footnotesize,inner sep=2pt,fill=white}
+  ]
+    \node[flow node] (user) at (.82,0) {\textbf{用户任务}\\[-1pt]{\footnotesize 目标与工况}};
+    \node[flow node,fill=Paleblue,text width=1.80cm] (model) at (3.52,0)
+      {\textbf{语言模型}\\[-1pt]{\footnotesize 选择下一步}};
+    \node[flow node,text width=2.10cm] (dispatch) at (7.52,0)
+      {\textbf{Range 程序}\\[-1pt]{\footnotesize 校验并分派}};
+    \node[operation] (read) at (11.74,.83)
+      {\textbf{只读查询}\\[-1pt]{\footnotesize 读取模型或作业状态}};
+    \node[operation] (write) at (11.74,-.83)
+      {\textbf{修改模型或启动求解}\\[-1pt]{\footnotesize 显示预览，获准后执行}};
+    \node[flow node,rounded corners=8pt,minimum height=.62cm] (answer) at (3.52,-1.62)
+      {\textbf{回答用户}};
+
+    \draw[arrow] (user) -- (model);
+    \draw[arrow] (model) -- node[above,font=\scriptsize,inner sep=1pt]{工具名与参数} (dispatch);
+    \draw[arrow] (model) -- node[caption,right]{直接作答} (answer);
+    \coordinate (fork) at (9.25,0);
+    \draw[path line] (dispatch.east) -- (fork);
+    \draw[arrow] (fork) |- (read.west);
+    \draw[arrow] (fork) |- (write.west);
+    \fill[Navy] (fork) circle (1.3pt);
+
+    \coordinate (join) at (14.10,.83);
+    \draw[path line] (read.east) -- (join);
+    \draw[path line] (write.east) -| (join);
+    \fill[Navy] (join) circle (1.3pt);
+    \draw[arrow,dashed] (join) -- (14.10,1.88) --
+      node[caption,above]{工具返回数据、作业编号或错误，写入对话}
+      (3.52,1.88) -- (model.north);
+  \end{tikzpicture}\par
+  \smallskip
+  \begin{block}{框架算例\quad 修复三处柱脚的固支约束}
+    按题设，\texttt{entity.boundary.set} 将柱脚组 \texttt{g:2} 的 51 个节点约束为
+    $u_x=u_y=u_z=0\,\mathrm{m}$。\\
+    测试程序分别批准约束修改和一次复算，原生求解器返回 \texttt{succeeded}。
+  \end{block}
+  \note{可从图的左侧开始讲。Range 每轮发送对话和可用工具的名称、用途、参数格式。
+    模型可以直接作答，也可以输出工具名与 JSON 参数。Range 的 C++/Qt 任务运行器
+    AgentTaskRunner 调用已登记的函数，把软件返回值和本次调用编号一起写回对话。
+    修改文档需要核对文档版本，获准的操作才能执行。图中虚线表示下一次模型调用。
+    用户可以停止任务，程序也限制调用次数。用 LangGraph 的术语，对话是状态，
+    模型与工具处理函数是节点，两类响应决定条件边。参见
+    \href{https://docs.langchain.com/oss/python/langgraph/quickstart}{LangGraph Quickstart}。
+    柱脚演练使用真实 DeepSeek 接口和原生求解器。测试程序给出三处固支的工程意图，
+    按预期参数分别批准修改和一次复算，并核对复算前其他输入均与预期一致。}
+\end{frame}
+\end{document}
