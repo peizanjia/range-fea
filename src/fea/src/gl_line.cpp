@@ -42,20 +42,20 @@ GLLine &GLLine::operator =(const GLLine &glLine)
 void GLLine::initialize()
 {
     // Save current settings
-    GL_SAFE_CALL(glGetBooleanv(GL_NORMALIZE, &this->normalizeEnabled));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetBooleanv(GL_NORMALIZE, &this->normalizeEnabled));
     this->lightingEnabled = GLStateCache::instance().getLighting();
-    GL_SAFE_CALL(glGetFloatv(GL_LINE_WIDTH, &this->lineWidth));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetFloatv(GL_LINE_WIDTH, &this->lineWidth));
     // Initialize environment
-    GL_SAFE_CALL(glDisable(GL_NORMALIZE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_NORMALIZE));
     GLStateCache::instance().disableLighting();
-    GL_SAFE_CALL(glLineWidth(this->width));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLineWidth(this->width));
 }
 
 void GLLine::finalize()
 {
-    GL_SAFE_CALL(this->normalizeEnabled ? glEnable(GL_NORMALIZE) :glDisable(GL_NORMALIZE));
+    GL_SAFE_CALL(this->normalizeEnabled ? GLFunctions::contextFunctions().glEnable(GL_NORMALIZE) :GLFunctions::contextFunctions().glDisable(GL_NORMALIZE));
     GLStateCache::instance().setLighting(this->lightingEnabled);
-    GL_SAFE_CALL(glLineWidth(this->lineWidth));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLineWidth(this->lineWidth));
 }
 
 void GLLine::draw()

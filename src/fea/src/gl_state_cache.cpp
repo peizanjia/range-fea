@@ -78,7 +78,7 @@ void GLStateCache::setLineSmooth(GLboolean enabled)
     if (this->lineSmooth != enabled)
     {
         this->lineSmooth = enabled;
-        GL_SAFE_CALL(enabled ? glEnable(GL_LINE_SMOOTH) : glDisable(GL_LINE_SMOOTH));
+        GL_SAFE_CALL(enabled ? GLFunctions::contextFunctions().glEnable(GL_LINE_SMOOTH) : GLFunctions::contextFunctions().glDisable(GL_LINE_SMOOTH));
     }
 }
 
@@ -87,7 +87,7 @@ void GLStateCache::setLighting(GLboolean enabled)
     if (this->lighting != enabled)
     {
         this->lighting = enabled;
-        GL_SAFE_CALL(enabled ? glEnable(GL_LIGHTING) : glDisable(GL_LIGHTING));
+        GL_SAFE_CALL(enabled ? GLFunctions::contextFunctions().glEnable(GL_LIGHTING) : GLFunctions::contextFunctions().glDisable(GL_LIGHTING));
     }
     // Keep the shader uniform in sync (mirrors setTexture1D() pattern).
     // Guard against VBO recording: per-element enable/disable should not corrupt
@@ -108,7 +108,7 @@ void GLStateCache::setNormalize(GLboolean enabled)
     if (this->normalize != enabled)
     {
         this->normalize = enabled;
-        GL_SAFE_CALL(enabled ? glEnable(GL_NORMALIZE) : glDisable(GL_NORMALIZE));
+        GL_SAFE_CALL(enabled ? GLFunctions::contextFunctions().glEnable(GL_NORMALIZE) : GLFunctions::contextFunctions().glDisable(GL_NORMALIZE));
     }
 }
 
@@ -117,7 +117,7 @@ void GLStateCache::setDepthTest(GLboolean enabled)
     if (this->depthTest != enabled)
     {
         this->depthTest = enabled;
-        GL_SAFE_CALL(enabled ? glEnable(GL_DEPTH_TEST) : glDisable(GL_DEPTH_TEST));
+        GL_SAFE_CALL(enabled ? GLFunctions::contextFunctions().glEnable(GL_DEPTH_TEST) : GLFunctions::contextFunctions().glDisable(GL_DEPTH_TEST));
     }
 }
 
@@ -126,7 +126,7 @@ void GLStateCache::setBlend(GLboolean enabled)
     if (this->blend != enabled)
     {
         this->blend = enabled;
-        GL_SAFE_CALL(enabled ? glEnable(GL_BLEND) : glDisable(GL_BLEND));
+        GL_SAFE_CALL(enabled ? GLFunctions::contextFunctions().glEnable(GL_BLEND) : GLFunctions::contextFunctions().glDisable(GL_BLEND));
     }
 }
 
@@ -135,7 +135,7 @@ void GLStateCache::setTexture1D(GLboolean enabled)
     if (this->texture1D != enabled)
     {
         this->texture1D = enabled;
-        GL_SAFE_CALL(enabled ? glEnable(GL_TEXTURE_1D) : glDisable(GL_TEXTURE_1D));
+        GL_SAFE_CALL(enabled ? GLFunctions::contextFunctions().glEnable(GL_TEXTURE_1D) : GLFunctions::contextFunctions().glDisable(GL_TEXTURE_1D));
     }
     if (this->shaderProgram)
     {
@@ -162,7 +162,7 @@ void GLStateCache::setTexture2D(GLboolean enabled)
     if (this->texture2D != enabled)
     {
         this->texture2D = enabled;
-        GL_SAFE_CALL(enabled ? glEnable(GL_TEXTURE_2D) : glDisable(GL_TEXTURE_2D));
+        GL_SAFE_CALL(enabled ? GLFunctions::contextFunctions().glEnable(GL_TEXTURE_2D) : GLFunctions::contextFunctions().glDisable(GL_TEXTURE_2D));
     }
 }
 
@@ -171,7 +171,7 @@ void GLStateCache::setCullFace(GLboolean enabled)
     if (this->cullFace != enabled)
     {
         this->cullFace = enabled;
-        GL_SAFE_CALL(enabled ? glEnable(GL_CULL_FACE) : glDisable(GL_CULL_FACE));
+        GL_SAFE_CALL(enabled ? GLFunctions::contextFunctions().glEnable(GL_CULL_FACE) : GLFunctions::contextFunctions().glDisable(GL_CULL_FACE));
     }
 }
 
@@ -180,7 +180,7 @@ void GLStateCache::setCullFaceMode(GLenum mode)
     if (this->cullFaceMode != mode)
     {
         this->cullFaceMode = mode;
-        GL_SAFE_CALL(glCullFace(mode));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glCullFace(mode));
     }
 }
 
@@ -189,7 +189,7 @@ void GLStateCache::setPointSize(GLfloat size)
     if (this->pointSize != size)
     {
         this->pointSize = size;
-        GL_SAFE_CALL(glPointSize(size));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glPointSize(size));
     }
 }
 
@@ -198,7 +198,7 @@ void GLStateCache::setLineWidth(GLfloat width)
     if (this->lineWidth != width)
     {
         this->lineWidth = width;
-        GL_SAFE_CALL(glLineWidth(width));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glLineWidth(width));
     }
 }
 

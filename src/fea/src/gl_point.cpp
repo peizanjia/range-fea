@@ -39,16 +39,16 @@ GLPoint &GLPoint::operator =(const GLPoint &glPoint)
 void GLPoint::initialize()
 {
     // Save current settings
-    GL_SAFE_CALL(glGetFloatv(GL_POINT_SIZE, &this->prevPointSize));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetFloatv(GL_POINT_SIZE, &this->prevPointSize));
     this->lightingEnabled = GLStateCache::instance().getLighting();
     // Initialize environment
-    GL_SAFE_CALL(glPointSize(this->pointSize));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glPointSize(this->pointSize));
     GLStateCache::instance().disableLighting();
 }
 
 void GLPoint::finalize()
 {
-    GL_SAFE_CALL(glPointSize(this->prevPointSize));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glPointSize(this->prevPointSize));
 
     GLStateCache::instance().setLighting(this->lightingEnabled);
 }

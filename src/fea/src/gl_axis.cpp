@@ -61,33 +61,33 @@ void GLAxis::setSize(float size)
 void GLAxis::initialize()
 {
     // Save current settings
-    GL_SAFE_CALL(glGetBooleanv(GL_DEPTH_TEST, &this->depthTestEnabled));
-    GL_SAFE_CALL(glGetBooleanv(GL_LINE_SMOOTH, &this->lineSmoothEnabled));
-    GL_SAFE_CALL(glGetIntegerv(GL_LINE_SMOOTH_HINT, &this->lineSmoothHint));
-    GL_SAFE_CALL(glGetBooleanv(GL_NORMALIZE, &this->normalizeEnabled));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetBooleanv(GL_DEPTH_TEST, &this->depthTestEnabled));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetBooleanv(GL_LINE_SMOOTH, &this->lineSmoothEnabled));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetIntegerv(GL_LINE_SMOOTH_HINT, &this->lineSmoothHint));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetBooleanv(GL_NORMALIZE, &this->normalizeEnabled));
     this->lightingEnabled = GLStateCache::instance().getLighting();
-    GL_SAFE_CALL(glGetFloatv(GL_LINE_WIDTH, &this->lineWidth));
-    GL_SAFE_CALL(glGetBooleanv(GL_CULL_FACE, &this->cullFaceEnabled));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetFloatv(GL_LINE_WIDTH, &this->lineWidth));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetBooleanv(GL_CULL_FACE, &this->cullFaceEnabled));
     // Initialize environment
-    GL_SAFE_CALL(glEnable(GL_DEPTH_TEST));
-    GL_SAFE_CALL(glEnable(GL_LINE_SMOOTH));
-    GL_SAFE_CALL(glHint(GL_LINE_SMOOTH_HINT, GL_DONT_CARE));
-    GL_SAFE_CALL(glEnable(GL_NORMALIZE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_DEPTH_TEST));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_LINE_SMOOTH));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glHint(GL_LINE_SMOOTH_HINT, GL_DONT_CARE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_NORMALIZE));
     GLStateCache::instance().disableLighting();
-    GL_SAFE_CALL(glDisable(GL_CULL_FACE));
-    GL_SAFE_CALL(glLineWidth(1.0f));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_CULL_FACE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLineWidth(1.0f));
 }
 
 void GLAxis::finalize()
 {
     // Restore previous environment
-    GL_SAFE_CALL(this->depthTestEnabled ? glEnable(GL_DEPTH_TEST) : glDisable(GL_DEPTH_TEST));
-    GL_SAFE_CALL(this->lineSmoothEnabled ? glEnable(GL_LINE_SMOOTH) : glDisable(GL_LINE_SMOOTH));
-    GL_SAFE_CALL(this->normalizeEnabled ? glEnable(GL_NORMALIZE) :glDisable(GL_NORMALIZE));
+    GL_SAFE_CALL(this->depthTestEnabled ? GLFunctions::contextFunctions().glEnable(GL_DEPTH_TEST) : GLFunctions::contextFunctions().glDisable(GL_DEPTH_TEST));
+    GL_SAFE_CALL(this->lineSmoothEnabled ? GLFunctions::contextFunctions().glEnable(GL_LINE_SMOOTH) : GLFunctions::contextFunctions().glDisable(GL_LINE_SMOOTH));
+    GL_SAFE_CALL(this->normalizeEnabled ? GLFunctions::contextFunctions().glEnable(GL_NORMALIZE) :GLFunctions::contextFunctions().glDisable(GL_NORMALIZE));
     GLStateCache::instance().setLighting(this->lightingEnabled);
-    GL_SAFE_CALL(this->cullFaceEnabled ? glEnable(GL_CULL_FACE) : glDisable(GL_CULL_FACE));
-    GL_SAFE_CALL(glLineWidth(this->lineWidth));
-    GL_SAFE_CALL(glHint(GL_LINE_SMOOTH_HINT, GLenum(this->lineSmoothHint)));
+    GL_SAFE_CALL(this->cullFaceEnabled ? GLFunctions::contextFunctions().glEnable(GL_CULL_FACE) : GLFunctions::contextFunctions().glDisable(GL_CULL_FACE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLineWidth(this->lineWidth));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glHint(GL_LINE_SMOOTH_HINT, GLenum(this->lineSmoothHint)));
 //    glBlendFunc(GL_SRC_ALPHA, this->bendAlphaFunc);
 }
 
@@ -117,12 +117,12 @@ void GLAxis::draw()
             this->getGLWidget()->renderText(0.0,0.0,double(axisScale),QString("Z") + postFix);
 
             GLboolean stipple;
-            GL_SAFE_CALL(glGetBooleanv(GL_LINE_STIPPLE,&stipple));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glGetBooleanv(GL_LINE_STIPPLE,&stipple));
 
-            GL_SAFE_CALL(glPushAttrib(GL_ENABLE_BIT));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glPushAttrib(GL_ENABLE_BIT));
 
-            GL_SAFE_CALL(glLineStipple(6, 0xAAAA));
-            GL_SAFE_CALL(glEnable(GL_LINE_STIPPLE));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glLineStipple(6, 0xAAAA));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_LINE_STIPPLE));
 
             GLFunctions::begin(GL_LINES);
 
@@ -155,11 +155,11 @@ void GLAxis::draw()
 
             GLFunctions::end();
 
-            GL_SAFE_CALL(glPopAttrib());
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glPopAttrib());
 
             if (!stipple)
             {
-                GL_SAFE_CALL(glDisable(GL_LINE_STIPPLE));
+                GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_LINE_STIPPLE));
             }
             break;
         }

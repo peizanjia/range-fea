@@ -44,20 +44,20 @@ GLArrow &GLArrow::operator =(const GLArrow &glArrow)
 void GLArrow::initialize()
 {
     // Save current settings
-    GL_SAFE_CALL(glGetBooleanv(GL_NORMALIZE, &this->normalizeEnabled));
-    GL_SAFE_CALL(glGetFloatv(GL_LINE_WIDTH, &this->lineWidth));
-    GL_SAFE_CALL(glGetBooleanv(GL_CULL_FACE, &this->cullFaceEnabled));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetBooleanv(GL_NORMALIZE, &this->normalizeEnabled));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetFloatv(GL_LINE_WIDTH, &this->lineWidth));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetBooleanv(GL_CULL_FACE, &this->cullFaceEnabled));
     // Initialize environment
-    GL_SAFE_CALL(glEnable(GL_NORMALIZE));
-    GL_SAFE_CALL(glDisable(GL_CULL_FACE));
-    GL_SAFE_CALL(glLineWidth(1.0f));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_NORMALIZE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_CULL_FACE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLineWidth(1.0f));
 }
 
 void GLArrow::finalize()
 {
-    this->normalizeEnabled ? glEnable(GL_NORMALIZE) :glDisable(GL_NORMALIZE);
-    this->cullFaceEnabled ? glEnable(GL_CULL_FACE) : glDisable(GL_CULL_FACE);
-    GL_SAFE_CALL(glLineWidth(this->lineWidth));
+    this->normalizeEnabled ? GLFunctions::contextFunctions().glEnable(GL_NORMALIZE) :GLFunctions::contextFunctions().glDisable(GL_NORMALIZE);
+    this->cullFaceEnabled ? GLFunctions::contextFunctions().glEnable(GL_CULL_FACE) : GLFunctions::contextFunctions().glDisable(GL_CULL_FACE);
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLineWidth(this->lineWidth));
 }
 
 void GLArrow::draw()

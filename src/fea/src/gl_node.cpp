@@ -37,16 +37,16 @@ void GLNode::_init(const GLNode *pGlNode)
 void GLNode::initialize()
 {
     this->lightingEnabled = GLStateCache::instance().getLighting();
-    GL_SAFE_CALL(glGetFloatv(GL_POINT_SIZE, &this->pointSize));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetFloatv(GL_POINT_SIZE, &this->pointSize));
 
     GLStateCache::instance().disableLighting();
-    GL_SAFE_CALL(glPointSize(10.0f));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glPointSize(10.0f));
 }
 
 void GLNode::finalize()
 {
     GLStateCache::instance().setLighting(this->lightingEnabled);
-    GL_SAFE_CALL(glPointSize(this->pointSize));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glPointSize(this->pointSize));
 }
 
 void GLNode::draw()

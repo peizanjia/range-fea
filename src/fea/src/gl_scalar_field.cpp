@@ -80,10 +80,10 @@ void GLScalarField::initialize()
     }
 
     this->lightingEnabled = GLStateCache::instance().getLighting();
-    GL_SAFE_CALL(glGetBooleanv(GL_NORMALIZE, &this->normalize));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetBooleanv(GL_NORMALIZE, &this->normalize));
 
     GLStateCache::instance().disableLighting();
-    GL_SAFE_CALL(glDisable(GL_NORMALIZE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_NORMALIZE));
 }
 
 void GLScalarField::finalize()
@@ -94,7 +94,7 @@ void GLScalarField::finalize()
     }
 
     GLStateCache::instance().setLighting(this->lightingEnabled);
-    GL_SAFE_CALL(this->normalize ? glEnable(GL_NORMALIZE) : glDisable(GL_NORMALIZE));
+    GL_SAFE_CALL(this->normalize ? GLFunctions::contextFunctions().glEnable(GL_NORMALIZE) : GLFunctions::contextFunctions().glDisable(GL_NORMALIZE));
 }
 
 void GLScalarField::draw()

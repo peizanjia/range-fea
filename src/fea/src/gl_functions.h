@@ -6,6 +6,7 @@
 #endif
 
 #include <QOpenGLFunctions>
+#include <QOpenGLFunctions_1_1>
 
 class GLVertexBuffer;
 
@@ -13,6 +14,11 @@ class GLVertexBuffer;
 
 namespace GLFunctions
 {
+    //! Whether the current context supports the viewport's compatibility renderer.
+    bool hasCompatibilityFunctions();
+
+    //! OpenGL 1.1 entry points for the current Qt rendering context.
+    QOpenGLFunctions_1_1 &contextFunctions();
 
     //! Wrapper for glBegin().
     void begin(GLenum  mode);

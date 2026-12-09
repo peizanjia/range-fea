@@ -123,8 +123,8 @@ void GLSimplexTetrahedra::drawNormal(bool useTexture)
 
     GLboolean cullState;
 
-    GL_SAFE_CALL(glGetBooleanv(GL_CULL_FACE,&cullState));
-    GL_SAFE_CALL(glDisable(GL_CULL_FACE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetBooleanv(GL_CULL_FACE,&cullState));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_CULL_FACE));
 
     GLFunctions::begin(GL_TRIANGLES);
     // 021
@@ -178,7 +178,7 @@ void GLSimplexTetrahedra::drawNormal(bool useTexture)
         GLStateCache::instance().disableTexture1D();
     }
 
-    GL_SAFE_CALL(cullState ? glEnable(GL_CULL_FACE) : glDisable(GL_CULL_FACE));
+    GL_SAFE_CALL(cullState ? GLFunctions::contextFunctions().glEnable(GL_CULL_FACE) : GLFunctions::contextFunctions().glDisable(GL_CULL_FACE));
 }
 
 void GLSimplexTetrahedra::drawWired(bool useTexture)

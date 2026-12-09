@@ -127,12 +127,12 @@ void GLGrid::draw()
     {
         if (n % 10 != 0 && (n+1)*sdt + this->gMin < this->gMax)
         {
-            GL_SAFE_CALL(glGetBooleanv(GL_LINE_STIPPLE,&stipple));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glGetBooleanv(GL_LINE_STIPPLE,&stipple));
 
-            GL_SAFE_CALL(glPushAttrib(GL_ENABLE_BIT));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glPushAttrib(GL_ENABLE_BIT));
 
-            GL_SAFE_CALL(glLineStipple(6, 0xAAAA));
-            GL_SAFE_CALL(glEnable(GL_LINE_STIPPLE));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glLineStipple(6, 0xAAAA));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_LINE_STIPPLE));
         }
 
         // X - Y
@@ -150,11 +150,11 @@ void GLGrid::draw()
 
         if (n % 10 != 0 && (n+1)*sdt + this->gMin < this->gMax)
         {
-            GL_SAFE_CALL(glPopAttrib());
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glPopAttrib());
 
             if (!stipple)
             {
-                GL_SAFE_CALL(glDisable(GL_LINE_STIPPLE));
+                GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_LINE_STIPPLE));
             }
         }
 

@@ -1,5 +1,6 @@
 #include <QOpenGLContext>
 #include <QOpenGLExtraFunctions>
+#include <QOpenGLVersionFunctionsFactory>
 
 #include "gl_functions.h"
 #include "gl_vertex_buffer.h"
@@ -12,14 +13,26 @@ static bool insideBeginEnd = false;
 static GLVertexBuffer *currentVBO = nullptr;
 static bool vboRecordingMode = false;
 
+bool GLFunctions::hasCompatibilityFunctions()
+{
+    return QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_1_1>() != nullptr;
+}
+
+QOpenGLFunctions_1_1 &GLFunctions::contextFunctions()
+{
+    // Qt can choose its bundled software implementation instead of the system OpenGL DLL.
+    return *QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_1_1>();
+}
+
 void GLFunctions::printError(const char *command, const char *file, unsigned int line)
 {
-    if (insideBeginEnd)
+    auto *context = QOpenGLContext::currentContext();
+    if (!context || insideBeginEnd)
     {
         return;
     }
 
-    GLenum glErrorNum = glGetError();
+    GLenum glErrorNum = context->functions()->glGetError();
 
     QString errorMessage;
 
@@ -87,7 +100,7 @@ void GLFunctions::begin(GLenum mode)
     }
     else
     {
-        glBegin(mode);
+        GLFunctions::contextFunctions().glBegin(mode);
     }
 }
 
@@ -99,7 +112,7 @@ void GLFunctions::end()
     }
     else
     {
-        glEnd();
+        GLFunctions::contextFunctions().glEnd();
     }
     insideBeginEnd = false;
 }
@@ -112,7 +125,7 @@ void GLFunctions::normal3f(GLfloat x, GLfloat y, GLfloat z)
     }
     else
     {
-        glNormal3f(x, y, z);
+        GLFunctions::contextFunctions().glNormal3f(x, y, z);
     }
 }
 
@@ -129,7 +142,7 @@ void GLFunctions::vertex3f(GLfloat x, GLfloat y, GLfloat z)
     }
     else
     {
-        glVertex3f(x, y, z);
+        GLFunctions::contextFunctions().glVertex3f(x, y, z);
     }
 }
 
@@ -146,7 +159,7 @@ void GLFunctions::color4ub(GLubyte r, GLubyte g, GLubyte b, GLubyte a)
     }
     else
     {
-        glColor4ub(r, g, b, a);
+        GLFunctions::contextFunctions().glColor4ub(r, g, b, a);
         // Generic attribute 2 (aColor) is not fed by glColor4ub, so set it explicitly
         // so immediate-mode geometry drawn while a shader is active gets the right colour.
         QOpenGLContext::currentContext()->functions()->glVertexAttrib4f(2, r/255.0f, g/255.0f, b/255.0f, a/255.0f);
@@ -161,7 +174,7 @@ void GLFunctions::texCoord1f(GLfloat t)
     }
     else
     {
-        glTexCoord1f(t);
+        GLFunctions::contextFunctions().glTexCoord1f(t);
         // Generic attribute 3 (aTexCoord) mirrors the above for the same reason.
         QOpenGLContext::currentContext()->functions()->glVertexAttrib1f(3, t);
     }

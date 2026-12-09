@@ -232,8 +232,8 @@ void GLVertexBuffer::render() const
 
     // Enable polygon offset for filled primitives so that overlaid edge lines
     // (recorded after the faces) always pass the depth test with GL_LEQUAL.
-    GL_SAFE_CALL(glEnable(GL_POLYGON_OFFSET_FILL));
-    GL_SAFE_CALL(glPolygonOffset(1.0f, 1.0f));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_POLYGON_OFFSET_FILL));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glPolygonOffset(1.0f, 1.0f));
 
     for (const Batch &batch : this->batches)
     {
@@ -244,19 +244,19 @@ void GLVertexBuffer::render() const
         if (isLinePrimitive)
         {
             // Non-fill primitive: disable offset so lines/points sit in front.
-            GL_SAFE_CALL(glDisable(GL_POLYGON_OFFSET_FILL));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_POLYGON_OFFSET_FILL));
         }
         else
         {
-            GL_SAFE_CALL(glEnable(GL_POLYGON_OFFSET_FILL));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_POLYGON_OFFSET_FILL));
         }
         GLStateCache::instance().setLighting(isLinePrimitive ? GL_FALSE : GL_TRUE);
-        glDrawArrays(batch.primitiveType, batch.start, batch.count);
+        GLFunctions::contextFunctions().glDrawArrays(batch.primitiveType, batch.start, batch.count);
     }
     // Restore default lighting state for subsequent VBO renders.
     GLStateCache::instance().setLighting(GL_TRUE);
 
-    GL_SAFE_CALL(glDisable(GL_POLYGON_OFFSET_FILL));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_POLYGON_OFFSET_FILL));
 
     if (interpolate)
     {

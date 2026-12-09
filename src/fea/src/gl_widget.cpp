@@ -117,6 +117,9 @@ GLWidget::GLWidget(uint modelID, QWidget *parent)
     this->setAutoFillBackground(false);
 
     QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+    format.setRenderableType(QSurfaceFormat::OpenGL);
+    format.setVersion(2, 1);
+    format.setProfile(QSurfaceFormat::NoProfile);
     this->setFormat(format);
 
     QString displayPropertiesFileName(Application::instance()->getSession()->getModel(this->modelID).buildDataFileName(RGLDisplayProperties::getDefaultFileExtension(true)));
@@ -344,12 +347,17 @@ void GLWidget::setPlanarResultView(bool active, bool revealHidden)
 
 void GLWidget::initializeGL()
 {
+    if (!GLFunctions::hasCompatibilityFunctions())
+    {
+        RLogger::warning("The OpenGL context does not support the viewport's compatibility renderer.\n");
+        return;
+    }
     R_LOG_TRACE_IN;
     this->resetView(planarResultView ? 0.0 : -35.0, 0.0, planarResultView ? 0.0 : -158.0);
 
-    RLogger::info("GL_VERSION  : %s\n", glGetString(GL_VERSION));
-    RLogger::info("GL_RENDERER : %s\n", glGetString(GL_RENDERER));
-    RLogger::info("GL_SHADING_LANGUAGE_VERSION: %s\n", glGetString(GL_SHADING_LANGUAGE_VERSION));
+    RLogger::info("GL_VERSION  : %s\n", GLFunctions::contextFunctions().glGetString(GL_VERSION));
+    RLogger::info("GL_RENDERER : %s\n", GLFunctions::contextFunctions().glGetString(GL_RENDERER));
+    RLogger::info("GL_SHADING_LANGUAGE_VERSION: %s\n", GLFunctions::contextFunctions().glGetString(GL_SHADING_LANGUAGE_VERSION));
 
     // Load GLSL shader programs from Qt resources (require an active GL context).
     static const char *kMainVertPath = ":/shaders/main.vert";
@@ -381,34 +389,36 @@ void GLWidget::initializeGL()
 
 void GLWidget::resizeGL(int width, int height)
 {
+    if (!GLFunctions::hasCompatibilityFunctions()) return;
     R_LOG_TRACE_IN;
-    GL_SAFE_CALL(glViewport(0, 0, GLsizei(width*this->desktopDevicePixelRatio), GLsizei(height*this->desktopDevicePixelRatio)));
-    GL_SAFE_CALL(glMatrixMode(GL_PROJECTION));
-    GL_SAFE_CALL(glLoadIdentity());
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glViewport(0, 0, GLsizei(width*this->desktopDevicePixelRatio), GLsizei(height*this->desktopDevicePixelRatio)));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glMatrixMode(GL_PROJECTION));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLoadIdentity());
 
     GLdouble winRatio = GLdouble(height)/GLdouble(width);
     GLdouble winScale = this->calculateViewDepth();
 
-    GL_SAFE_CALL(glOrtho(-1.0, 1.0, -winRatio, winRatio, -winScale, winScale));
-    GL_SAFE_CALL(glMatrixMode(GL_MODELVIEW));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glOrtho(-1.0, 1.0, -winRatio, winRatio, -winScale, winScale));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glMatrixMode(GL_MODELVIEW));
     R_LOG_TRACE_OUT;
 }
 
 void GLWidget::paintGL()
 {
+    if (!GLFunctions::hasCompatibilityFunctions()) return;
     R_LOG_TRACE_IN;
     this->qglClearColor(this->displayProperties.getBgColor());
 
-    GL_SAFE_CALL(glPushMatrix());
-    GL_SAFE_CALL(glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glPushMatrix());
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
 
     // Set common GL state once per frame (reduces redundant state changes)
-    GL_SAFE_CALL(glEnable(GL_DEPTH_TEST));
-    GL_SAFE_CALL(glShadeModel(GL_SMOOTH));
-    GL_SAFE_CALL(glEnable(GL_MULTISAMPLE));
-    GL_SAFE_CALL(glDepthFunc(GL_LEQUAL));
-    GL_SAFE_CALL(glEnable(GL_BLEND));
-    GL_SAFE_CALL(glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_DEPTH_TEST));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glShadeModel(GL_SMOOTH));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_MULTISAMPLE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glDepthFunc(GL_LEQUAL));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_BLEND));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA));
 
     // Initialize state cache once per frame (reads current GL state)
     GLStateCache::instance().initialize();
@@ -420,8 +430,8 @@ void GLWidget::paintGL()
 
     this->drawModel();
 
-    GL_SAFE_CALL(glPopMatrix());
-    GL_SAFE_CALL(glFlush());
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glPopMatrix());
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glFlush());
 
     QPainter painter(this);
 
@@ -463,31 +473,31 @@ void GLWidget::drawBackgroundGradient()
     R_LOG_TRACE_IN;
 
     // MAIN VIEWPORT
-    GL_SAFE_CALL(glViewport(0, 0, GLsizei(this->width()*this->desktopDevicePixelRatio), GLsizei(this->height()*this->desktopDevicePixelRatio)));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glViewport(0, 0, GLsizei(this->width()*this->desktopDevicePixelRatio), GLsizei(this->height()*this->desktopDevicePixelRatio)));
 
-    GL_SAFE_CALL(glMatrixMode(GL_PROJECTION));
-    GL_SAFE_CALL(glLoadIdentity());
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glMatrixMode(GL_PROJECTION));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLoadIdentity());
 
-    GL_SAFE_CALL(glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0));
 
-    GL_SAFE_CALL(glMatrixMode(GL_MODELVIEW));
-    GL_SAFE_CALL(glLoadIdentity());
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glMatrixMode(GL_MODELVIEW));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLoadIdentity());
 
-    GL_SAFE_CALL(glClear(GL_DEPTH_BUFFER_BIT));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glClear(GL_DEPTH_BUFFER_BIT));
 
-    GL_SAFE_CALL(glDisable(GL_LIGHTING));
-    GL_SAFE_CALL(glEnable(GL_LINE_SMOOTH));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_LIGHTING));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_LINE_SMOOTH));
     // Note: GL_BLEND, glBlendFunc, glShadeModel, glDepthFunc already set in paintGL()
 
     GLFunctions::begin(GL_TRIANGLE_FAN);
 
     this->qglColor(QColor(255,255,255,0));
-    GL_SAFE_CALL(glVertex3d( 1.0,  0.3, 0.0));
-    GL_SAFE_CALL(glVertex3d(-1.0,  0.3, 0.0));
-    GL_SAFE_CALL(glColor4f(1.0f,1.0f,1.0f,0.4f));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glVertex3d( 1.0,  0.3, 0.0));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glVertex3d(-1.0,  0.3, 0.0));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glColor4f(1.0f,1.0f,1.0f,0.4f));
     this->qglColor(QColor(255,255,255,100));
-    GL_SAFE_CALL(glVertex3d(-1.0, -1.0, 0.0));
-    GL_SAFE_CALL(glVertex3d( 1.0, -1.0, 0.0));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glVertex3d(-1.0, -1.0, 0.0));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glVertex3d( 1.0, -1.0, 0.0));
 
     GLFunctions::end();
     R_LOG_TRACE_OUT;
@@ -497,15 +507,15 @@ void GLWidget::drawModel()
 {
     R_LOG_TRACE_IN;
     // MAIN VIEWPORT
-    GL_SAFE_CALL(glViewport(0, 0, GLsizei(this->width()*this->desktopDevicePixelRatio), GLsizei(this->height()*this->desktopDevicePixelRatio)));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glViewport(0, 0, GLsizei(this->width()*this->desktopDevicePixelRatio), GLsizei(this->height()*this->desktopDevicePixelRatio)));
 
-    GL_SAFE_CALL(glMatrixMode(GL_PROJECTION));
-    GL_SAFE_CALL(glLoadIdentity());
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glMatrixMode(GL_PROJECTION));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLoadIdentity());
 
     GLdouble winRatio = GLdouble(this->height())/GLdouble(this->width());
     GLdouble winScale = this->calculateViewDepth();
 
-    GL_SAFE_CALL(glOrtho(-1.0, 1.0, -winRatio, winRatio, -winScale, winScale));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glOrtho(-1.0, 1.0, -winRatio, winRatio, -winScale, winScale));
 
     // Cache the projection matrix CPU-side (same parameters as glOrtho above).
     {
@@ -514,13 +524,13 @@ void GLWidget::drawModel()
         matrixToGL(pm, this->projMatrix);
     }
 
-    GL_SAFE_CALL(glMatrixMode(GL_MODELVIEW));
-    GL_SAFE_CALL(glLoadIdentity());
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glMatrixMode(GL_MODELVIEW));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLoadIdentity());
 
-    GL_SAFE_CALL(glClear(GL_DEPTH_BUFFER_BIT));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glClear(GL_DEPTH_BUFFER_BIT));
 
     // Only update lights when they change (cached lighting setup)
-    GL_SAFE_CALL(glEnable(GL_LIGHTING));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_LIGHTING));
     if (this->lightsNeedUpdate || this->cachedNLights != this->displayProperties.getNLights())
     {
         RLogger::trace("Updating lights\n");
@@ -529,17 +539,17 @@ void GLWidget::drawModel()
         {
             for (uint i=0;i<8;i++)
             {
-                GL_SAFE_CALL(glDisable(GL_LIGHT0 + i));
+                GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_LIGHT0 + i));
             }
         }
         for (uint i=0;i<this->displayProperties.getNLights();i++)
         {
             this->showLight(this->displayProperties.getLight(i));
         }
-        GL_SAFE_CALL(glLightModelf(GL_LIGHT_MODEL_TWO_SIDE, 1.0));
-        GL_SAFE_CALL(glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE));
-        GL_SAFE_CALL(glEnable(GL_COLOR_MATERIAL));
-        GL_SAFE_CALL(glMaterialf(GL_FRONT, GL_SHININESS, 1.0));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glLightModelf(GL_LIGHT_MODEL_TWO_SIDE, 1.0));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_COLOR_MATERIAL));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glMaterialf(GL_FRONT, GL_SHININESS, 1.0));
         this->cachedNLights = this->displayProperties.getNLights();
         this->lightsNeedUpdate = false;
     }
@@ -556,16 +566,16 @@ void GLWidget::drawModel()
             0.0, 0.0, -1.0,
             -GLdouble(this->scale) + 2.0 * this->clippingPlaneDistance * GLdouble(this->scale)
         };
-        GL_SAFE_CALL(glClipPlane(GL_CLIP_PLANE0, clippingPlane));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glClipPlane(GL_CLIP_PLANE0, clippingPlane));
     }
     // Upload the updated accumulated matrix directly — no glMultMatrixd+glGetDoublev.
-    GL_SAFE_CALL(glLoadMatrixd(this->gMatrix));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLoadMatrixd(this->gMatrix));
 
     // Note: GL_BLEND, glBlendFunc, glShadeModel already set in paintGL()
 
-    GL_SAFE_CALL(glHint(GL_POINT_SMOOTH_HINT,GL_DONT_CARE));
-    GL_SAFE_CALL(glHint(GL_LINE_SMOOTH_HINT,GL_DONT_CARE));
-    GL_SAFE_CALL(glHint(GL_POLYGON_SMOOTH_HINT,GL_FASTEST));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glHint(GL_POINT_SMOOTH_HINT,GL_DONT_CARE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glHint(GL_LINE_SMOOTH_HINT,GL_DONT_CARE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glHint(GL_POLYGON_SMOOTH_HINT,GL_FASTEST));
 
     if (this->displayProperties.getDrawGlobalAxis())
     {
@@ -590,22 +600,22 @@ void GLWidget::drawModel()
         gRotationSphere.paint();
     }
 
-    GL_SAFE_CALL(glEnable(GL_DEPTH_TEST));
-    GL_SAFE_CALL(glEnable(GL_NORMALIZE));
-    GL_SAFE_CALL(glEnable(GL_POINT_SMOOTH));
-    GL_SAFE_CALL(glEnable(GL_LINE_SMOOTH));
-    GL_SAFE_CALL(glDisable(GL_POLYGON_SMOOTH));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_DEPTH_TEST));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_NORMALIZE));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_POINT_SMOOTH));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_LINE_SMOOTH));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_POLYGON_SMOOTH));
 
     // Set default point/line sizes for entity rendering (avoids per-entity state queries)
-    GL_SAFE_CALL(glPointSize(10.0f));
-    GL_SAFE_CALL(glLineWidth(1.0f));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glPointSize(10.0f));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLineWidth(1.0f));
 
     // Apply model scale
-    GL_SAFE_CALL(glScaled(GLdouble(this->mscale),GLdouble(this->mscale),GLdouble(this->mscale)));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glScaled(GLdouble(this->mscale),GLdouble(this->mscale),GLdouble(this->mscale)));
 
     if (this->clippingPlaneEnabled)
     {
-        GL_SAFE_CALL(glEnable(GL_CLIP_PLANE0));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(GL_CLIP_PLANE0));
     }
 
     // Bind the GLSL shader for model rendering and upload frame uniforms.
@@ -671,15 +681,15 @@ void GLWidget::drawModel()
             // Build the same renderer's two endpoints once. Curved edges, scalar
             // colors, visible groups and primitive ordering remain identical.
             // Hide these preparation passes; subsequent frames change a uniform.
-            GL_SAFE_CALL(glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
-            GL_SAFE_CALL(glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE));
             this->staticAnimationEndpoint = 0.0;
             model.glDraw(this);
             this->staticAnimationEndpoint = 1.0;
             model.glDraw(this);
             this->staticAnimationEndpoint.reset();
-            GL_SAFE_CALL(glPopAttrib());
-            GL_SAFE_CALL(glClear(GL_DEPTH_BUFFER_BIT));
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glPopAttrib());
+            GL_SAFE_CALL(GLFunctions::contextFunctions().glClear(GL_DEPTH_BUFFER_BIT));
             this->staticAnimationCacheReady = true;
         }
         if (!this->useGlVoidModelList && this->staticDisplacementMultiplier) this->pairStaticAnimationBuffers();
@@ -695,7 +705,7 @@ void GLWidget::drawModel()
 
     if (this->clippingPlaneEnabled)
     {
-        GL_SAFE_CALL(glDisable(GL_CLIP_PLANE0));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(GL_CLIP_PLANE0));
     }
 
     // Draw draw-engine objects (shader must still be bound for VBO normal/lighting to work)
@@ -790,45 +800,45 @@ void GLWidget::drawModel()
     if (this->drawStreamLinePosition && this->streamLinePosition != RR3Vector(0.0,0.0,0.0))
     {
         RLogger::trace("Draw stream line position\n");
-        glPushMatrix();
+        GLFunctions::contextFunctions().glPushMatrix();
 
-        glTranslated(this->streamLinePosition[0],this->streamLinePosition[1],this->streamLinePosition[2]);
+        GLFunctions::contextFunctions().glTranslated(this->streamLinePosition[0],this->streamLinePosition[1],this->streamLinePosition[2]);
 
         GLAxis gAxis(this,GL_AXIS_POSITION,tr("Stream line"));
         gAxis.setSize(0.8f);
         gAxis.paint();
 
-        glPopMatrix();
+        GLFunctions::contextFunctions().glPopMatrix();
     }
 
     // Draw geometry scale origin
     if (this->drawScaleOrigin && this->scaleOrigin != RR3Vector(0.0,0.0,0.0))
     {
         RLogger::trace("Draw geometry scale origin\n");
-        glPushMatrix();
+        GLFunctions::contextFunctions().glPushMatrix();
 
-        glTranslated(this->scaleOrigin[0],this->scaleOrigin[1],this->scaleOrigin[2]);
+        GLFunctions::contextFunctions().glTranslated(this->scaleOrigin[0],this->scaleOrigin[1],this->scaleOrigin[2]);
 
         GLAxis gAxis(this,GL_AXIS_POSITION,tr("Scale"));
         gAxis.setSize(0.8f);
         gAxis.paint();
 
-        glPopMatrix();
+        GLFunctions::contextFunctions().glPopMatrix();
     }
 
     // Draw geometry rotation origin
     if (this->drawRotationOrigin && this->rotationOrigin != RR3Vector(0.0,0.0,0.0))
     {
         RLogger::trace("Draw geometry rotation origin\n");
-        glPushMatrix();
+        GLFunctions::contextFunctions().glPushMatrix();
 
-        glTranslated(this->rotationOrigin[0],this->rotationOrigin[1],this->rotationOrigin[2]);
+        GLFunctions::contextFunctions().glTranslated(this->rotationOrigin[0],this->rotationOrigin[1],this->rotationOrigin[2]);
 
         GLAxis gAxis(this,GL_AXIS_POSITION,tr("Rotation"));
         gAxis.setSize(0.8f);
         gAxis.paint();
 
-        glPopMatrix();
+        GLFunctions::contextFunctions().glPopMatrix();
     }
 
     // Draw cut plane.
@@ -843,22 +853,22 @@ void GLWidget::drawModel()
     // Restore original scale.
     RLogger::trace("Restore scale\n");
     double invMscale = 1.0/double(this->mscale);
-    GL_SAFE_CALL(glScaled(invMscale,invMscale,invMscale));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glScaled(invMscale,invMscale,invMscale));
 
     if (this->displayProperties.getDrawLocalAxis())
     {
         RLogger::trace("Draw local axis\n");
         // LOWER-LEFT CORNER VIEWPORT
-        GL_SAFE_CALL(glViewport (0,0,GLWidget::lAxisWpWidth*this->desktopDevicePixelRatio,GLWidget::lAxisWpHeight*this->desktopDevicePixelRatio));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glViewport (0,0,GLWidget::lAxisWpWidth*this->desktopDevicePixelRatio,GLWidget::lAxisWpHeight*this->desktopDevicePixelRatio));
 
-        GL_SAFE_CALL(glMatrixMode(GL_PROJECTION));
-        GL_SAFE_CALL(glLoadIdentity());
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glMatrixMode(GL_PROJECTION));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glLoadIdentity());
 
-        GL_SAFE_CALL(glOrtho(-1.0, 1.0, -1.0, 1.0, -winScale, winScale));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glOrtho(-1.0, 1.0, -1.0, 1.0, -winScale, winScale));
 
-        GL_SAFE_CALL(glMatrixMode(GL_MODELVIEW));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glMatrixMode(GL_MODELVIEW));
 
-        GL_SAFE_CALL(glClear(GL_DEPTH_BUFFER_BIT));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glClear(GL_DEPTH_BUFFER_BIT));
 
         // Update lMatrix CPU-side (same rotation increments, no translation).
         {
@@ -871,7 +881,7 @@ void GLWidget::drawModel()
             matrixToGL(lNew, this->lMatrix);
         }
         // Upload directly — no glLoadIdentity+glRotatef+glMultMatrixd+glGetDoublev.
-        GL_SAFE_CALL(glLoadMatrixd(this->lMatrix));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glLoadMatrixd(this->lMatrix));
 
         // Draw local axis.
         GLAxis lAxis(this,GL_AXIS_LOCAL);
@@ -1025,8 +1035,8 @@ void GLWidget::drawBoundaryConditionAnnotations()
         // Keep labels inside narrow viewports and offset them from the anchor.
         GLdouble matrix[16], x=0, y=0, z=0;
         GLint viewport[4];
-        GL_SAFE_CALL(glGetDoublev(GL_MODELVIEW_MATRIX,matrix));
-        GL_SAFE_CALL(glGetIntegerv(GL_VIEWPORT,viewport));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glGetDoublev(GL_MODELVIEW_MATRIX,matrix));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glGetIntegerv(GL_VIEWPORT,viewport));
         this->project(anchor[0],anchor[1],anchor[2],matrix,this->projMatrix,viewport,&x,&y,&z);
         if (z < 0.0 || z > 1.0) continue;
         const QFont font = QGuiApplication::font();
@@ -1898,7 +1908,7 @@ void GLWidget::showLight(const RGLLight &rGlLight)
 
     if (!rGlLight.getEnabled())
     {
-        GL_SAFE_CALL(glDisable(lightNumber));
+        GL_SAFE_CALL(GLFunctions::contextFunctions().glDisable(lightNumber));
         R_LOG_TRACE_OUT;
         return;
     }
@@ -1933,13 +1943,13 @@ void GLWidget::showLight(const RGLLight &rGlLight)
     lightPs[2] = GLfloat(rGlLight.getPosition()[2]);
     lightPs[3] = 0.0;
 
-    GL_SAFE_CALL(glEnable(lightNumber));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glEnable(lightNumber));
 
-    GL_SAFE_CALL(glLightfv(lightNumber,GL_AMBIENT,lightKa));
-    GL_SAFE_CALL(glLightfv(lightNumber,GL_SPECULAR,lightKs));
-    GL_SAFE_CALL(glLightfv(lightNumber,GL_DIFFUSE,lightKd));
-    GL_SAFE_CALL(glLightfv(lightNumber,GL_SPOT_DIRECTION,lightDr));
-    GL_SAFE_CALL(glLightfv(lightNumber,GL_POSITION,lightPs));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLightfv(lightNumber,GL_AMBIENT,lightKa));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLightfv(lightNumber,GL_SPECULAR,lightKs));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLightfv(lightNumber,GL_DIFFUSE,lightKd));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLightfv(lightNumber,GL_SPOT_DIRECTION,lightDr));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glLightfv(lightNumber,GL_POSITION,lightPs));
     R_LOG_TRACE_OUT;
 }
 
@@ -2662,7 +2672,7 @@ void GLWidget::qglColor(const QColor &color)
 void GLWidget::qglClearColor(const QColor &clearColor)
 {
     R_LOG_TRACE_IN;
-    GL_SAFE_CALL(glClearColor(GLclampf(clearColor.redF()),
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glClearColor(GLclampf(clearColor.redF()),
                               GLclampf(clearColor.greenF()),
                               GLclampf(clearColor.blueF()),
                               GLclampf(clearColor.alphaF())));
@@ -2678,8 +2688,8 @@ void GLWidget::renderText(double x, double y, double z, const QString &str, cons
     int height = this->height();
     GLdouble model[16];
     GLint view[4];
-    GL_SAFE_CALL(glGetDoublev(GL_MODELVIEW_MATRIX, model));
-    GL_SAFE_CALL(glGetIntegerv(GL_VIEWPORT, &view[0]));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetDoublev(GL_MODELVIEW_MATRIX, model));
+    GL_SAFE_CALL(GLFunctions::contextFunctions().glGetIntegerv(GL_VIEWPORT, &view[0]));
     GLdouble textPosX = 0, textPosY = 0, textPosZ = 0;
     this->project(x, y, z,
                   model, this->projMatrix, &view[0],
