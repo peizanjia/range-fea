@@ -519,6 +519,11 @@ class Session : public QObject
     private:
 
         friend class ModelCommandHost;
+        //! Publish an approved detached mesh or planar study as an independent document.
+        bool appendGeneratedDocument(const QString &sourceDocumentId, const QString &sourceSessionEpoch,
+                                     quint64 sourceRevision, const QString &sourceStateSha256,
+                                     const RModel &candidate, uint *newModelId, QString *error,
+                                     QString *createdDocumentId, bool *documentMayExist);
         //! Only the host's verified native artifact route may use this immediate append.
         bool appendVerifiedNativeResult(const Model &model,
                                         const RProjectCatalog::SourceBinding &sourceBinding,

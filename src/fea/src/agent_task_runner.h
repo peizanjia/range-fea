@@ -136,7 +136,7 @@ private:
     bool resumeExecutionBudget();
     void clearExecutionBudget();
     QJsonArray history, calls, completedActions;
-    bool resultQueryCorrectionUsed = false;
+    bool argumentCorrectionUsed = false;
     QJsonArray restoredObservableConversation;
     QJsonArray readOnlyPinnedDocuments;
     QSet<QString> readOnlyNativeJobIds, readOnlyWorkflowJobIds;
@@ -208,7 +208,7 @@ private:
     void retireTaskForSteering();
     void startPendingRetirementMessage();
     QJsonArray summarizeConversation(bool interrupted) const;
-    bool validateTurn(const QJsonObject &turn, QString *error, bool *canCorrectResultQuery = nullptr) const;
+    bool validateTurn(const QJsonObject &turn, QString *error, QString *correctableTool = nullptr) const;
     void requestTurn(bool retryTimeout = false);
     void nextTool();
     void finishTool(const QJsonObject &result);

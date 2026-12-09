@@ -1,4 +1,6 @@
 #include "model_command_host.h"
+#include "agent_planar_model.h"
+#include "agent_planar_results.h"
 #include "mesh_job_controller.h"
 
 #include "application.h"
@@ -49,6 +51,50 @@
 
 namespace
 {
+RNativeResultBroker::VerifiedModelsResult registeredResultModels(const QString &jobId, const QString &artifactId,
+                                                                 QJsonObject &job, QJsonObject &catalog)
+{
+    auto failure = [](const QString &code, const QString &message) {
+        RNativeResultBroker::VerifiedModelsResult result;
+        result.code = code;
+        result.message = message;
+        return result;
+    };
+    auto &manager = SolverManager::getInstance();
+    catalog = manager.nativeResultQuery(jobId, "catalog", {{"artifactId", artifactId}, {"offset", 0}, {"limit", 1}});
+    if (!catalog.value("valid").toBool()) return failure(catalog.value("code").toString(), catalog.value("message").toString());
+    job = manager.jobQuery(jobId);
+    if (job.value("eligibility") == QJsonValue("conflict") || job.value("state") != QJsonValue("succeeded")
+        || !job.value("resultManifestVerified").toBool()
+        || !job.value("resultArtifactVerified").toBool() || job.value("resultArtifactId") != QJsonValue(artifactId))
+        return failure("RESULT_UNAVAILABLE", QObject::tr("A completed job with a verified result artifact is required."));
+    auto verified = RNativeResultBroker::readVerifiedModels(job.value("resultManifestRef").toString(),
+        job.value("resultManifestSha256").toString());
+    if (!verified.valid) return verified;
+    if (verified.jobId != jobId || verified.artifactId != artifactId
+        || verified.inputSnapshotSha256 != job.value("inputSnapshotSha256").toString()
+        || verified.inputPackageSha256 != job.value("inputPackageSha256").toString()
+        || verified.sourceSnapshotRef != catalog.value("sourceSnapshotRef").toObject())
+        return failure("RESULT_SOURCE_MISMATCH", QObject::tr("The verified model differs from the registered solve source."));
+    return verified;
+}
+
+bool isPlanarStudyCommand(const QString &command)
+{
+    return command == QLatin1String("planar.model.create") || command == QLatin1String("planar.mesh.refine");
+}
+
+bool registeredResultIsCurrent(const QJsonObject &job)
+{
+    const auto after = SolverManager::getInstance().jobQuery(job.value("jobId").toString());
+    if (after.value("eligibility") == QJsonValue("conflict") || after.value("state") != QJsonValue("succeeded")
+        || !after.value("resultManifestVerified").toBool() || !after.value("resultArtifactVerified").toBool()) return false;
+    for (const auto *key : {"resultArtifactId", "resultArtifactSha256", "resultManifestSha256",
+                            "inputSnapshotSha256", "inputPackageSha256", "sourceRuntimeStamp"})
+        if (after.value(key) != job.value(key)) return false;
+    return true;
+}
+
 // The controller retains file paths and worker requests as trusted host data.
 // Model-facing previews expose the same scientific receipt without transport paths.
 QJsonObject meshReceipt(QJsonObject receipt)
@@ -218,6 +264,17 @@ bool unsignedInteger(const QJsonValue &value, quint64 *result)
     return true;
 }
 
+bool runtimeRevision(const QJsonValue &value, quint64 *revision)
+{
+    if (!value.isString()) return unsignedInteger(value, revision);
+    bool valid = false;
+    const QString text = value.toString();
+    const auto result = text.toULongLong(&valid);
+    if (!valid || QString::number(result) != text) return false;
+    *revision = result;
+    return true;
+}
+
 QString uuid()
 {
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -368,6 +425,81 @@ QJsonObject sourceStampJson(const QPair<QString, quint64> &stamp, const QString 
     return {{QStringLiteral("documentId"), stamp.first},
             {QStringLiteral("revision"), QString::number(stamp.second)},
             {QStringLiteral("sessionEpoch"), sessionEpoch}};
+}
+
+bool matchesSolveSource(Session *session, uint id, const QJsonObject &source, const QString &jobId)
+{
+    const auto current = session->modelCommandStamp(id);
+    if (current.first.isEmpty() || current.first != source.value("documentId").toString()) return false;
+    if (source.value("revision") == QJsonValue(QString::number(current.second))) return true;
+    // A native solve can attach its result to its input automatically. Only a
+    // registered publication for this exact job can account for the revision advance.
+    const auto applied = SolverManager::getInstance().reportArtifacts(id);
+    return applied.value("found").toBool() && applied.value("jobId") == QJsonValue(jobId)
+        && applied.value("sourceRuntimeStamp") == QJsonValue(source)
+        && applied.value("appliedRevision") == QJsonValue(QString::number(current.second));
+}
+
+bool matchesPinnedProjectSnapshot(Session *session, const QJsonObject &pin, const QJsonObject &snapshot)
+{
+    if (snapshot.value("kind") != QJsonValue("project-native-input-snapshot/v1")) return false;
+    const uint id = session->findModelByCommandIdentity(pin.value("documentId").toString());
+    if (id == RConstants::eod || session->hasDocumentDraft(id)) return false;
+    const auto live = session->documentProjectContext(id);
+    if (live.value("persistenceAvailability") != QJsonValue("available") || live.value("sourceUnverified").toBool()) return false;
+    auto pinned = pin.value("persistentProject").toObject();
+    if (pinned.isEmpty()) pinned = pin.value("project").toObject();
+    for (const auto *field : {"projectId", "persistentDocumentId", "sourceRevision", "modelSha256"})
+        if (snapshot.value(field).toString().isEmpty() || pinned.value(field) != snapshot.value(field)
+            || live.value(field) != snapshot.value(field)) return false;
+    return true;
+}
+
+RNativeResultBroker::VerifiedModelsResult registeredPlanarResult(Session *session, const QJsonObject &arguments,
+                                                                 QJsonObject &job)
+{
+    QJsonObject catalog;
+    auto verified = registeredResultModels(arguments.value("jobId").toString(),
+                                          arguments.value("artifactId").toString(), job, catalog);
+    if (!verified.valid) return verified;
+    const auto stamp = job.value("sourceRuntimeStamp").toObject();
+    const auto snapshot = verified.sourceSnapshotRef;
+    const auto *project = session->getProjectCatalog();
+    bool sourceVerified = false;
+    if (project && snapshot.value("kind") == QJsonValue("project-native-input-snapshot/v1"))
+    {
+        const auto instance = snapshot.value("instanceRef").toObject();
+        quint64 revision = 0;
+        sourceVerified = snapshot.value("projectId") == QJsonValue(project->projectId())
+            && snapshot.value("projectId") == job.value("projectId") && validToken(instance.value("documentId"))
+            && validToken(instance.value("sessionEpoch")) && unsignedInteger(instance.value("documentRevision"), &revision)
+            && stamp == sourceStampJson({instance.value("documentId").toString(), revision}, instance.value("sessionEpoch").toString());
+    }
+    else if (project && snapshot.value("kind") == QJsonValue("gui-native-input-snapshot/v1"))
+    {
+        // Jobs launched with the normal solver dialog freeze a live input without a project snapshot.
+        // Bind them through the still-open source instance in this project and its frozen hashes.
+        const uint id = session->findModelByCommandIdentity(stamp.value("documentId").toString());
+        sourceVerified = id != RConstants::eod && stamp.value("sessionEpoch") == QJsonValue(session->getModelCommandHost()->sessionEpoch())
+            && session->documentProjectContext(id).value("projectId") == QJsonValue(project->projectId())
+            && job.value("projectId") == QJsonValue("unlinked") && snapshot.value("sourceRuntimeStamp") == QJsonValue(stamp)
+            && snapshot.value("inputDerivedFrom") == QJsonValue("live_unlinked")
+            && snapshot.value("inputSnapshotSha256") == QJsonValue(verified.inputSnapshotSha256)
+            && snapshot.value("inputPackageSha256") == QJsonValue(verified.inputPackageSha256);
+    }
+    if (!sourceVerified)
+    {
+        verified = {};
+        verified.code = "RESULT_SOURCE_MISMATCH";
+        verified.message = QObject::tr("The verified planar result has a different project or solve source.");
+    }
+    else if (verified.analysisType != "static" || verified.records.isEmpty() || !verified.records.last().model)
+    {
+        verified = {};
+        verified.code = "UNSUPPORTED_ANALYSIS_MODE";
+        verified.message = QObject::tr("A stored static planar result is required.");
+    }
+    return verified;
 }
 
 QJsonObject nativeSourceBindingJson(const RProjectCatalog::SourceBinding &binding)
@@ -552,6 +684,16 @@ ElementStressSample sampleElementStress(const RModel &model, uint physicalId, RV
         }
     }
     return sample;
+}
+
+QJsonObject verifiedFieldDisplayArguments(const RNativeResultBroker::VerifiedModelsResult &verified,
+                                          const RNativeResultBroker::VerifiedRecord &record, const QJsonObject &probe)
+{
+    const QString channel = probe.contains("elementPhysicalId")
+        ? QStringLiteral("element:%1:%2").arg(probe.value("elementPhysicalId").toInteger()).arg(probe.value("variableId").toString())
+        : QStringLiteral("node:%1:displacement:magnitude").arg(probe.value("nodePhysicalId").toInteger());
+    return {{"jobId", verified.jobId}, {"artifactId", verified.artifactId}, {"channelId", channel}, {"recordNo", record.recordNo},
+            {"expectedModelSha256", record.modelSha256}, {"expectedManifestSha256", verified.manifestSha256}};
 }
 
 QJsonObject hostResponse(const QJsonValue &requestId, const QString &status, const QString &code,
@@ -1840,6 +1982,11 @@ struct ModelCommandHost::State
         QJsonObject validation;
         QJsonObject recoveryQualification;
         QString meshPreviewId;
+        std::shared_ptr<const RModel> planarCandidate;
+        QString planarWorkspace;
+        QString planarProjectId;
+        QString planarManifestSha256;
+        quint64 planarLiveRevision = 0;
         QString experimentId;
         QJsonObject experimentAuthorizationRequest;
         QJsonObject experimentAuthorization;
@@ -1865,11 +2012,30 @@ struct ModelCommandHost::State
         bool normalizedAtOpen = false;
     };
 
+    struct OperationScope
+    {
+        QString workspace;
+        QString projectId;
+
+        bool matches(const Session *session) const
+        {
+            return workspace.isEmpty() || (session->getProjectCatalog() && workspace == session->projectWorkspace()
+                                          && projectId == session->getProjectCatalog()->projectId());
+        }
+    };
+
+    struct ObservedOperation
+    {
+        QJsonObject result;
+        OperationScope scope;
+    };
+
     struct IdempotentResult
     {
         QString requestDigest;
         QString documentId;
         QJsonObject response;
+        OperationScope scope;
     };
 
     struct Entry
@@ -1881,7 +2047,7 @@ struct ModelCommandHost::State
     };
     std::map<QString, Entry> entries;
     std::map<QString, Preview> previews;
-    std::map<QString, QJsonObject> operations;
+    std::map<QString, ObservedOperation> operations;
     std::map<QString, IdempotentResult> idempotency;
     std::map<QString, JobSource> jobSources;
     std::map<QString, ResultDocument> resultDocuments;
@@ -1903,6 +2069,41 @@ struct ModelCommandHost::State
     quint64 nextSelectionRevision = 0;
     QString journal;
     QString failure;
+
+    bool planarSourceIsCurrent(Session *session, const Preview &preview) const
+    {
+        if (activeModalInteraction() || ModelCommandHost::isMutationBlocked()
+            || preview.sessionEpoch != sessionEpoch || !session->getProjectCatalog()
+            || session->getProjectCatalog()->projectId() != preview.planarProjectId
+            || session->projectWorkspace() != preview.planarWorkspace) return false;
+        TrySessionLock guard(session);
+        if (!guard.ownsLock()) return false;
+        if (preview.documentId.isEmpty()) return true;
+        const uint id = session->findModelByCommandIdentity(preview.documentId);
+        return id != RConstants::eod && session->canMutateDocument(id)
+            && session->modelCommandStamp(id) == qMakePair(preview.documentId, preview.planarLiveRevision)
+            && RModelCommandService::stateFingerprint(session->getModel(id)) == preview.inputFingerprint;
+    }
+
+    void storePlanarPreview(const Preview &preview)
+    {
+        // Detached meshes are retained until publication so the GUI adds exactly the reviewed
+        // model. Bound their combined cost as well as the existing limit on preview count.
+        quint64 totalElements = preview.planarCandidate->getNElements();
+        for (const auto &entry : previews)
+            if (entry.second.planarCandidate) totalElements += entry.second.planarCandidate->getNElements();
+        for (auto order = previewOrder.begin(); order != previewOrder.end() && totalElements > 200000; )
+        {
+            const auto entry = previews.find(*order);
+            if (entry == previews.end() || !entry->second.planarCandidate) { ++order; continue; }
+            totalElements -= entry->second.planarCandidate->getNElements();
+            previews.erase(entry);
+            order = previewOrder.erase(order);
+        }
+        if (previewOrder.size() >= 128) previews.erase(previewOrder.takeFirst());
+        previewOrder.append(preview.id);
+        previews.emplace(preview.id, preview);
+    }
 
     QJsonObject appendEvent(const QString &type, const QString &documentId, const QJsonObject &fields = {})
     {
@@ -2941,6 +3142,7 @@ QJsonObject ModelCommandHost::handleReadOnly(const QJsonObject &request, const Q
         QStringLiteral("native.result.catalog.query"), QStringLiteral("native.result.channels.query"),
         QStringLiteral("native.result.series.query"), QStringLiteral("native.result.summary.query"),
         QStringLiteral("native.result.nodal.query"), QStringLiteral("native.result.element.query"),
+        QStringLiteral("planar.result.assess"),
         QStringLiteral("operation.query"), QStringLiteral("operations.query"), QStringLiteral("mesh.job.query"),
         QStringLiteral("experiment.query"), QStringLiteral("analysis.inspect"), QStringLiteral("analysis.diagnose")};
     const QString operation = request.value(QStringLiteral("operation")).toString();
@@ -2964,11 +3166,13 @@ QJsonObject ModelCommandHost::handleReadOnly(const QJsonObject &request, const Q
                 || !unsignedInteger(pin.value(QStringLiteral("documentRevision")), &revision)) return false;
             const uint modelId = session->findModelByCommandIdentity(documentId);
             if (modelId == RConstants::eod || session->modelCommandStamp(modelId) != qMakePair(documentId, revision)) return false;
-            const auto project = pin.value(QStringLiteral("project")).toObject();
             const auto currentProject = session->documentProjectContext(modelId);
-            for (const auto &field : {QStringLiteral("projectId"), QStringLiteral("persistentDocumentId"),
-                                     QStringLiteral("modelSha256"), QStringLiteral("sourceRevision")})
-                if (project.contains(field) && project.value(field) != currentProject.value(field)) return false;
+            for (const auto *name : {"project", "persistentProject"})
+            {
+                const auto project = pin.value(name).toObject();
+                for (const auto *field : {"projectId", "persistentDocumentId", "modelSha256", "sourceRevision"})
+                    if (project.contains(field) && project.value(field) != currentProject.value(field)) return false;
+            }
         }
         return true;
     };
@@ -2982,9 +3186,33 @@ QJsonObject ModelCommandHost::handleReadOnly(const QJsonObject &request, const Q
     if (!sourceIsCurrent())
         return denied(QStringLiteral("STALE_SOURCE_SNAPSHOT"), tr("The question source changed; ask again with a fresh context."));
     const auto parameters = request.value(QStringLiteral("parameters")).toObject();
-    const QString targetId = operation == QStringLiteral("native.job.diagnose")
+    QString targetId = operation == QStringLiteral("native.job.diagnose")
         ? parameters.value(QStringLiteral("documentId")).toString()
         : parameters.value(QStringLiteral("target")).toObject().value(QStringLiteral("documentId")).toString();
+    QJsonObject reopenedPin;
+    if (operation == QStringLiteral("planar.result.assess") && !pinnedIds.isEmpty())
+    {
+        const auto jobId = parameters.value("jobId").toString();
+        const auto job = SolverManager::getInstance().jobQuery(jobId);
+        const auto stamp = job.value("sourceRuntimeStamp").toObject();
+        targetId = stamp.value("documentId").toString();
+        if (!pinnedIds.contains(targetId) || stamp.value("sessionEpoch") != QJsonValue(state->sessionEpoch))
+        {
+            const auto snapshot = job.value("nativeResultProvenance").toObject().value("sourceSnapshotRef").toObject();
+            for (const auto &value : pinnedDocuments)
+            {
+                const auto pin = value.toObject();
+                if (!matchesPinnedProjectSnapshot(session, pin, snapshot)) continue;
+                reopenedPin = pin;
+                targetId = pin.value("documentId").toString();
+                break;
+            }
+            if (reopenedPin.isEmpty())
+                return denied("READ_ONLY_SCOPE_DENIED", tr("The planar result belongs to a different source snapshot."));
+        }
+        else if (!matchesSolveSource(session, session->findModelByCommandIdentity(targetId), stamp, jobId))
+            return denied("READ_ONLY_SCOPE_DENIED", tr("The planar result belongs to a different source document."));
+    }
     if (!pinnedIds.isEmpty() && !targetId.isEmpty() && !pinnedIds.contains(targetId))
         return denied(QStringLiteral("READ_ONLY_SCOPE_DENIED"), tr("The requested document is outside this question's source snapshot."));
     if (operation == "experiment.query" && !pinnedIds.isEmpty())
@@ -3022,6 +3250,9 @@ QJsonObject ModelCommandHost::handleReadOnly(const QJsonObject &request, const Q
     else response = handle(request);
     if (!sourceIsCurrent())
         return denied(QStringLiteral("STALE_SOURCE_SNAPSHOT"), tr("The question source changed while it was being read."));
+    if (!reopenedPin.isEmpty() && response.value("status") == QJsonValue("ok")
+        && !matchesPinnedProjectSnapshot(session, reopenedPin, response.value("result").toObject().value("sourceSnapshotRef").toObject()))
+        return denied("READ_ONLY_SCOPE_DENIED", tr("The verified artifact differs from the reopened source snapshot."));
     response.insert(QStringLiteral("accessPolicy"), QStringLiteral("read-only"));
     if ((operation == QStringLiteral("analysis.inspect") || operation == QStringLiteral("analysis.diagnose")
          || operation == QStringLiteral("experiment.query"))
@@ -3294,6 +3525,12 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
     };
 
     const QJsonArray hostCommands{
+        QJsonObject{{"id", "planar.model.create"}, {"version", 1}, {"requiresPreview", true},
+            {"requiresHostApproval", true}, {"requiresManualApproval", true}, {"scope", "new document in the current project"},
+            {"arguments", "ordered polygon vertices and mesh settings, with optional material and boundary conditions in SI"}},
+        QJsonObject{{"id", "planar.mesh.refine"}, {"version", 1}, {"requiresPreview", true},
+            {"requiresHostApproval", true}, {"requiresManualApproval", true}, {"scope", "new mesh from a verified static result"},
+            {"arguments", QJsonArray{"jobId", "artifactId", "nodePhysicalId", "radiusM"}}},
         QJsonObject{{"id","piezo.configure-experiment"},{"version",1},{"requiresPreview",true},
             {"requiresHostApproval",true},{"requiresManualApproval",true},{"approval","one-whole-experiment-preview"},
             {"agentContract",RPiezoAgentContract::capabilities()}},
@@ -3725,6 +3962,48 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         return ok(result);
     }
 
+    if (operation == QStringLiteral("planar.result.assess"))
+    {
+        quint64 requestedNode = 0;
+        QSet<QString> keys{"jobId", "artifactId"};
+        if (parameters.contains("nodePhysicalId"))
+        {
+            keys.insert("nodePhysicalId");
+            if (!unsignedInteger(parameters.value("nodePhysicalId"), &requestedNode) || requestedNode == 0 || requestedNode >= RConstants::eod)
+                return invalid("INVALID_PARAMETERS", tr("nodePhysicalId must be a positive physical node ID."));
+        }
+        if (!exactKeys(parameters, keys) || !validToken(parameters.value("jobId")) || !validToken(parameters.value("artifactId")))
+            return invalid("INVALID_PARAMETERS", tr("Planar assessment requires a registered jobId and artifactId and accepts an optional physical node."));
+        QJsonObject job;
+        const auto verified = registeredPlanarResult(session, parameters, job);
+        if (!verified.valid) return invalid(verified.code, verified.message);
+        const auto &record = verified.records.last();
+        QJsonObject assessment;
+        QString message;
+        if (!AgentPlanarResults::assess(*record.model, assessment, message, uint(requestedNode)))
+            return invalid("PLANAR_ASSESSMENT_UNAVAILABLE", message);
+        const auto patch = assessment.value("assessedNode").toObject();
+        const auto peakElement = requestedNode ? patch.value("peakElementPhysicalId") : assessment.value("globalPeakElementPhysicalId");
+        const auto peakStress = requestedNode ? patch.value("peakVonMisesPa") : assessment.value("globalPeakVonMisesPa");
+        quint64 elementId = 0;
+        if (unsignedInteger(peakElement, &elementId) && elementId > 0 && elementId < RConstants::eod)
+        {
+            const auto sample = sampleElementStress(*record.model, uint(elementId), R_VARIABLE_STRESS_VON_MISES);
+            if (sample.code.isEmpty() && sample.values.value("fieldDisplayAvailable").toBool() && sample.values.value("value") == peakStress)
+                assessment.insert("displayArguments", verifiedFieldDisplayArguments(verified, record, sample.values));
+        }
+        if (!registeredResultIsCurrent(job))
+            return invalid("RESULT_SOURCE_MISMATCH", tr("The registered result changed during planar assessment."));
+        assessment.insert("jobId", verified.jobId);
+        assessment.insert("artifactId", verified.artifactId);
+        assessment.insert("manifestSha256", verified.manifestSha256);
+        assessment.insert("sourceRuntimeStamp", job.value("sourceRuntimeStamp"));
+        if (verified.sourceSnapshotRef.value("kind") == QJsonValue("project-native-input-snapshot/v1"))
+            assessment.insert("sourceSnapshotRef", verified.sourceSnapshotRef);
+        assessment.insert("recordNo", record.recordNo);
+        return ok(assessment);
+    }
+
     if (operation == QStringLiteral("native.result.nodal.query") || operation == QStringLiteral("native.result.element.query"))
     {
         const bool elementProbe = operation == QLatin1String("native.result.element.query");
@@ -3747,20 +4026,9 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         SolverManager &manager = SolverManager::getInstance();
         // The registry/catalog boundary revalidates the registered source chain;
         // callers never supply a MODEL or manifest path.
-        const auto catalog = manager.nativeResultQuery(jobId, "catalog", {{"artifactId", artifactId}, {"offset", 0}, {"limit", 1}});
-        if (!catalog.value("valid").toBool()) return invalid(catalog.value("code").toString(), catalog.value("message").toString());
-        const auto job = nativeJob(jobId);
-        if (job.value("state") != QJsonValue("succeeded") || !job.value("resultManifestVerified").toBool()
-            || !job.value("resultArtifactVerified").toBool() || job.value("resultArtifactId") != QJsonValue(artifactId))
-            return invalid("RESULT_UNAVAILABLE", tr("A probe requires a verified artifact of a completed job."));
-        const auto verified = RNativeResultBroker::readVerifiedModels(job.value("resultManifestRef").toString(),
-            job.value("resultManifestSha256").toString());
+        QJsonObject job, catalog;
+        const auto verified = registeredResultModels(jobId, artifactId, job, catalog);
         if (!verified.valid) return invalid(verified.code, verified.message);
-        if (verified.jobId != jobId || verified.artifactId != artifactId
-            || verified.inputSnapshotSha256 != job.value("inputSnapshotSha256").toString()
-            || verified.inputPackageSha256 != job.value("inputPackageSha256").toString()
-            || verified.sourceSnapshotRef != catalog.value("sourceSnapshotRef").toObject())
-            return invalid("RESULT_SOURCE_MISMATCH", tr("The verified MODEL differs from the registered solve source."));
         if (verified.records.isEmpty() || (verified.analysisType != "static"
                                            && (elementProbe || verified.analysisType != "structural-dynamics")))
             return invalid("UNSUPPORTED_ANALYSIS_MODE", elementProbe
@@ -3830,12 +4098,8 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
                      {"componentsXYZ",components}, {"magnitude",magnitude}, {"unit","m"}};
             fieldDisplayAvailable = findNodeIncident(model,node).group != RConstants::eod;
         }
-        const auto after = nativeJob(jobId);
-        if (after.value("state") != QJsonValue("succeeded") || !after.value("resultArtifactVerified").toBool()
-            || !after.value("resultManifestVerified").toBool())
+        if (!registeredResultIsCurrent(job))
             return invalid("RESULT_SOURCE_MISMATCH", tr("The registered result no longer verifies after the probe."));
-        for (const auto &key : {"resultArtifactId", "resultArtifactSha256", "resultManifestSha256", "inputSnapshotSha256", "inputPackageSha256"})
-            if (after.value(key) != job.value(key)) return invalid("RESULT_SOURCE_MISMATCH", tr("The registered result changed during the probe."));
         QJsonObject provenance = catalog;
         for (const auto &key : {"frames", "offset", "limit", "nextCursor", "reusedHistory", "reusedHistoryScope"})
             provenance.remove(key);
@@ -3854,15 +4118,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         QJsonObject result{{"valid", true}, {"operation", elementProbe ? QStringLiteral("element") : QStringLiteral("nodal")},
             {"jobId", jobId}, {"artifactId", artifactId},
             {"frames", frames}, {"probe", probe}, {"provenance", provenance}};
-        if (fieldDisplayAvailable)
-        {
-            const QString channel = elementProbe
-                ? QStringLiteral("element:%1:%2").arg(physicalId).arg(probe.value("variableId").toString())
-                : QStringLiteral("node:%1:displacement:magnitude").arg(physicalId);
-            result.insert("displayArguments", QJsonObject{{"jobId",jobId}, {"artifactId",artifactId},
-                {"channelId",channel}, {"recordNo",selected->recordNo}, {"expectedModelSha256",selected->modelSha256},
-                {"expectedManifestSha256",verified.manifestSha256}});
-        }
+        if (fieldDisplayAvailable) result.insert("displayArguments", verifiedFieldDisplayArguments(verified, *selected, probe));
         return ok(result);
     }
 
@@ -4009,7 +4265,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         }
         uint modelID = currentModel();
         if (modelID == RConstants::eod) return invalid("RESULT_DOCUMENT_CHANGED", tr("The result document changed during selection."));
-        session->setModelSelected(modelID, true);
+        if (!session->getModel(modelID).isSelected(true)) session->setModelSelected(modelID, true);
         modelID = currentModel();
         if (modelID == RConstants::eod) return invalid("RESULT_DOCUMENT_CHANGED", tr("The result document changed during selection."));
         uint groupID = RConstants::eod;
@@ -4062,6 +4318,8 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         // Only display masks changed. variableDataChanged invalidates the
         // accepted document revision and is reserved for variable edits.
         session->setDisplayPropertiesChanged(modelID, entityID.getType(), entityID.getEid());
+        emit eventPublished(state->appendEvent(QStringLiteral("document.result_field_displayed"), documentId,
+            {{"revision", QString::number(revision)}, {"variableId", RVariable::getId(variableType)}}));
         if (currentModel() == RConstants::eod) return invalid("RESULT_DOCUMENT_CHANGED", tr("The result document changed during field display."));
         if (!selectedProbe.isEmpty())
         {
@@ -4669,6 +4927,9 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         operations.append(QJsonObject{{"id", "native.result.piezoVerification.query"}, {"version", 1},
             {"readOnly", true}, {"identity", "registered-terminal-job-and-artifact"},
             {"scope", "axial-accepted-endpoints"}});
+        operations.append(QJsonObject{{"id", "planar.result.assess"}, {"version", 1}, {"readOnly", true},
+            {"identity", "registered-job-and-artifact"}, {"analysis", "static planar"},
+            {"parameters", QJsonArray{"jobId", "artifactId"}}, {"optionalParameters", QJsonArray{"nodePhysicalId"}}});
         for (const QString &quantity : {QStringLiteral("catalog"), QStringLiteral("channels"),
                                        QStringLiteral("series"), QStringLiteral("summary"), QStringLiteral("nodal"), QStringLiteral("element")})
             operations.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("native.result.") + quantity + QStringLiteral(".query")},
@@ -4681,7 +4942,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
                    {QStringLiteral("hostCommands"), hostCommands},
                    {QStringLiteral("editingScope"), QJsonObject{
                         {QStringLiteral("version"), 1},
-                        {QStringLiteral("models"), QStringLiteral("open native documents with supported structural analysis tasks")},
+                        {QStringLiteral("models"), QStringLiteral("new planar project documents and open native documents with supported structural analysis tasks")},
                         {QStringLiteral("elements"), QStringLiteral("physical group edits preserve other model fields; labels are read-only target candidates")},
                         {QStringLiteral("analyses"), QJsonArray{QStringLiteral("structural.modal.configuration"),
                             QStringLiteral("structural.dynamics.configuration"), QStringLiteral("native.solver.run"),
@@ -4893,6 +5154,86 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         }
         const QSet<QString> detachedCancelKeys{QStringLiteral("command"), QStringLiteral("commandVersion"),
             QStringLiteral("arguments")};
+        if (isPlanarStudyCommand(command))
+        {
+            const bool create = command == "planar.model.create";
+            if (!exactKeys(parameters, create ? detachedCancelKeys : standardKeys))
+                return invalid("INVALID_PARAMETERS", tr("The planar command has invalid target or revision fields."));
+            if (activeModalInteraction() || isMutationBlocked())
+                return invalid("INTERACTION_BLOCKED", tr("Finish the current document interaction before building the mesh."));
+            if (!session->getProjectCatalog() || session->projectWorkspace().isEmpty())
+                return invalid("PERSISTENCE_UNAVAILABLE", tr("The current project is unavailable."));
+            State::Preview preview;
+            preview.id = uuid();
+            preview.command = command;
+            preview.arguments = arguments;
+            preview.sessionEpoch = state->sessionEpoch;
+            preview.planarProjectId = session->getProjectCatalog()->projectId();
+            preview.planarWorkspace = session->projectWorkspace();
+            auto candidate = std::make_shared<RModel>();
+            QString error;
+            QJsonObject summary;
+            if (create)
+            {
+                if (!AgentPlanarModel::create(arguments, *candidate, summary, error))
+                    return invalid("INVALID_PLANAR_MODEL", error);
+            }
+            else
+            {
+                QString epoch;
+                if (!targetFieldsValid(&preview.documentId, &epoch) || !runtimeRevision(parameters.value("expectedDocumentRevision"), &preview.stampGeneration)
+                    || !exactKeys(arguments, {"jobId", "artifactId", "nodePhysicalId", "radiusM"})
+                    || !validToken(arguments.value("jobId")) || !validToken(arguments.value("artifactId")))
+                    return invalid("INVALID_PARAMETERS", tr("Refinement requires the exact solve source, registered artifact, node and radius."));
+                if (epoch != preview.sessionEpoch) return invalid("STALE_SESSION", tr("The source session has changed."));
+                QJsonObject job;
+                const auto verified = registeredPlanarResult(session, arguments, job);
+                if (!verified.valid) return invalid(verified.code, verified.message);
+                const auto source = sourceStampJson({preview.documentId, preview.stampGeneration}, epoch);
+                if (job.value("sourceRuntimeStamp").toObject() != source)
+                    return invalid("RESULT_SOURCE_MISMATCH", tr("This result belongs to a different solve source or revision."));
+                const uint id = session->findModelByCommandIdentity(preview.documentId);
+                if (id == RConstants::eod) return invalid("DOCUMENT_CLOSED", tr("The solve source document has closed."));
+                preview.planarLiveRevision = session->modelCommandStamp(id).second;
+                if (!matchesSolveSource(session, id, source, arguments.value("jobId").toString()))
+                    return invalid("STALE_REVISION", tr("The solve source changed since this result was computed."));
+                {
+                    TrySessionLock guard(session);
+                    if (!guard.ownsLock() || !session->canMutateDocument(id)
+                        || session->modelCommandStamp(id) != qMakePair(preview.documentId, preview.planarLiveRevision)
+                        || (verified.sourceSnapshotRef.contains("persistentDocumentId")
+                            && session->documentProjectContext(id).value("persistentDocumentId") != verified.sourceSnapshotRef.value("persistentDocumentId")))
+                        return invalid("SOURCE_STALE", tr("The solve source is busy or has changed."));
+                    preview.inputFingerprint = RModelCommandService::stateFingerprint(session->getModel(id));
+                }
+                preview.planarManifestSha256 = verified.manifestSha256;
+                if (!AgentPlanarResults::refine(*verified.records.last().model,
+                        {{"nodePhysicalId", arguments.value("nodePhysicalId")}, {"radiusM", arguments.value("radiusM")}},
+                        *candidate, summary, error)) return invalid("INVALID_PLANAR_REFINEMENT", error);
+                if (!registeredResultIsCurrent(job))
+                    return invalid("RESULT_SOURCE_MISMATCH", tr("The registered solve changed during refinement."));
+            }
+            if (!state->planarSourceIsCurrent(session, preview))
+                return invalid("SOURCE_STALE", tr("The project or source changed while preparing the mesh."));
+            preview.planarCandidate = candidate;
+            preview.nativePreview = {{"summary", summary}, {"candidateFingerprint", RModelCommandService::stateFingerprint(*candidate)}};
+            QJsonObject receipt{{"command", command}, {"commandVersion", 1}, {"arguments", arguments}, {"summary", summary},
+                {"projectId", preview.planarProjectId}, {"sessionEpoch", preview.sessionEpoch},
+                {"candidateFingerprint", preview.nativePreview.value("candidateFingerprint")}, {"requiresHostApproval", true},
+                {"requiresManualApproval", true}, {"sideEffect", "add_document"}};
+            if (!create)
+            {
+                receipt.insert("target", parameters.value("target"));
+                receipt.insert("expectedDocumentRevision", QString::number(preview.stampGeneration));
+                receipt.insert("verifiedManifestSha256", preview.planarManifestSha256);
+                receipt.insert("liveDocumentRevision", QString::number(preview.planarLiveRevision));
+            }
+            preview.digest = RTrustedMechanicsService::summaryDigest(receipt);
+            receipt.insert("previewId", preview.id);
+            receipt.insert("digest", preview.digest);
+            state->storePlanarPreview(preview);
+            return ok(receipt, "preview");
+        }
         if (command == "experiment.run")
         {
             QString documentId, epoch;
@@ -5466,7 +5807,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         if (!exactKeys(parameters, {QStringLiteral("operationId")}) || !validToken(parameters.value(QStringLiteral("operationId"))))
             return invalid(QStringLiteral("INVALID_PARAMETERS"), tr("operation.query requires an operation ID or a lookup reference."));
         const auto found = state->operations.find(parameters.value(QStringLiteral("operationId")).toString());
-        if (found == state->operations.end())
+        if (found == state->operations.end() || !found->second.scope.matches(session))
         {
             auto *catalog = session->getProjectCatalog();
             QString error;
@@ -5475,7 +5816,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             if (!persisted) return invalid(QStringLiteral("OPERATION_NOT_FOUND"), error.isEmpty() ? tr("No durable operation with this ID is available.") : error);
             return ok(durableOperationJson(*persisted));
         }
-        return ok(found->second);
+        return ok(found->second.result);
     }
 
     if (operation == QStringLiteral("operations.query"))
@@ -5510,7 +5851,7 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
         const QString requestDigest = QString::fromLatin1(QCryptographicHash::hash(
             (operation + QLatin1Char('\n') + previewId).toUtf8(), QCryptographicHash::Sha256).toHex());
         const auto prior = state->idempotency.find(idempotencyKey);
-        if (prior != state->idempotency.end())
+        if (prior != state->idempotency.end() && prior->second.scope.matches(session))
         {
             if (prior->second.requestDigest != requestDigest)
                 return invalid(QStringLiteral("IDEMPOTENCY_CONFLICT"), tr("This idempotencyKey is already bound to a different preview."));
@@ -5548,13 +5889,18 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             : (operation == QStringLiteral("document.redo") ? QStringLiteral("document.redo") : QString());
         if (!expectedCommand.isEmpty() && preview.command != expectedCommand)
             return invalid(QStringLiteral("PREVIEW_MISMATCH"), tr("The approved preview is for a different document operation."));
+        const bool generatedDocument = isPlanarStudyCommand(preview.command);
+        const State::OperationScope operationScope{preview.planarWorkspace, preview.planarProjectId};
+        if (!operationScope.matches(session))
+            return invalid("STALE_PROJECT", tr("The approved planar preview belongs to a different project."));
         if (!preview.approved) return invalid(QStringLiteral("AUTHORIZATION_REQUIRED"), tr("A trusted GUI caller must approve this preview first."));
         if (preview.consumed) return invalid(QStringLiteral("PREVIEW_ALREADY_EXECUTED"), tr("This preview has already been used."));
         if (preview.sessionEpoch != state->sessionEpoch)
             return invalid(QStringLiteral("STALE_SESSION"), tr("The preview belongs to a different host session."));
         RProjectCatalog::OperationAssociation initialAssociation;
         initialAssociation.candidateSha256 = preview.nativePreview.value("candidateFingerprint").toString();
-        initialAssociation.approvalSummarySha256 = QString::fromLatin1(QCryptographicHash::hash(
+        const QString operationDocumentId = preview.documentId;
+        initialAssociation.approvalSummarySha256 = generatedDocument ? preview.digest : QString::fromLatin1(QCryptographicHash::hash(
             QJsonDocument(QJsonObject{{"command", preview.command}, {"arguments", preview.arguments}})
                 .toJson(QJsonDocument::Compact), QCryptographicHash::Sha256).toHex());
         const auto durableIntent = catalog->beginOperation(idempotencyKey, normalizedRequest, initialAssociation, {}, &ledgerError);
@@ -5581,10 +5927,11 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
                                    const QString &code, const QString &message) {
             QJsonObject observedResult = operationResult;
             RProjectCatalog::OperationAssociation association = initialAssociation;
-            const uint currentModel = session->findModelByCommandIdentity(preview.documentId);
+            const QString observedDocument = generatedDocument ? observedResult.value("documentId").toString() : operationDocumentId;
+            const uint currentModel = session->findModelByCommandIdentity(observedDocument);
             QString snapshotError;
             if (status == "accepted" && !observedResult.value("noOp").toBool()
-                && observedResult.contains("afterRevision") && currentModel != RConstants::eod)
+                && (generatedDocument || observedResult.contains("afterRevision")) && currentModel != RConstants::eod)
             {
                 const auto snapshot = session->createDocumentSnapshot(currentModel, &snapshotError);
                 if (!snapshot.isEmpty())
@@ -5618,7 +5965,9 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
                 response = hostResponse(requestId, "error", "OBSERVED_MODIFIED_UNLOGGED", observedResult);
                 response.insert("message", tr("The operation happened, but its durable observation failed: %1").arg(ledgerError));
             }
-            preview.consumed = true;
+            // GUI publication and selection signals may expire a preview before observation.
+            auto completedPreview = state->previews.find(previewId);
+            if (completedPreview != state->previews.end()) completedPreview->second.consumed = true;
             if (state->operationOrder.size() >= 256)
             {
                 const QString expired = state->operationOrder.takeFirst();
@@ -5629,15 +5978,16 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             // observation. The direct command response above remains complete,
             // while later query/replay paths never re-expose catalog-redacted
             // authorization fields.
-            state->operations.emplace(operationId, durableResult);
+            state->operations.emplace(operationId, State::ObservedOperation{durableResult, operationScope});
+            state->idempotencyOrder.removeAll(idempotencyKey);
             if (state->idempotencyOrder.size() >= 256)
             {
                 const QString expired = state->idempotencyOrder.takeFirst();
                 state->idempotency.erase(expired);
             }
             state->idempotencyOrder.append(idempotencyKey);
-            state->idempotency.emplace(idempotencyKey,
-                State::IdempotentResult{requestDigest, preview.documentId, response});
+            state->idempotency.insert_or_assign(idempotencyKey,
+                State::IdempotentResult{requestDigest, observedDocument, response, operationScope});
             durableIntentId.clear();
             return response;
         };
@@ -5648,6 +5998,69 @@ QJsonObject ModelCommandHost::handleImpl(const QJsonObject &request, PiezoInspec
             return finishCompleted(operationResult, QStringLiteral("error"),
                                    QStringLiteral("OBSERVED_MODIFIED_UNLOGGED"), message);
         };
+
+        if (generatedDocument)
+        {
+            if (!preview.planarCandidate || !state->planarSourceIsCurrent(session, preview))
+                return invalid("SOURCE_STALE", tr("The approved project or planar source changed."));
+            if (!preview.documentId.isEmpty())
+            {
+                QJsonObject job;
+                const auto verified = registeredPlanarResult(session, preview.arguments, job);
+                if (!verified.valid) return invalid(verified.code, verified.message);
+                if (verified.manifestSha256 != preview.planarManifestSha256 || job.value("sourceRuntimeStamp").toObject()
+                        != sourceStampJson({preview.documentId, preview.stampGeneration}, preview.sessionEpoch))
+                    return invalid("RESULT_SOURCE_MISMATCH", tr("The registered planar result changed after approval."));
+            }
+            // modelAdded and selection signals can reenter the host. Consume this authorization
+            // before publication and retain the detached candidate across those callbacks.
+            const State::Preview approved = preview;
+            preview.consumed = true;
+            preview.planarCandidate.reset();
+            uint newModel = RConstants::eod;
+            QString documentId, error;
+            const auto publicationUnknown = [&](const QString &message) {
+                auto response = invalid("PLANAR_PUBLICATION_UNKNOWN", message);
+                response.insert("status", "error");
+                response.insert("result", QJsonObject{{"operationId", operationId}, {"documentId", documentId}});
+                return response;
+            };
+            bool mayExist = false;
+            if (!session->appendGeneratedDocument(approved.documentId, approved.sessionEpoch, approved.planarLiveRevision,
+                approved.inputFingerprint, *approved.planarCandidate, &newModel, &error, &documentId, &mayExist))
+            {
+                durableSideEffect = mayExist;
+                return mayExist ? publicationUnknown(error) : invalid("PLANAR_PUBLICATION_REJECTED", error);
+            }
+            durableSideEffect = true;
+            const auto createdStamp = session->modelCommandStamp(newModel);
+            auto publishedId = [&]() {
+                const uint id = session->findModelByCommandIdentity(documentId);
+                if (id == RConstants::eod || session->getProjectCatalog() != catalog
+                    || session->projectWorkspace() != approved.planarWorkspace || state->sessionEpoch != approved.sessionEpoch
+                    || createdStamp.first != documentId || session->modelCommandStamp(id) != createdStamp)
+                    return RConstants::eod;
+                return id;
+            };
+            QStringList selectedDocuments;
+            for (uint id : session->getSelectedModelIDs()) selectedDocuments.append(session->modelCommandStamp(id).first);
+            for (const auto &selected : selectedDocuments)
+            {
+                if (publishedId() == RConstants::eod) break;
+                const uint id = session->findModelByCommandIdentity(selected);
+                if (id != RConstants::eod && selected != documentId) session->setModelSelected(id, false);
+            }
+            newModel = publishedId();
+            if (newModel != RConstants::eod && !session->isModelSelected(newModel)) session->setModelSelected(newModel, true);
+            newModel = publishedId();
+            if (newModel == RConstants::eod || !session->isModelSelected(newModel))
+                return publicationUnknown(tr("The new planar document changed during publication."));
+            return finishAccepted({{"operationId", operationId}, {"command", approved.command}, {"documentId", documentId},
+                {"documentRevision", QString::number(createdStamp.second)}, {"sessionEpoch", approved.sessionEpoch},
+                {"projectId", approved.planarProjectId}, {"summary", approved.nativePreview.value("summary")},
+                {"solveProposal", QJsonObject{{"documentId", documentId}, {"documentRevision", QString::number(createdStamp.second)},
+                    {"command", "analysis.run"}, {"arguments", QJsonObject{{"warningsAccepted",false}}}}}});
+        }
 
         if (preview.command == "experiment.run")
         {
@@ -6232,6 +6645,13 @@ bool ModelCommandHost::approvePreview(const QString &previewId)
     auto found = state->previews.find(previewId);
     if (found == state->previews.end() || found->second.approved || found->second.consumed
         || found->second.sessionEpoch != state->sessionEpoch) return false;
+    if (isPlanarStudyCommand(found->second.command))
+    {
+        auto &preview = found->second;
+        if (!preview.planarCandidate || !state->planarSourceIsCurrent(session, preview)) return false;
+        preview.approved = true;
+        return true;
+    }
     if (found->second.command == "experiment.run")
     {
         auto &preview = found->second;

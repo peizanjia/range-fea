@@ -20,6 +20,8 @@ qt_add_executable(fea
     src/study_diagnostics_widget.cpp
     src/study_diagnostics_widget.h
     src/planar_region.cpp
+    src/agent_planar_model.cpp
+    src/agent_planar_results.cpp
     src/planar_gmsh.cpp
     src/central_tab_widget.cpp
     src/clipping_plane_widget.cpp
@@ -738,7 +740,7 @@ if(RANGE_BUILD_TESTS)
     foreach(name IN ITEMS planar_region planar_annotations)
         qt_add_executable(tst_${name} tests/tst_${name}.cpp src/${name}.cpp)
         if(name STREQUAL "planar_region")
-            target_sources(tst_${name} PRIVATE src/planar_gmsh.cpp)
+            target_sources(tst_${name} PRIVATE src/planar_gmsh.cpp src/agent_planar_model.cpp)
             target_link_libraries(tst_${name} PRIVATE range-application-lib)
             if(TARGET range-gmsh-sketch)
                 add_dependencies(tst_${name} range-gmsh-sketch)
@@ -754,6 +756,15 @@ if(RANGE_BUILD_TESTS)
                 ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
         endif()
     endforeach()
+    qt_add_executable(tst_agent_planar_results tests/tst_agent_planar_results.cpp src/agent_planar_results.cpp)
+    target_include_directories(tst_agent_planar_results PRIVATE src)
+    target_link_libraries(tst_agent_planar_results PRIVATE range-application-lib Qt6::Gui Qt6::Test)
+    set_target_properties(tst_agent_planar_results PROPERTIES WIN32_EXECUTABLE FALSE MACOSX_BUNDLE FALSE)
+    add_test(NAME tst_agent_planar_results COMMAND tst_agent_planar_results)
+    if(WIN32)
+        set_tests_properties(tst_agent_planar_results PROPERTIES
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    endif()
     qt_add_executable(tst_video_encoder tests/tst_video_encoder.cpp
         src/video_encoder.cpp src/video_encoder.h src/video_settings.cpp)
     target_include_directories(tst_video_encoder PRIVATE src)
@@ -880,6 +891,7 @@ if(RANGE_BUILD_TESTS)
             "RANGE_AGENT_NATIVE_SOLVER=\"$<TARGET_FILE:fea-solver>\"")
         list(APPEND _fea_lifecycle_test_sources
             tests/tst_agent_task_runner.cpp tests/tst_agent_readonly_runner.cpp
+            tests/tst_agent_planar_workflow.cpp tests/tst_agent_planar_live.cpp
             tests/tst_agent_event_view.cpp tests/tst_agent_conversation_widget.cpp
             tests/tst_agent_conversation_history_widget.cpp
             tests/tst_agent_observation_boundaries.cpp)
@@ -935,6 +947,7 @@ if(RANGE_BUILD_TESTS)
     add_test(NAME tst_gui_host_context COMMAND tst_gui_model_lifecycle --host-context -o -,txt)
     if(RANGE_ENABLE_AGENT)
         add_test(NAME tst_agent_task_runner COMMAND tst_gui_model_lifecycle --agent-runner -o -,txt)
+        add_test(NAME tst_agent_planar_workflow COMMAND tst_gui_model_lifecycle --agent-planar-study -o -,txt)
         add_test(NAME tst_agent_readonly_runner COMMAND tst_gui_model_lifecycle --agent-readonly-runner -o -,txt)
         add_test(NAME tst_agent_conversation_history_widget COMMAND tst_gui_model_lifecycle --agent-conversation-history -o -,txt)
         add_test(NAME tst_agent_observation_boundaries COMMAND tst_gui_model_lifecycle --agent-observation-boundaries -o -,txt)
@@ -1054,7 +1067,7 @@ if(RANGE_BUILD_TESTS)
     endif()
     set(_fea_lifecycle_environment_tests tst_planar_canvas tst_planar_edit tst_gui_model_lifecycle tst_gui_host_context tst_solver_snapshot tst_extension_widget tst_project_session tst_native_job_registry tst_gui_model_operations)
     if(RANGE_ENABLE_AGENT)
-        list(APPEND _fea_lifecycle_environment_tests tst_agent_task_runner tst_agent_readonly_runner tst_agent_event_view tst_agent_conversation_widget)
+        list(APPEND _fea_lifecycle_environment_tests tst_agent_task_runner tst_agent_planar_workflow tst_agent_readonly_runner tst_agent_event_view tst_agent_conversation_widget)
     endif()
     set_tests_properties(${_fea_lifecycle_environment_tests} PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins;QT_FORCE_STDERR_LOGGING=1"
@@ -1067,6 +1080,11 @@ if(RANGE_BUILD_TESTS)
     # The combined GUI/model lifecycle suite includes long-running integration
     # workflows; keep its larger deadline separate from the short sibling tests.
     set_tests_properties(tst_gui_model_lifecycle PROPERTIES TIMEOUT 600)
+    if(RANGE_ENABLE_AGENT)
+        set_tests_properties(tst_agent_planar_workflow PROPERTIES TIMEOUT 300)
+        set_property(TEST tst_agent_planar_workflow APPEND PROPERTY ENVIRONMENT
+            "RANGE_TEST_GUI_SOLVER=$<TARGET_FILE:fea-solver>")
+    endif()
     # Recovery adds two real process interruptions, a continued solve, and
     # registry integrity checks to this suite; this is its harness deadline.
     # Includes repeated real CLI interruption/recovery and durable provenance

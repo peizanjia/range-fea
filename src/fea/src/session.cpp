@@ -2466,6 +2466,23 @@ bool Session::appendMeshCandidate(const QString &sourceDocumentId, const QString
                                   const RModel &candidate, uint *newModelId, QString *error,
                                   QString *createdDocumentId, bool *documentMayExist)
 {
+    if (sourceDocumentId.isEmpty() || candidate.getProblemTaskTree().getProblemTypeMask() != R_PROBLEM_NONE
+        || candidate.getNVariables() != 0)
+    {
+        if (error) *error = tr("A mesh candidate requires a source document, unbound physics and no inherited results.");
+        if (createdDocumentId) createdDocumentId->clear();
+        if (documentMayExist) *documentMayExist = false;
+        return false;
+    }
+    return appendGeneratedDocument(sourceDocumentId, sourceSessionEpoch, sourceRevision, sourceStateSha256,
+                                   candidate, newModelId, error, createdDocumentId, documentMayExist);
+}
+
+bool Session::appendGeneratedDocument(const QString &sourceDocumentId, const QString &sourceSessionEpoch,
+                                      quint64 sourceRevision, const QString &sourceStateSha256,
+                                      const RModel &candidate, uint *newModelId, QString *error,
+                                      QString *createdDocumentId, bool *documentMayExist)
+{
     if (error) error->clear();
     if (createdDocumentId) createdDocumentId->clear();
     if (documentMayExist) *documentMayExist = false;
@@ -2479,12 +2496,10 @@ bool Session::appendMeshCandidate(const QString &sourceDocumentId, const QString
     if (ModelCommandHost::isMutationBlocked())
         return reject(tr("Document mutation is currently blocked; mesh acceptance was not queued."));
     const uint sourceId = this->findModelByCommandIdentity(sourceDocumentId);
-    if (sourceId == RConstants::eod || sourceId >= uint(models.size())
+    if (!sourceDocumentId.isEmpty() && (sourceId == RConstants::eod || sourceId >= uint(models.size())
         || this->modelCommandStamp(sourceId) != qMakePair(sourceDocumentId, sourceRevision)
-        || RModelCommandService::stateFingerprint(models.at(int(sourceId))) != sourceStateSha256)
+        || RModelCommandService::stateFingerprint(models.at(int(sourceId))) != sourceStateSha256))
         return reject(tr("The mesh source document no longer matches its approved version."));
-    if (candidate.getProblemTaskTree().getProblemTypeMask() != R_PROBLEM_NONE || candidate.getNVariables() != 0)
-        return reject(tr("A mesh candidate must remain unbound and contain no inherited results."));
     Model accepted;
     static_cast<RModel &>(accepted) = candidate;
     accepted.setFileName(QString());

@@ -2638,9 +2638,9 @@ private slots:
         AgentTaskRunner evaluated(session->getModelCommandHost(), &workflow, nullptr,
             AgentTaskRunner::AccessPolicy::ReadWrite, AgentTaskRunner::EvaluationArm::FullTrusted);
         QString error;
-        bool canCorrect = true;
-        QVERIFY(!evaluated.validateTurn(parseProviderBody(providerBody({}, {badQuery})), &error, &canCorrect));
-        QVERIFY(!canCorrect);
+        QString correctableTool = "unexpected";
+        QVERIFY(!evaluated.validateTurn(parseProviderBody(providerBody({}, {badQuery})), &error, &correctableTool));
+        QVERIFY(correctableTool.isEmpty());
     }
 
     void nativeResultQueryPublishesOperationSpecificFields()
@@ -2677,6 +2677,30 @@ private slots:
         QVERIFY(accepts("nodal", {{"artifactId", "artifact"}, {"nodePhysicalId", 4294967294.0}}));
         QVERIFY(!accepts("nodal", {{"artifactId", "artifact"}, {"nodePhysicalId", 4294967295.0}}));
         QVERIFY(!accepts("nodal", {{"artifactId", "artifact"}, {"nodePhysicalId", "g:12"}}));
+    }
+
+    void malformedSolveProposalGetsOneLocalCorrectionWithoutExecution()
+    {
+        WorkflowProcess workflow;
+        AgentTaskRunner runner(Application::instance()->getSession()->getModelCommandHost(), &workflow);
+        QSignalSpy turns(&runner, &AgentTaskRunner::turnRequested);
+        QSignalSpy proposals(&runner, &AgentTaskRunner::proposalReady);
+        QSignalSpy finished(&runner, &AgentTaskRunner::finished);
+        runner.startTask("Run the requested model.");
+        QJsonObject proposal{{"command","analysis.run"},{"documentId","doc"},{"documentRevision","0"},
+            {"arguments",QJsonObject{{"unknown","private-rejected-marker"}}}};
+        const auto bad = parseProviderBody(providerBody({}, {providerCall("bad-run","document_propose",proposal)}));
+        runner.receiveTurn(turns.last()[0].toString(),bad);
+        QCOMPARE(turns.size(),2);
+        QCOMPARE(proposals.size(),0);
+        const auto feedback = turns.last()[1].toJsonArray().last().toObject().value("content").toString();
+        QVERIFY(feedback.contains("INVALID_TOOL_ARGUMENTS") && feedback.contains("warningsAccepted"));
+        QVERIFY(!feedback.contains("private-rejected-marker"));
+        proposal.insert("arguments",QJsonObject{});
+        QVERIFY(runner.validateTurn(parseProviderBody(providerBody({}, {providerCall("without-warning-waiver","document_propose",proposal)})),nullptr));
+        runner.receiveTurn(turns.last()[0].toString(),bad);
+        QCOMPARE(finished.size(),1);
+        QCOMPARE(proposals.size(),0);
     }
 
     void nativeResultToolReadsActualHostBrokerSamplesAndRejectsAnotherArtifact()
@@ -3782,6 +3806,8 @@ private slots:
             QSignalSpy finished(&runner, &AgentTaskRunner::finished);
             runner.startTask(QStringLiteral("Use only the selected evaluation arm."));
             QCOMPARE(requested.size(), 1);
+            const auto system = requested.first()[1].toJsonArray().first().toObject().value("content").toString();
+            QVERIFY(!system.contains("planar_model_create") && !system.contains("solveProposal"));
             const int hostEventCount = published.size();
             const QJsonObject validWrite = documentProposal(stamp.first, stamp.second);
             runner.receiveTurn(requested.first().at(0).toString(), parseProviderBody(providerBody({},

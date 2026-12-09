@@ -24,7 +24,8 @@ class ResultsVariableSelector : public VariableSelector
         QHash<QString, RVariableType> displayedVariables;
         QHash<QString, QHash<int, DisplayPreference>> displayPreferences;
         QHash<QString, QHash<int, QPair<double, double>>> automaticRanges;
-        bool refreshing = false;
+        enum class RefreshMode : unsigned char { Manual, Automatic, PickedField };
+        RefreshMode refreshMode = RefreshMode::Manual;
 };
 
 #endif // RESULTS_VARIABLE_SELECTOR_H

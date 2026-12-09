@@ -45,6 +45,7 @@
 #include <rbl_utils.h>
 #include <rgl_logger_handler.h>
 #include <rml_file_utils.h>
+#include "agent_planar_model.h"
 #include "application.h"
 #include "central_tab_widget.h"
 #include "action.h"
@@ -3837,6 +3838,164 @@ private slots:
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
 
+    void approvedPlanarPolygonCreatesOneDocumentFromEmptyProject()
+    {
+        auto *session = Application::instance()->getSession();
+        auto *host = session->getModelCommandHost();
+        QCOMPARE(session->getNModels(), 0u);
+        QTemporaryDir workspaces;
+        QVERIFY(workspaces.isValid());
+        const QString originalPath = workspaces.filePath("original");
+        const QString clonePath = workspaces.filePath("clone");
+        const QString previousPath = session->projectWorkspace();
+        const auto restore = qScopeGuard([&] {
+            session->clear();
+            session->openProject(previousPath);
+        });
+        QString error;
+        QVERIFY2(session->openProject(originalPath, &error), qPrintable(error));
+        const QString originalProjectId = session->getProjectCatalog()->projectId();
+        // At this stage the empty catalog is entirely described by its manifest.
+        // Clone its project ID before it records any operation in the original location.
+        QVERIFY(QDir().mkpath(clonePath));
+        QVERIFY(QFile::copy(QDir(originalPath).filePath("project.json"), QDir(clonePath).filePath("project.json")));
+        const auto token = [] { return QUuid::createUuid().toString(QUuid::WithoutBraces); };
+        const auto call = [&](const QString &operation, const QJsonObject &parameters) {
+            return host->handle({{"apiVersion", "range.host/v1"}, {"requestId", token()},
+                                 {"operation", operation}, {"parameters", parameters}});
+        };
+        QJsonObject parameters{{"command", "planar.model.create"}, {"commandVersion", 1},
+            {"arguments", QJsonObject{{"name", "Rectangle"}, {"thicknessM", 0.01}, {"targetEdgeLengthM", 0.25},
+                {"verticesM", QJsonArray{QJsonArray{0, 0}, QJsonArray{2, 0}, QJsonArray{2, 1}, QJsonArray{0, 1}}}}}};
+        auto withTarget = parameters;
+        withTarget.insert("target", QJsonObject{{"documentId", token()}, {"sessionEpoch", host->sessionEpoch()}});
+        QCOMPARE(call("command.preview", withTarget).value("code").toString(), QString("INVALID_PARAMETERS"));
+        auto withRevision = parameters;
+        withRevision.insert("expectedDocumentRevision", 0);
+        QCOMPARE(call("command.preview", withRevision).value("code").toString(), QString("INVALID_PARAMETERS"));
+        const auto prepared = call("command.preview", parameters);
+        QVERIFY2(prepared.value("status") == QJsonValue("preview"), qPrintable(prepared.value("message").toString()));
+        const auto receipt = prepared.value("result").toObject();
+        QVERIFY(!receipt.value("summary").toObject().isEmpty());
+        QCOMPARE(session->getNModels(), 0u);
+        const auto previewId = receipt.value("previewId").toString();
+        const QJsonObject execution{{"previewId", previewId}, {"idempotencyKey", token()}};
+        QCOMPARE(call("command.execute", execution).value("code").toString(), QString("AUTHORIZATION_REQUIRED"));
+        QCOMPARE(session->getNModels(), 0u);
+        QVERIFY(host->approvePreview(previewId));
+        const auto committed = call("command.execute", execution);
+        QVERIFY2(committed.value("status") == QJsonValue("accepted"), qPrintable(committed.value("message").toString()));
+        const auto created = committed.value("result").toObject();
+        QCOMPARE(session->getNModels(), 1u);
+        const auto stamp = session->modelCommandStamp(0);
+        QCOMPARE(created.value("documentId").toString(), stamp.first);
+        QCOMPARE(created.value("documentRevision").toString(), QString::number(stamp.second));
+        QCOMPARE(created.value("summary"), receipt.value("summary"));
+        QVERIFY(session->getModel(0).getFileName().isEmpty());
+        QVERIFY(session->getModel(0).getNSurfaces() > 0);
+        QVERIFY(session->isModelSelected(0));
+        QVERIFY(!created.value("acceptedSnapshotRef").toObject().value("modelSha256").toString().isEmpty());
+        QCOMPARE(call("command.execute", execution).value("result").toObject(), created);
+        QCOMPARE(call("command.execute", {{"previewId", previewId}, {"idempotencyKey", token()}}).value("code").toString(), QString("PREVIEW_ALREADY_EXECUTED"));
+        QCOMPARE(session->getNModels(), 1u);
+        const QJsonObject operationLookup{{"operationId", created.value("operationId")}};
+        const QJsonObject keyLookup{{"idempotencyKey", execution.value("idempotencyKey")}};
+        QCOMPARE(call("operation.query", operationLookup).value("status").toString(), QString("ok"));
+        session->clear();
+        const auto verifyIsolated = [&] {
+            QCOMPARE(call("operation.query", operationLookup).value("code").toString(), QString("OPERATION_NOT_FOUND"));
+            QCOMPARE(call("operation.query", keyLookup).value("code").toString(), QString("OPERATION_NOT_FOUND"));
+            QCOMPARE(call("command.execute", execution).value("code").toString(), QString("STALE_PROJECT"));
+            QCOMPARE(session->getNModels(), 0u);
+        };
+        QVERIFY2(session->openProject(clonePath, &error), qPrintable(error));
+        QCOMPARE(session->getProjectCatalog()->projectId(), originalProjectId);
+        verifyIsolated();
+        // Replacing the original project at the same location independently exercises the project ID gate.
+        QVERIFY(QDir(workspaces.path()).rename("original", "archived"));
+        QVERIFY2(session->openProject(originalPath, &error), qPrintable(error));
+        QVERIFY(session->getProjectCatalog()->projectId() != originalProjectId);
+        verifyIsolated();
+    }
+
+    void readOnlyPlanarAssessmentRecognizesReopenedProjectSnapshot()
+    {
+        auto *application = Application::instance();
+        auto *session = application->getSession();
+        auto *host = session->getModelCommandHost();
+        auto &manager = SolverManager::getInstance();
+        auto *settings = application->getApplicationSettings();
+        const auto previousSolver = settings->getSolverPath();
+        QString executable = QStringLiteral("fea-solver");
+#ifdef Q_OS_WIN
+        executable += ".exe";
+#endif
+        const QFileInfo solver(qEnvironmentVariable("RANGE_TEST_GUI_SOLVER",
+            QDir(QCoreApplication::applicationDirPath()).filePath("../fea-solver/" + executable)));
+        if (!solver.isExecutable()) QSKIP("This case requires the checkout's built fea-solver.");
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        const auto previousProject = session->projectWorkspace();
+        const auto restore = qScopeGuard([&] {
+            session->clear();
+            session->openProject(previousProject);
+            settings->setSolverPath(previousSolver);
+        });
+        settings->setSolverPath(solver.canonicalFilePath());
+        QString error;
+        QVERIFY2(session->openProject(files.filePath("project"), &error), qPrintable(error));
+        const QJsonValue off = QJsonValue::Null;
+        const QJsonObject input{{"name", "Rectangle"}, {"thicknessM", 0.01}, {"targetEdgeLengthM", 0.25},
+            {"verticesM", QJsonArray{QJsonArray{0, 0}, QJsonArray{2, 0}, QJsonArray{2, 1}, QJsonArray{0, 1}}},
+            {"material", QJsonObject{{"youngModulusPa", 210e9}, {"poissonRatio", 0.3}, {"densityKgM3", 7850}}},
+            {"boundaries", QJsonArray{
+                QJsonObject{{"edgeIndex", 3}, {"kind", "displacement"}, {"values", QJsonArray{0, 0, off}}},
+                QJsonObject{{"vertexIndex", 2}, {"kind", "force"}, {"values", QJsonArray{off, -1000, off}}}}}};
+        Model model;
+        QJsonObject summary;
+        QVERIFY2(AgentPlanarModel::create(input, model, summary, error), qPrintable(error));
+        model.initializeMeshInput();
+        ModelIO::save(model, files.filePath("rectangle.rbm"), false);
+        QVERIFY(model.getLoadedSourceBinding());
+        auto *project = session->getProjectCatalog();
+        const QString persistentId = project->registerDocument(*model.getLoadedSourceBinding(), model.getName(), {}, &error);
+        QVERIFY2(!persistentId.isEmpty(), qPrintable(error));
+        QVERIFY2(session->openProjectDocument(project->projectId(), persistentId, false, &error), qPrintable(error));
+        const auto original = session->modelCommandStamp(0);
+        const auto frozen = session->createDocumentSnapshot(0, &error);
+        QVERIFY2(!frozen.isEmpty(), qPrintable(error));
+        const auto jobId = manager.submitValidated(uint(0), frozen, true, &error);
+        QVERIFY2(!jobId.isEmpty(), qPrintable(error));
+        // Close the original runtime instance before result publication so the saved input stays clean.
+        session->clear();
+        QJsonObject job;
+        const QStringList terminal{"succeeded", "failed", "cancelled", "interrupted"};
+        QTRY_VERIFY_WITH_TIMEOUT(terminal.contains((job = manager.jobQuery(jobId)).value("state").toString()), 90000);
+        QVERIFY2(job.value("state") == QJsonValue("succeeded"), qPrintable(job.value("message").toString()));
+        QVERIFY2(session->openProjectDocument(project->projectId(), persistentId, false, &error), qPrintable(error));
+        QVERIFY(session->modelCommandStamp(0).first != original.first);
+        const auto pin = [&] {
+            const auto stamp = session->modelCommandStamp(0);
+            return QJsonObject{{"documentId", stamp.first}, {"sessionEpoch", host->sessionEpoch()},
+                {"documentRevision", double(stamp.second)}, {"persistentProject", session->documentProjectContext(0)}};
+        };
+        const auto assess = [&](const QJsonObject &pinned) {
+            return host->handleReadOnly({{"apiVersion", "range.host/v1"}, {"requestId", QUuid::createUuid().toString(QUuid::WithoutBraces)},
+                {"operation", "planar.result.assess"}, {"parameters", QJsonObject{{"jobId", jobId},
+                    {"artifactId", job.value("resultArtifactId")}}}}, {pinned});
+        };
+        const auto reopened = pin();
+        const auto first = assess(reopened);
+        QVERIFY2(first.value("status") == QJsonValue("ok"), qPrintable(first.value("message").toString()));
+        QCOMPARE(first.value("result").toObject().value("sourceRuntimeStamp").toObject().value("documentId").toString(), original.first);
+        session->getModel(0).getSurface(0).setThickness(0.02);
+        session->setProblemChanged(0);
+        QCOMPARE(assess(reopened).value("code").toString(), QString("STALE_SOURCE_SNAPSHOT"));
+        const auto changed = pin();
+        QVERIFY(changed.value("persistentProject").toObject().value("sourceRevision") != frozen.value("sourceRevision"));
+        QCOMPARE(assess(changed).value("code").toString(), QString("READ_ONLY_SCOPE_DENIED"));
+    }
+
     void documentListChangesPreserveEachHistory()
     {
         auto *session = Application::instance()->getSession();
@@ -4110,6 +4269,8 @@ private slots:
 int runGuiHostContextTests(int argc, char **argv);
 #if RANGE_ENABLE_AGENT
 int runAgentTaskRunnerTests(int argc, char **argv);
+int runAgentPlanarWorkflowTests(int argc, char **argv);
+int runAgentPlanarLiveTests(int argc, char **argv);
 int runAgentReadOnlyRunnerTests(int argc, char **argv);
 int runAgentConversationHistoryWidgetTests(int argc, char **argv);
 int runAgentObservationBoundaryTests(int argc, char **argv);
@@ -4242,6 +4403,8 @@ int main(int argc, char **argv)
     const bool hostContext = argc > 1 && QByteArray(argv[1]) == "--host-context";
 #if RANGE_ENABLE_AGENT
     const bool agentRunner = argc > 1 && QByteArray(argv[1]) == "--agent-runner";
+    const bool agentPlanarStudy = argc > 1 && QByteArray(argv[1]) == "--agent-planar-study";
+    const bool agentPlanarLive = argc > 1 && QByteArray(argv[1]) == "--agent-planar-live";
     const bool agentReadOnly = argc > 1 && QByteArray(argv[1]) == "--agent-readonly-runner";
     const bool agentHistory = argc > 1 && QByteArray(argv[1]) == "--agent-conversation-history";
     const bool observationBoundaries = argc > 1 && QByteArray(argv[1]) == "--agent-observation-boundaries";
@@ -4278,7 +4441,7 @@ int main(int argc, char **argv)
         || nativeJobs || modelOperations || nativeResults || planarCanvas || planarEdit || currentModelWorkflow || recoveryInteraction
         || modelCommitRecovery || piezoHistory || piezoWorkbench || piezoSolverRecovery;
 #if RANGE_ENABLE_AGENT
-    selectedSuite = selectedSuite || agentRunner || agentReadOnly || agentHistory || observationBoundaries
+    selectedSuite = selectedSuite || agentRunner || agentPlanarStudy || agentPlanarLive || agentReadOnly || agentHistory || observationBoundaries
         || agentEventView || agentConversation || scientificProvider;
 #endif
     if (selectedSuite)
@@ -4289,6 +4452,8 @@ int main(int argc, char **argv)
     const int result = hostContext ? runGuiHostContextTests(argc, argv)
 #if RANGE_ENABLE_AGENT
         : agentRunner ? runAgentTaskRunnerTests(argc, argv)
+        : agentPlanarStudy ? runAgentPlanarWorkflowTests(argc, argv)
+        : agentPlanarLive ? runAgentPlanarLiveTests(argc, argv)
         : agentReadOnly ? runAgentReadOnlyRunnerTests(argc, argv)
         : agentHistory ? runAgentConversationHistoryWidgetTests(argc, argv)
         : observationBoundaries ? runAgentObservationBoundaryTests(argc, argv)

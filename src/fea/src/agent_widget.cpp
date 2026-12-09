@@ -1732,6 +1732,48 @@ AgentWidget::AgentWidget(ModelCommandHost *host, WorkflowProcess *workflow, QWid
             || origin == QStringLiteral("experiment");
         const auto command = hostCommandProposal ? value.value("command").toString()
                                                   : normalized.value("command").toString();
+        if (origin == "document" && (command == "planar.model.create" || command == "planar.mesh.refine"))
+        {
+            const auto summary = value.value("summary").toObject();
+            const auto compactArray = [](const QJsonValue &v) {
+                return QString::fromUtf8(QJsonDocument(v.toArray()).toJson(QJsonDocument::Compact));
+            };
+            QStringList lines;
+            if (command == "planar.model.create")
+            {
+                const auto recipe = summary.value("parameters").toObject();
+                lines << tr("Create %1 · %2 triangles, %3 nodes").arg(recipe.value("name").toString())
+                    .arg(summary.value("surfaceElements").toInt()).arg(summary.value("nodes").toInt());
+                lines << tr("Outline (m) %1").arg(compactArray(recipe.value("verticesM")));
+                lines << tr("Thickness %1 m · target edge %2 m").arg(recipe.value("thicknessM").toDouble())
+                    .arg(recipe.value("targetEdgeLengthM").toDouble());
+                const auto material = recipe.value("material").toObject();
+                if (!material.isEmpty())
+                    lines << tr("E %1 Pa · Poisson ratio %2 · density %3 kg/m³").arg(material.value("youngModulusPa").toDouble())
+                        .arg(material.value("poissonRatio").toDouble()).arg(material.value("densityKgM3").toDouble());
+                for (const auto &entry : summary.value("boundaries").toArray())
+                {
+                    const auto boundary = entry.toObject();
+                    lines << tr("%1 on %2  %3 %4").arg(boundary.value("kind").toString(), boundary.value("targetId").toString(),
+                        compactArray(boundary.value("values")), boundary.value("kind") == QJsonValue("force") ? tr("N") : tr("m"));
+                }
+            }
+            else
+            {
+                lines << tr("Create a locally refined mesh · %1 → %2 surface elements")
+                    .arg(summary.value("beforeSurfaceElements").toInt()).arg(summary.value("afterSurfaceElements").toInt());
+                lines << tr("Center (m) %1 · radius %2 m").arg(compactArray(summary.value("positionM")))
+                    .arg(summary.value("radiusM").toDouble());
+                lines << tr("Source job %1").arg(value.value("arguments").toObject().value("jobId").toString());
+            }
+            if (command == "planar.model.create" || value.value("solveAfterApproval").toBool())
+                lines << tr("In Auto mode, approval also permits one solve on this revision. Solver warnings require separate approval.");
+            preview->setMinimumHeight(145);
+            preview->setMaximumHeight(300);
+            preview->setPlainText(lines.join('\n'));
+            updateAvailability();
+            return;
+        }
         if(origin==QStringLiteral("document")&&command==QStringLiteral("piezo.configure-experiment")) {
             preview->setMinimumHeight(180);preview->setMaximumHeight(360);
             preview->setPlainText(piezoExperimentReviewText(value,&trustedExperimentReviewComplete));

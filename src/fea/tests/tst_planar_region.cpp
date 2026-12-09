@@ -3,6 +3,7 @@
 #include <QTemporaryDir>
 #include <rmesh_sensitivity.h>
 #include <rml_model.h>
+#include "agent_planar_model.h"
 #include "planar_region.h"
 #include "planar_gmsh.h"
 #include <array>
@@ -13,6 +14,11 @@
 
 namespace
 {
+QJsonObject boundary(const QString &indexField, int index, const QString &kind, const QJsonArray &values)
+{
+    return {{indexField, index}, {"kind", kind}, {"values", values}};
+}
+
 double cross(const QPointF &a,const QPointF &b) { return a.x()*b.y()-a.y()*b.x(); }
 QPointF point(const RModel &model,uint id) { return {model.getNode(id).getX(),model.getNode(id).getY()}; }
 double surfaceArea(const RModel &model)
@@ -144,6 +150,217 @@ class PlanarRegionTest : public QObject
 {
     Q_OBJECT
 private slots:
+    void agentCreatesCoarseLWithFreeLoadedVertex()
+    {
+        RModel model;
+        QJsonObject summary;
+        QString error;
+        const QJsonObject input{{"name", "L plate"},
+            {"verticesM", QJsonArray{QJsonArray{0, 0}, QJsonArray{0.12, 0}, QJsonArray{0.12, 0.04},
+                                     QJsonArray{0.04, 0.04}, QJsonArray{0.04, 0.12}, QJsonArray{0, 0.12}}},
+            {"thicknessM", 0.005}, {"targetEdgeLengthM", 0.015},
+            {"material", QJsonObject{{"youngModulusPa", 2.1e11}, {"poissonRatio", 0.3}, {"densityKgM3", 7850}}},
+            {"boundaries", QJsonArray{
+                 boundary("edgeIndex", 0, "displacement", {0, 0, QJsonValue::Null}),
+                 boundary("vertexIndex", 4, "force", {QJsonValue::Null, -1000, QJsonValue::Null})}}};
+        QVERIFY2(AgentPlanarModel::create(input, model, summary, error), qPrintable(error));
+        QCOMPARE(model.getProblemTaskTree().getProblemTypeMask(), RProblemTypeMask(R_PROBLEM_STRESS));
+        QCOMPARE(model.getNSurfaces(), 1u);
+        QCOMPARE(model.getNLines(), 6u);
+        QCOMPARE(model.getNPoints(), 6u);
+        QVERIFY(std::abs(surfaceArea(model) - 0.008) < 1e-12);
+        const auto &surface = model.getSurface(0);
+        QCOMPARE(surface.getStructuralFormulation(), RElementFormulation::PlaneStress);
+        QCOMPARE(surface.getThickness(), 0.005);
+        const auto &material = surface.getMaterial();
+        const auto modulus = material.findPosition(RMaterialProperty::ModulusOfElasiticity);
+        QVERIFY(modulus < material.size());
+        QCOMPARE(material.get(modulus).getValue(0), 2.1e11);
+        const auto &uz = surface.getBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT);
+        QVERIFY(uz.getComponent(uz.findComponentPosition(R_VARIABLE_DISPLACEMENT_Z)).getEnabled());
+        QCOMPARE(summary.value("surfaceElements").toInt(), int(surface.size()));
+        QCOMPARE(summary.value("nodes").toInt(), int(model.getNNodes()));
+        const auto targets = summary.value("targets").toObject();
+        const auto fixed = targets.value("edges").toArray().at(0).toObject();
+        const auto loaded = targets.value("vertices").toArray().at(4).toObject();
+        const uint load = model.findNodePositionByPhysicalId(loaded.value("nodePhysicalId").toInt());
+        QVERIFY(load < model.getNNodes());
+        QVERIFY(QLineF(point(model, load), {.04, .12}).length() < 1e-12);
+        uint supports = 0, loads = 0;
+        for (uint i = 0; i < model.getNLines(); ++i)
+        {
+            const auto &line = model.getLine(i);
+            if (!line.hasBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT)) continue;
+            ++supports;
+            QCOMPARE(fixed.value("targetId").toString(), QString("g:%1").arg(line.getPhysicalId()));
+            const auto &bc = line.getBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT);
+            for (auto component : {R_VARIABLE_DISPLACEMENT_X, R_VARIABLE_DISPLACEMENT_Y})
+            {
+                const auto &value = bc.getComponent(bc.findComponentPosition(component));
+                QVERIFY(value.getEnabled());
+                QCOMPARE(value.getValue(0), 0.0);
+            }
+            for (uint j = 0; j < line.size(); ++j)
+            {
+                const auto &edge = model.getElement(line.get(j));
+                for (uint k = 0; k < edge.size(); ++k)
+                {
+                    QVERIFY(edge.getNodeId(k) != load);
+                    QVERIFY(std::abs(model.getNode(edge.getNodeId(k)).getY()) < 1e-12);
+                }
+            }
+        }
+        for (uint i = 0; i < model.getNPoints(); ++i)
+        {
+            const auto &group = model.getPoint(i);
+            if (!group.hasBoundaryCondition(R_BOUNDARY_CONDITION_FORCE)) continue;
+            ++loads;
+            QCOMPARE(loaded.value("targetId").toString(), QString("g:%1").arg(group.getPhysicalId()));
+            QCOMPARE(model.getElement(group.get(0)).getNodeId(0), load);
+            const auto &bc = group.getBoundaryCondition(R_BOUNDARY_CONDITION_FORCE);
+            const auto &fy = bc.getComponent(bc.findComponentPosition(R_VARIABLE_FORCE_Y));
+            QVERIFY(fy.getEnabled());
+            QCOMPARE(fy.getValue(0), -1000.0);
+        }
+        QCOMPARE(supports, 1u);
+        QCOMPARE(loads, 1u);
+        QVERIFY2(RMeshSensitivity::eligibility(model).isEmpty(), qPrintable(RMeshSensitivity::eligibility(model)));
+    }
+
+    void agentCreatesCustomPolygonAndRejectsInvalidRecipesAtomically()
+    {
+        const QJsonValue off = QJsonValue::Null;
+        const auto fixX = boundary("edgeIndex", 1, "displacement", {0, off, off});
+        const auto fixY = boundary("edgeIndex", 2, "displacement", {off, 0, off});
+        const auto load = boundary("vertexIndex", 3, "force", {20, off, off});
+        const QJsonObject material{{"youngModulusPa", 1e9}, {"poissonRatio", 0.28}, {"densityKgM3", 1800}};
+        const QJsonObject input{{"name", "Sloping plate"},
+            {"verticesM", QJsonArray{QJsonArray{2, 3}, QJsonArray{1, 4}, QJsonArray{3, 6}, QJsonArray{4, 5}}},
+            {"thicknessM", 0.02}, {"targetEdgeLengthM", 0.4}, {"material", material},
+            {"boundaries", QJsonArray{load, fixX, fixY}}};
+        RModel model;
+        QJsonObject summary;
+        QString error;
+        QVERIFY2(AgentPlanarModel::validateArguments(input, error), qPrintable(error));
+        QVERIFY2(AgentPlanarModel::create(input, model, summary, error), qPrintable(error));
+        QCOMPARE(summary.value("parameters").toObject(), input);
+        QCOMPARE(model.getName(), QString("Sloping plate"));
+        QVERIFY(std::abs(surfaceArea(model) - 4.0) < 1e-9);
+        QCOMPARE(summary.value("material").toObject(), material);
+        const auto targets = summary.value("targets").toObject();
+        const auto edges = targets.value("edges").toArray();
+        const auto vertices = targets.value("vertices").toArray();
+        const auto conditions = summary.value("boundaries").toArray();
+        QCOMPARE(conditions.size(), 3);
+        const auto loaded = conditions[0].toObject();
+        QCOMPARE(loaded.value("targetId"), vertices[3].toObject().value("targetId"));
+        QCOMPARE(loaded.value("nodePhysicalId"), vertices[3].toObject().value("nodePhysicalId"));
+        const uint loadNode = model.findNodePositionByPhysicalId(loaded.value("nodePhysicalId").toInt());
+        QVERIFY(loadNode < model.getNNodes());
+        QVERIFY(QLineF(point(model, loadNode), {4, 5}).length() < 1e-9);
+        for (int i = 1; i <= 2; ++i)
+        {
+            const auto id = conditions[i].toObject().value("targetId");
+            QCOMPARE(id, edges[i].toObject().value("targetId"));
+            REntityGroupType type;
+            uint line;
+            QVERIFY(model.findElementGroupByPhysicalId(id.toString().mid(2).toUInt(), &type, &line));
+            QCOMPARE(type, R_ENTITY_GROUP_LINE);
+            const auto &bc = model.getLine(line).getBoundaryCondition(R_BOUNDARY_CONDITION_DISPLACEMENT);
+            QCOMPARE(bc.getComponent(bc.findComponentPosition(R_VARIABLE_DISPLACEMENT_X)).getEnabled(), i == 1);
+            QCOMPARE(bc.getComponent(bc.findComponentPosition(R_VARIABLE_DISPLACEMENT_Y)).getEnabled(), i == 2);
+        }
+        const auto expectedSummary = summary;
+        const uint nodes = model.getNNodes();
+        const auto reject = [&](const QJsonObject &bad) {
+            QVERIFY(!AgentPlanarModel::validateArguments(bad, error));
+            QVERIFY(!error.isEmpty());
+            QVERIFY(!AgentPlanarModel::create(bad, model, summary, error));
+            QVERIFY(!error.isEmpty());
+            QCOMPARE(summary, expectedSummary);
+            QCOMPARE(model.getNNodes(), nodes);
+            QCOMPARE(model.getName(), QString("Sloping plate"));
+        };
+        for (const auto &override : QList<QJsonObject>{
+                 {{"targetEdgeLengthM", 1e-12}}, {{"thicknessM", 0}}, {{"material", QJsonObject{}}},
+                 {{"boundaries", true}}, {{"name", "../Sloping plate"}},
+                 {{"verticesM", QJsonArray{QJsonArray{0, 0}, QJsonArray{2, 2}, QJsonArray{0, 2}, QJsonArray{3, 0}}}},
+                 {{"verticesM", QJsonArray{QJsonArray{0, 0}, QJsonArray{0, 0}, QJsonArray{2, 0}, QJsonArray{0, 2}}}},
+                 {{"extraField", true}}})
+        {
+            auto invalid = input;
+            invalid.insert(override.begin().key(), override.begin().value());
+            reject(invalid);
+        }
+        auto invalid = input;
+        auto badMaterial = material;
+        badMaterial.insert("poissonRatio", 0.5);
+        invalid.insert("material", badMaterial);
+        reject(invalid);
+        badMaterial = material;
+        badMaterial.insert("densityKgM3", -1);
+        invalid.insert("material", badMaterial);
+        reject(invalid);
+        invalid = input;
+        auto fractional = load;
+        fractional.insert("vertexIndex", 1.5);
+        auto twoTargets = fixX;
+        twoTargets.insert("vertexIndex", 0);
+        const auto forceX2 = boundary("vertexIndex", 2, "force", {1, off, off});
+        for (const auto &bad : QList<QJsonArray>{
+                 {fractional}, {twoTargets}, {fixX, fixX}, {load, load}, {forceX2, fixX}, {fixX, forceX2},
+                 {fixX, boundary("vertexIndex", 1, "displacement", {0.001, off, off})},
+                 {fixX, boundary("edgeIndex", 2, "displacement", {0.002, off, off})},
+                 {boundary("edgeIndex", 0, "force", {1, 2, off})},
+                 {boundary("vertexIndex", -1, "force", {1, 2, off})},
+                 {boundary("vertexIndex", 1, "force", {off, off, 2})},
+                 {boundary("vertexIndex", 1, "force", {off, off, off})},
+                 {boundary("vertexIndex", 3, "displacement", {true, 0, off})}})
+        {
+            invalid.insert("boundaries", bad);
+            reject(invalid);
+        }
+        invalid = input;
+        invalid.remove("verticesM");
+        reject(invalid);
+    }
+
+    void agentCreatesRectangleWithoutMaterialOrUserBoundaries()
+    {
+        const QJsonObject input{{"name", "Rectangle"}, {"thicknessM", 0.01}, {"targetEdgeLengthM", 0.2},
+            {"verticesM", QJsonArray{QJsonArray{0, 0}, QJsonArray{0, 1}, QJsonArray{2, 1}, QJsonArray{2, 0}}}};
+        RModel model;
+        QJsonObject summary;
+        QString error;
+        QVERIFY2(AgentPlanarModel::create(input, model, summary, error), qPrintable(error));
+        QVERIFY(summary.value("material").isNull());
+        QCOMPARE(model.getSurface(0).getMaterial().size(), 0u);
+        QCOMPARE(model.getSurface(0).getNBoundaryConditions(), 1u); // plane-stress UZ
+        QVERIFY(summary.value("boundaries").toArray().isEmpty());
+        for (uint i = 0; i < model.getNLines(); ++i) QCOMPARE(model.getLine(i).getNBoundaryConditions(), 0u);
+        for (uint i = 0; i < model.getNPoints(); ++i) QCOMPARE(model.getPoint(i).getNBoundaryConditions(), 0u);
+        const auto targets = summary.value("targets").toObject();
+        QCOMPARE(targets.value("face").toObject().value("targetId").toString(),
+                 QString("g:%1").arg(model.getSurface(0).getPhysicalId()));
+        const auto vertices = targets.value("vertices").toArray();
+        const auto edges = targets.value("edges").toArray();
+        QCOMPARE(vertices.size(), 4);
+        QCOMPARE(edges.size(), 4);
+        for (int i = 0; i < 4; ++i)
+        {
+            const auto vertex = vertices[i].toObject();
+            QCOMPARE(vertex.value("vertexIndex").toInt(-1), i);
+            const auto xy = input.value("verticesM").toArray()[i].toArray();
+            const uint node = model.findNodePositionByPhysicalId(vertex.value("nodePhysicalId").toInt());
+            QVERIFY(node < model.getNNodes());
+            QVERIFY(QLineF(point(model, node), {xy[0].toDouble(), xy[1].toDouble()}).length() < 1e-12);
+            QCOMPARE(edges[i].toObject().value("edgeIndex").toInt(-1), i);
+        }
+        auto noConditions = input;
+        noConditions.insert("boundaries", QJsonArray{});
+        QVERIFY2(AgentPlanarModel::validateArguments(noConditions, error), qPrintable(error));
+    }
+
     void quadraticMidpointRoundingRejectsAnInvertedMapping()
     {
         const double origin=std::ldexp(1.,52);

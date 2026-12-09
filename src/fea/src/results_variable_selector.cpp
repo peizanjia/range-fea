@@ -1,6 +1,7 @@
 #include "results_variable_selector.h"
 #include "application.h"
 #include "color_scale.h"
+#include "model_command_host.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +10,8 @@
 
 #include <QLocale>
 #include <QSignalBlocker>
+#include <QScopedValueRollback>
+#include <QTimer>
 
 ResultsVariableSelector::ResultsVariableSelector(QWidget *parent) :
     VariableSelector(std::vector<RVariableType>(),parent)
@@ -23,6 +26,18 @@ ResultsVariableSelector::ResultsVariableSelector(QWidget *parent) :
     connect(session, &Session::modelRemoved, this, &ResultsVariableSelector::populate);
     connect(session, &Session::resultsChanged, this, &ResultsVariableSelector::populate);
     connect(session, &Session::modelSelectionChanged, this, &ResultsVariableSelector::populate);
+    connect(session->getModelCommandHost(), &ModelCommandHost::eventPublished, this, [this, session](const QJsonObject &event) {
+        if (event.value("type") != QJsonValue("document.result_field_displayed")) return;
+        const auto selected = session->getSelectedModelIDs();
+        if (selected.size() != 1) return;
+        const auto stamp = session->modelCommandStamp(selected.first());
+        const auto field = RVariable::getTypeFromId(event.value("variableId").toString());
+        if (event.value("documentId") != QJsonValue(stamp.first) || event.value("revision") != QJsonValue(QString::number(stamp.second))
+            || field == R_VARIABLE_NONE || session->getModel(selected.first()).findVariable(field) == RConstants::eod) return;
+        documentVariables.insert(stamp.first, field);
+        const QScopedValueRollback<RefreshMode> guard(refreshMode, RefreshMode::PickedField);
+        populate();
+    });
     connect(session, &Session::runtimeDocumentRemoved, this, [this](const QString &documentId) {
         documentVariables.remove(documentId);
         displayedVariables.remove(documentId);
@@ -46,6 +61,19 @@ void ResultsVariableSelector::populate()
     auto *session = Application::instance()->getSession();
     const QList<uint> selected = session->getSelectedModelIDs();
     const QString documentId = selected.size() == 1 ? session->modelCommandStamp(selected.first()).first : QString{};
+    if (selected.size() == 1 && session->getModel(selected.first()).getNVariables() && session->isVerifiedArtifactPublication(selected.first()))
+    {
+        // Publication verifies the decoded MODEL, including its stored rendering metadata,
+        // after modelAdded and selection callbacks. Initialize contours after that boundary.
+        const auto stamp = session->modelCommandStamp(selected.first());
+        QTimer::singleShot(0, this, [this, session, stamp] {
+            const auto current = session->getSelectedModelIDs();
+            if (current.size() == 1 && session->modelCommandStamp(current.first()) == stamp
+                && !session->isVerifiedArtifactPublication(current.first()) && !displayedVariables.contains(stamp.first))
+                populate();
+        });
+        return;
+    }
     RVariableType preferred = selected.size() == 1
         ? documentVariables.value(documentId, R_VARIABLE_NONE) : getCurrentVariableType();
     // Keep an existing manual contour choice when opening a result document.
@@ -85,15 +113,17 @@ void ResultsVariableSelector::populate()
             setCurrentIndex(count() > 1 ? 1 : 0);
     }
     // The selected entities and computed range can change even if the variable stays the same.
-    refreshing = true;
+    const QScopedValueRollback<RefreshMode> guard(refreshMode, refreshMode == RefreshMode::PickedField
+                                                  ? RefreshMode::PickedField : RefreshMode::Automatic);
     emit resultsVariableSelected(getCurrentVariableType());
-    refreshing = false;
 }
 
 void ResultsVariableSelector::applyCurrentVariable()
 {
     auto *session = Application::instance()->getSession();
     const auto selected = session->getSelectedModelIDs();
+    const bool refreshing = refreshMode != RefreshMode::Manual;
+    const bool displayingPickedField = refreshMode == RefreshMode::PickedField;
     // A refresh of a multi-document inspector must retain each document's own
     // rendering setup. An explicit field choice can still apply to all of them.
     if (refreshing && selected.size() != 1) return;
@@ -107,7 +137,7 @@ void ResultsVariableSelector::applyCurrentVariable()
         const uint position = model.findVariable(type);
         if (type != R_VARIABLE_NONE && position == RConstants::eod) continue;
         if (type == R_VARIABLE_NONE && !initialized && refreshing) continue;
-        const bool changedField = !initialized || previous != type;
+        const bool changedField = !initialized || previous != type || displayingPickedField;
         bool changed = false;
         if (changedField)
         {
@@ -134,7 +164,7 @@ void ResultsVariableSelector::applyCurrentVariable()
                 auto *group = model.getEntityGroupPtr(g);
                 // Preserve imported manual mappings; generated cuts/vector
                 // fields also retain their own independent variable choices.
-                if (manualMapping || (type != R_VARIABLE_NONE && g >= model.getNElementGroups())) continue;
+                if (displayingPickedField || manualMapping || (type != R_VARIABLE_NONE && g >= model.getNElementGroups())) continue;
                 auto &data = group->getData();
                 const auto before = data.getVariableData();
                 data.clearVariableDisplayType(R_ENTITY_GROUP_VARIABLE_DISPLAY_SCALAR);
@@ -147,7 +177,7 @@ void ResultsVariableSelector::applyCurrentVariable()
                 auto &variable = model.getVariable(v);
                 auto &data = variable.getVariableData();
                 const bool show = variable.getType() == type && preference.legend;
-                if (!manualMapping || variable.getType() == type)
+                if (displayingPickedField || !manualMapping || variable.getType() == type)
                     if (data.getDisplayValueRange() != show)
                     { data.setDisplayValueRange(show); changed = true; }
             }
