@@ -1,6 +1,7 @@
 """Build the Windows classroom edition using the project's existing CMake and CPack targets."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,12 @@ WORK = ROOT / "artifacts" / "coursework-windows"
 
 
 def verify_zip(archive, gmsh_enabled=False):
+    demo_models = (
+        "examples/coursework-141/models/07-fine-opened.rbm",
+        "examples/coursework-141/models/09-fine-opened-solved.rbm",
+        "examples/antenna-control/antenna.rbm",
+        "examples/antenna-control/antenna-ringdown.rcontrol",
+    )
     required = [
         "bin/fea.exe", "bin/fea-solver.exe", "bin/range-workflow-native.exe",
         "bin/range-workflow-isolation-launcher.exe", "bin/range-mesh-worker.exe",
@@ -26,7 +33,7 @@ def verify_zip(archive, gmsh_enabled=False):
         "share/range-workflow/range_workflow/antenna_control.py",
         "share/range-workflow/range_workflow/antenna_dynamics.py",
         "share/range-workflow/range_workflow/antenna_mechanics.py",
-        "examples/antenna-control/antenna.rbm", "examples/antenna-control/antenna-ringdown.rcontrol",
+        *demo_models,
         "examples/antenna-control/antenna.npz", "examples/antenna-control/geometry.json",
         "examples/antenna-control/default.json", "examples/antenna-control/hammer-1Ns.json",
         "examples/antenna-control/hammer-10Ns-40ms.json", "examples/antenna-control/n5-ringdown.json",
@@ -41,6 +48,7 @@ def verify_zip(archive, gmsh_enabled=False):
         "examples/coursework-141/models/00-baseline-frame.rbm",
         "examples/coursework-141/models/01-frame-141.rbm",
         "examples/coursework-141/models/02-assign-conditions.rbm",
+        "examples/coursework-141/models/06-fine-baseline.rbm",
         "examples/coursework-141/models/08-gmsh-adaptive-seed-A.rbm",
         "examples/coursework-141/adaptive/l-base.rbm",
         "examples/coursework-141/piezo/cantilever-MPC.csv",
@@ -54,6 +62,12 @@ def verify_zip(archive, gmsh_enabled=False):
         missing = [name for name in required if f"{archive.stem}/{name}" not in members]
         if missing:
             raise SystemExit(f"Coursework ZIP is missing: {', '.join(missing)}")
+        for name in demo_models:
+            with bundle.open(f"{archive.stem}/{name}") as packaged:
+                packaged_digest = hashlib.file_digest(packaged, "sha256").digest()
+            with (ROOT / "src/fea" / name).open("rb") as source:
+                if packaged_digest != hashlib.file_digest(source, "sha256").digest():
+                    raise SystemExit(f"Packaged demonstration model differs from the source: {name}")
         corrupt = bundle.testzip()
         if corrupt:
             raise SystemExit(f"Invalid ZIP member: {corrupt}")

@@ -2,6 +2,17 @@
 
 目标为 Windows x64、MSVC Release。工作分支是 `codex/coursework-gui`。桌面界面、原生求解器、Assistant、压电数值运行时和课程算例一起打包。压电对比曲线、材料、二维模型和 21 页报告均可从本分支取回。
 
+## 解压后打开两套演示
+
+| 演示 | 从解压目录开始操作 | 可核对的结果 |
+|---|---|---|
+| 终选双孔框架 | 双击 `bin/fea.exe`，按 **Ctrl+O** 打开 `examples/coursework-141/models/09-fine-opened-solved.rbm`，点 **Results → Contours** 查看位移或应力。要现场重新提交这组孔位，打开同目录 `07-fine-opened.rbm` 的可写副本。 | 09 保存了正式细网格解，梁顶最大下挠为 **0.945935 mm**，梁底跨中 M 点下挠为 **0.930521 mm**。 |
+| 索网天线敲击控制 | 双击 `examples/antenna-control/Open-Antenna-Control.cmd`，它会载入同目录的 `antenna-ringdown.rcontrol`。点 **Run**，在 **Scope** 选 **Observed displacement**，将 **Probe node** 设为 `N5`、**Direction** 设为 `Z`。下方可切换推杆电压或传感应变。 | 120 s 工况最后 30 s 的 N5 位移峰峰值，开环约 **0.4432 mm**，闭环约 **0.08944 mm**。 |
+
+09 已保存面单元邻接表。本机 Linux 用 8 个线程打开它约需 31 s，其中约 30 s 用于检查单元相交。首次若出现 **Unknown materials**，可点 **Yes** 将模型内的 `Equivalent concrete | SI` 加入本机材料库。云图选择 **Displacement** 时显示位移模值，整模型的最大值约 **0.951952 mm**。表中 **0.945935 mm** 取自左跨梁顶的竖向下挠 −Uy。
+
+若日志显示 226 个单元相交，可继续查看结果。对两孔窄带内的标记逐对检查后，确认它们属于共顶点、共边或数值容差内的近邻。核对数据见[随包操作单的孔位比较](../../../src/fea/examples/coursework-141/README.md#孔位比较)。
+
 ## 1. 准备构建机
 
 | 工具 | 本分支要求 |
@@ -44,7 +55,7 @@ python scripts/packaging/package_coursework_windows.py --qt "C:\Qt\6.11.1\msvc20
 
 现场从草图生成带解析圆孔的 TRI2 时，追加 `--gmsh "C:\SDK\gmsh-4.15-sdk"`。打包校验会检查 `bin/range-gmsh-sketch.exe` 和 Gmsh DLL。随包的 08 模型已保存圆孔定义，打开后直接运行局部加密即可。
 
-可追加 `--jobs 4` 调整并行编译数。脚本组装私有数值运行时，显式启用 `RANGE_ENABLE_AGENT=ON` 和 `RANGE_INSTALL_COURSEWORK_DEMO=ON`，运行仓库自带的 CMake、Qt 部署和 CPack，最后校验 ZIP 目录与 CRC。
+可追加 `--jobs 4` 调整并行编译数。脚本组装私有数值运行时，显式启用 `RANGE_ENABLE_AGENT=ON` 和 `RANGE_INSTALL_COURSEWORK_DEMO=ON`，运行仓库自带的 CMake、Qt 部署和 CPack。最后检查 ZIP 成员及 CRC，并用 SHA-256 校验打孔终选输入、已解结果、天线有限元模型和控制工程与源码版本一致。
 
 | 产物 | 位置及用途 |
 |---|---|
@@ -91,4 +102,4 @@ Start-Process -FilePath "$app\bin\fea.exe" -WorkingDirectory "$run\practice"
 
 Linux 端按课程版 CMake 安装规则导出 20 个文件，逐一比对源文件字节。原生模型读取器成功打开其中全部 13 个 RBM。使用安装目录中 00 模型的副本运行本机求解器，竖向支反力为 1202.999999999663 N。三个压电 CSV 通过文件内摘要校验和实际对比窗口导入，末端 Z 向 RMS 与上表一致。
 
-GUI 修正提交 `ded9f35` 已通过 Windows MSVC 的源码与子模块检出及编译步骤。课程包的原生打包、从 ZIP 或安装程序启动、演示机联网 API 连通性还需在 Windows 复验。[Windows 编译作业](https://github.com/peizanjia/range-fea/actions/runs/47970864527) · [完整课程操作](README.md) · [随包操作单](../../../src/fea/examples/coursework-141/README.md) · [课程报告 PDF](beamer/course-report.pdf)
+冻结前的应用源码 `c7c1c69` 已在 Windows MSVC Release 完成编译。控制工程重开、敲击预设、实时探针切换和云图字段切换通过。全量回归 268 项中有 14 项失败，涉及部分作业、网格和界面流程。该作业仅覆盖构建和测试，解压后的课程包和演示机上的图形驱动需要按上面的步骤复验。[Windows 回归记录](https://github.com/peizanjia/range-fea/actions/runs/48269720430) · [完整课程操作](README.md) · [随包操作单](../../../src/fea/examples/coursework-141/README.md) · [课程报告 PDF](beamer/course-report.pdf)
