@@ -12,11 +12,13 @@
 #include <QFile>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 
 #include <rbl_utils.h>
 #include <rbl_error.h>
@@ -158,7 +160,6 @@ QJsonObject materialParameters(const RMaterial &material)
 QJsonObject groupParameters(const RModel &model, uint groupId, bool includeTables)
 {
     const REntityGroupType type = model.getEntityGroupType(groupId, true);
-    const uint localIndex = model.getEntityGroupPosition(groupId, true);
     const RElementGroup *group = model.getElementGroupPtr(groupId);
     QJsonArray boundaryConditions;
     for (uint i = 0; i < group->getNBoundaryConditions(); ++i)
@@ -168,7 +169,6 @@ QJsonObject groupParameters(const RModel &model, uint groupId, bool includeTable
             ? boundaryConditionParameters(condition)
             : QJsonObject{{QStringLiteral("type"), RBoundaryCondition::getId(condition.getType())}});
     }
-    QJsonArray uniqueNodes;
     QSet<uint> nodeIds;
     bool validMembership = true;
     for (uint i = 0; i < group->size(); ++i)
@@ -180,11 +180,13 @@ QJsonObject groupParameters(const RModel &model, uint groupId, bool includeTable
             continue;
         }
         const RElement &element = model.getElement(elementId);
-        for (uint j = 0; j < element.size(); ++j) nodeIds.insert(element.getNodeId(j));
+        for (uint j = 0; j < element.size(); ++j)
+        {
+            const uint nodeId = element.getNodeId(j);
+            nodeIds.insert(nodeId);
+            if (nodeId >= model.getNNodes()) validMembership = false;
+        }
     }
-    QList<uint> sortedNodeIds = nodeIds.values();
-    std::sort(sortedNodeIds.begin(), sortedNodeIds.end());
-    for (uint nodeId : sortedNodeIds) uniqueNodes.append(static_cast<double>(nodeId));
 
     const uint physicalId = group->getPhysicalId();
     QJsonObject result{{QStringLiteral("id"), QStringLiteral("g:%1").arg(physicalId)},
@@ -196,7 +198,31 @@ QJsonObject groupParameters(const RModel &model, uint groupId, bool includeTable
                        {QStringLiteral("meshMembershipValid"), validMembership},
                        {QStringLiteral("material"), materialParameters(group->getMaterial())},
                        {QStringLiteral("boundaryConditions"), boundaryConditions}};
-    Q_UNUSED(localIndex)
+    if (!validMembership || nodeIds.isEmpty()) return result;
+
+    const RNode &first = model.getNode(*nodeIds.constBegin());
+    std::array<double, 3> minimum{first.getX(), first.getY(), first.getZ()};
+    auto maximum = minimum;
+    for (const uint nodeId : std::as_const(nodeIds))
+    {
+        const RNode &node = model.getNode(nodeId);
+        const std::array<double, 3> xyz{node.getX(), node.getY(), node.getZ()};
+        for (size_t axis = 0; axis < xyz.size(); ++axis)
+        {
+            if (!std::isfinite(xyz[axis])) return result;
+            minimum[axis] = std::min(minimum[axis], xyz[axis]);
+            maximum[axis] = std::max(maximum[axis], xyz[axis]);
+        }
+    }
+    result.insert(QStringLiteral("boundsM"), QJsonObject{
+        {QStringLiteral("min"), QJsonArray{minimum[0], minimum[1], minimum[2]}},
+        {QStringLiteral("max"), QJsonArray{maximum[0], maximum[1], maximum[2]}}});
+    if (type == R_ENTITY_GROUP_POINT && nodeIds.size() == 1)
+    {
+        const uint nodePhysicalId = model.getNodePhysicalId(*nodeIds.constBegin());
+        if (nodePhysicalId != 0 && nodePhysicalId != RConstants::eod)
+            result.insert(QStringLiteral("nodePhysicalId"), double(nodePhysicalId));
+    }
     return result;
 }
 

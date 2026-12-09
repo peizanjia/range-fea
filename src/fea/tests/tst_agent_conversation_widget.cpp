@@ -1150,6 +1150,123 @@ private slots:
         session->clear();
     }
 
+    void providerTimeoutRetriesOnlyPendingTurn_data()
+    {
+        QTest::addColumn<bool>("streaming");
+        QTest::addColumn<bool>("retryTimesOut");
+        QTest::newRow("json") << false << false;
+        QTest::newRow("stream-keepalive") << true << false;
+        QTest::newRow("persistent-timeout") << false << true;
+    }
+
+    void providerTimeoutRetriesOnlyPendingTurn()
+    {
+        QFETCH(bool, streaming);
+        QFETCH(bool, retryTimesOut);
+        auto *application = Application::instance();
+        auto *session = application->getSession();
+        PreferenceSnapshot restore(application->getApplicationSettings());
+        session->clear();
+        session->addModel(conversationFixture());
+        session->setModelSelected(0, true);
+
+        WorkflowProcess workflow;
+        FixtureNetworkAccessManager network;
+        if (streaming)
+            network.enqueue(streamToolCallScript("context-once", "context_query", {}));
+        else
+        {
+            const QJsonObject assistant = toolCall("context-once", "context_query", {}).value("assistantMessage").toObject();
+            NetworkScript tool;
+            tool.chunks << QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{
+                {"message", assistant}, {"finish_reason", "tool_calls"}}}}}).toJson(QJsonDocument::Compact);
+            network.enqueue(tool);
+        }
+        NetworkScript timeout;
+        timeout.error = QNetworkReply::TimeoutError;
+        timeout.chunks << (streaming ? QByteArrayLiteral(": keep-alive\r\n\r\n") : QByteArrayLiteral("\n"));
+        network.enqueue(timeout);
+        if (retryTimesOut) network.enqueue(timeout);
+        else if (streaming) network.enqueue(streamingTextScript("Context ", "received."));
+        else network.enqueue(completeJsonScript("Context received."));
+
+        AgentWidget widget(session->getModelCommandHost(), &workflow, nullptr, &network);
+        RAgentSettings settings(RAgentSettings::Type::DeepSeek);
+        settings.setApiUrl(QStringLiteral("https://fixture.invalid/v1/chat/completions"));
+        settings.setApiKey(QStringLiteral("offline-timeout-fixture"));
+        widget.setProviderSettings(settings);
+        widget.findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"))->setChecked(streaming);
+        QSignalSpy requests(widget.taskRunner(), &AgentTaskRunner::turnRequested);
+        QSignalSpy results(widget.taskRunner(), &AgentTaskRunner::toolResultObserved);
+        QSignalSpy finished(widget.taskRunner(), &AgentTaskRunner::finished);
+        widget.startTask(QStringLiteral("Read the current model."));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 3000);
+        QCOMPARE(network.requests.size(), 3);
+        QCOMPARE(network.requests.first().transferTimeout(), 120000);
+        QCOMPARE(requests.size(), 3);
+        QVERIFY(requests.at(1).at(0) != requests.at(2).at(0));
+        QCOMPARE(network.requestBodies.at(1), network.requestBodies.at(2));
+        QCOMPARE(results.size(), 1);
+        QCOMPARE(results.first().at(0).toJsonObject().value("toolCallId").toString(), QStringLiteral("context-once"));
+        if (retryTimesOut)
+        {
+            QCOMPARE(finished.first().at(0).toString(), QStringLiteral("failed"));
+            QVERIFY(finished.first().at(1).toString().contains(QStringLiteral("HTTP 200, network code 4")));
+            QVERIFY(finished.first().at(1).toString().contains(QStringLiteral("One automatic retry")));
+        }
+        else
+        {
+            QCOMPARE(finished.first().at(0).toString(), QStringLiteral("completed"));
+            QCOMPARE(finished.first().at(1).toString(), QStringLiteral("Context received."));
+        }
+        session->clear();
+    }
+
+    void providerFailureWithoutRetry_data()
+    {
+        QTest::addColumn<bool>("capture");
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QString>("diagnostic");
+        QTest::newRow("evaluation-timeout") << true << 200 << QStringLiteral("Timed out");
+        QTest::newRow("rate-limited") << false << 429 << QStringLiteral("rate and quota limits");
+        QTest::newRow("payment-required") << false << 402 << QStringLiteral("account balance");
+    }
+
+    void providerFailureWithoutRetry()
+    {
+        QFETCH(bool, capture);
+        QFETCH(int, status);
+        QFETCH(QString, diagnostic);
+        auto *application = Application::instance();
+        auto *session = application->getSession();
+        PreferenceSnapshot restore(application->getApplicationSettings());
+        session->clear();
+        session->addModel(conversationFixture());
+        session->setModelSelected(0, true);
+
+        WorkflowProcess workflow;
+        FixtureNetworkAccessManager network;
+        NetworkScript failure;
+        failure.status = status;
+        failure.error = QNetworkReply::TimeoutError;
+        network.enqueue(failure);
+        AgentWidget widget(session->getModelCommandHost(), &workflow, nullptr, &network);
+        RAgentSettings settings(RAgentSettings::Type::DeepSeek);
+        settings.setApiUrl(QStringLiteral("https://fixture.invalid/v1/chat/completions"));
+        settings.setApiKey(QStringLiteral("offline-failure-fixture"));
+        widget.setProviderSettings(settings);
+        widget.findChild<QCheckBox *>(QStringLiteral("agentStreamResponses"))->setChecked(false);
+        if (capture) QVERIFY(widget.setProviderCaptureRecorder([](const QJsonObject &) { return true; }));
+        QSignalSpy finished(widget.taskRunner(), &AgentTaskRunner::finished);
+        widget.startTask(QStringLiteral("Exercise a provider interruption."));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 2000);
+        QCOMPARE(network.requests.size(), 1);
+        QCOMPARE(network.requests.first().transferTimeout(), capture ? 60000 : 120000);
+        QCOMPARE(finished.first().at(0).toString(), QStringLiteral("failed"));
+        QVERIFY(finished.first().at(1).toString().contains(diagnostic));
+        session->clear();
+    }
+
     void stopTimeoutAndLateBytesStayWithTheirRequest()
     {
         Application *application = Application::instance();
@@ -1170,14 +1287,17 @@ private slots:
         late.deliverAfterAbort = true;
         NetworkScript timeout;
         timeout.error = QNetworkReply::TimeoutError;
+        NetworkScript partialTimeout = timeout;
+        partialTimeout.chunks << streamEvent(streamTextChunk(QStringLiteral("Partial answer.")));
         NetworkScript providerError;
         providerError.status = 401;
         providerError.chunks << QByteArray("credential-echo-sentinel provider error body");
         WorkflowProcess workflow;
         FixtureNetworkAccessManager network;
         network.enqueue(std::move(late));
-        network.enqueue(std::move(timeout));
+        network.enqueue(std::move(partialTimeout));
         network.enqueue(std::move(providerError));
+        network.enqueue(timeout);
         AgentWidget widget(host, &workflow, nullptr, &network);
         RAgentSettings settings(RAgentSettings::Type::DeepSeek);
         settings.setApiUrl(QStringLiteral("https://fixture.invalid/v1/chat/completions"));
@@ -1201,10 +1321,21 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(network.requests.size(), 2, 1000);
         QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 2000);
         QCOMPARE(finished.last().at(0).toString(), QStringLiteral("failed"));
+        QVERIFY(finished.last().at(1).toString().contains(QStringLiteral("Timed out")));
+        QVERIFY(finished.last().at(1).toString().contains(QStringLiteral("HTTP 200, network code 4")));
+        QCOMPARE(transcript->toPlainText().count(QStringLiteral("Partial answer.")), 1);
         widget.startTask(QStringLiteral("Hide provider error details."));
         QTRY_COMPARE_WITH_TIMEOUT(network.requests.size(), 3, 1000);
         QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 3, 2000);
         QCOMPARE(finished.last().at(0).toString(), QStringLiteral("failed"));
+        QVERIFY(finished.last().at(1).toString().contains(QStringLiteral("authentication failed (HTTP 401)")));
+        connect(widget.taskRunner(), &AgentTaskRunner::stateChanged, &widget, [stop](const QString &status) {
+            if (status == QStringLiteral("retrying")) stop->click();
+        });
+        widget.startTask(QStringLiteral("Stop as soon as the retry is announced."));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 4, 2000);
+        QCOMPARE(finished.last().at(0).toString(), QStringLiteral("cancelled"));
+        QCOMPARE(network.requests.size(), 4);
         QTest::qWait(250);
         QVERIFY(!transcript->toPlainText().contains(QStringLiteral("Late stale bytes")));
         QVERIFY(!transcript->toPlainText().contains(QStringLiteral("credential-echo-sentinel")));

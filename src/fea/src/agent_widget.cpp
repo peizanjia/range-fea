@@ -76,9 +76,33 @@ const QString effortKey = QStringLiteral("aiAgent/effort");
 const QString automaticChangesKey = QStringLiteral("aiAgent/automaticChanges");
 const QString streamingResponsesKey = QStringLiteral("aiAgent/streamingResponses");
 constexpr qsizetype MaxProviderResponseBytes = 1024 * 1024;
+constexpr int ProviderIdleTimeoutMs = 120000;
+constexpr int EvaluationProviderIdleTimeoutMs = 60000;
 constexpr int MaxActivityCards = 64;
 constexpr qsizetype MaxTrustedExperimentReviewBytes = 48 * 1024;
 constexpr qsizetype MaxProviderTelemetryEventBytes = 4096;
+
+QString providerFailureMessage(int statusCode, QNetworkReply::NetworkError error)
+{
+    switch (statusCode)
+    {
+        case 401: return QObject::tr("Provider authentication failed (HTTP 401). Check the API key.");
+        case 402: return QObject::tr("The provider requires payment (HTTP 402). Check the account balance.");
+        case 403: return QObject::tr("The provider denied access (HTTP 403). Check the account permissions.");
+        case 429: return QObject::tr("The provider returned HTTP 429. Check the account's rate and quota limits.");
+    }
+    if (statusCode != 0 && statusCode != 200)
+        return QObject::tr("Provider request failed (HTTP %1, network code %2).").arg(statusCode).arg(int(error));
+    if (error == QNetworkReply::TimeoutError || error == QNetworkReply::ProxyTimeoutError)
+    {
+        if (statusCode == 200)
+            return QObject::tr("Timed out waiting for the complete provider response (HTTP 200, network code %1).").arg(int(error));
+        return QObject::tr("Timed out connecting to the provider or waiting for a response (network code %1).").arg(int(error));
+    }
+    if (statusCode == 200)
+        return QObject::tr("The provider connection ended before the response was complete (HTTP 200, network code %1).").arg(int(error));
+    return QObject::tr("Could not reach the provider (network code %1).").arg(int(error));
+}
 
 QString readProviderKey(const QString &path, RAgentSettings::Type type, QString &error)
 {
@@ -3311,7 +3335,9 @@ void AgentWidget::requestTurn(const QString &requestId, const QJsonArray &messag
     request.setRawHeader("Accept", streamEnabled ? "text/event-stream" : "application/json");
     request.setRawHeader("Authorization", "Bearer " + providerKeyValue.toUtf8());
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    request.setTransferTimeout(60000);
+    const bool evaluationRequest = providerCaptureRecorder || evaluationArm != AgentTaskRunner::EvaluationArm::Standard;
+    request.setTransferTimeout(evaluationRequest ? EvaluationProviderIdleTimeoutMs : ProviderIdleTimeoutMs);
+    const bool allowTimeoutRetry = !evaluationRequest && settings.getRetryCount() > 0;
     if (network == &defaultNetwork)
     {
         const auto port = settings.getProxyPort();
@@ -3363,7 +3389,7 @@ void AgentWidget::requestTurn(const QString &requestId, const QJsonArray &messag
     connect(pending, &QNetworkReply::finished, this,
             [this, pending, requestId, generation, streamEnabled, consumeAvailable,
              responseBytes, streamParser, tooLarge, streamFailure, conversationId,
-             configuredProvider, configuredModel] {
+             configuredProvider, configuredModel, allowTimeoutRetry] {
         consumeAvailable();
         const bool wasCurrent = isCurrentProviderRequest(requestId, generation, pending);
         const auto statusCode = pending->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -3389,14 +3415,17 @@ void AgentWidget::requestTurn(const QString &requestId, const QJsonArray &messag
             // Provider error bodies may echo request data; never put them in logs or the transcript.
             if (streamEnabled && !streamFailure->isEmpty())
                 state->setToolTip(*streamFailure);
-            if (liveStreamRequestId == requestId)
+            const bool displayedPartialReply = liveStreamRequestId == requestId;
+            if (displayedPartialReply)
                 finishStreamText(requestId, liveStreamText, false);
-            const QString message = !streamFailure->isEmpty()
-                ? *streamFailure
-                : (*tooLarge ? tr("Provider response exceeds the 1 MiB limit.")
-                             : tr("Provider request failed (HTTP %1, network code %2). Check credentials, connection and quota.")
-                                   .arg(statusCode).arg(int(networkError)));
-            runner.providerFailed(requestId, message);
+            if (!streamFailure->isEmpty()) runner.providerFailed(requestId, *streamFailure);
+            else if (*tooLarge) runner.providerFailed(requestId, tr("Provider response exceeds the 1 MiB limit."));
+            else
+            {
+                const bool timedOut = networkError == QNetworkReply::TimeoutError || networkError == QNetworkReply::ProxyTimeoutError;
+                const bool retry = allowTimeoutRetry && !displayedPartialReply && timedOut && (statusCode == 0 || statusCode == 200);
+                runner.providerFailed(requestId, providerFailureMessage(statusCode, networkError), retry);
+            }
             return;
         }
 

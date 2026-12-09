@@ -63,7 +63,7 @@ public slots:
     void clearConversation();
     void answerQuestion(const QString &questionId, const QString &text);
     void receiveTurn(const QString &requestId, const QJsonObject &turn);
-    void providerFailed(const QString &requestId, const QString &message);
+    void providerFailed(const QString &requestId, const QString &message, bool canRetryTimeout = false);
     void authorizePending(const QString &proposalId, bool accepted);
     void cancel();
 
@@ -136,6 +136,7 @@ private:
     bool resumeExecutionBudget();
     void clearExecutionBudget();
     QJsonArray history, calls, completedActions;
+    bool resultQueryCorrectionUsed = false;
     QJsonArray restoredObservableConversation;
     QJsonArray readOnlyPinnedDocuments;
     QSet<QString> readOnlyNativeJobIds, readOnlyWorkflowJobIds;
@@ -180,6 +181,7 @@ private:
     int taskModelTurnLimit = 0;
     int experimentWaitPolls = 0;
     bool active = false, retirementInProgress = false, providerPending = false, automatic = false;
+    bool providerRequestIsRetry = false;
     bool authorizationInProgress = false;
     bool readOnlyBindingsCaptured = false, readOnlyWorkflowIdentityCaptured = false;
     bool readOnlyIdentityBootstrap = false, readOnlyWorkflowPreflight = false;
@@ -206,8 +208,8 @@ private:
     void retireTaskForSteering();
     void startPendingRetirementMessage();
     QJsonArray summarizeConversation(bool interrupted) const;
-    bool validateTurn(const QJsonObject &turn, QString *error) const;
-    void requestTurn();
+    bool validateTurn(const QJsonObject &turn, QString *error, bool *canCorrectResultQuery = nullptr) const;
+    void requestTurn(bool retryTimeout = false);
     void nextTool();
     void finishTool(const QJsonObject &result);
     void failTool(const QString &code, const QString &message);

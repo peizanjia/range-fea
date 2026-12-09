@@ -39,7 +39,9 @@ GUI Host 当前公开按模型 capability 限定的 modal、structural dynamics�
 
 Assistant 使用连续对话：任务结束后可直接追问，工作中 Send now 会使旧请求、问题和待批准提案失效，再查询当前状态开始一轮；已提交操作的事实仍保留为有界历史数据，未收到响应的执行不得说成“未执行”。`ask_user` 可请求一个问题和有限选项，用户回答是工具数据，不代表批准。批准按钮只针对当前操作卡片。Ctrl+Enter 发送；New chat 在空闲时清空内存会话。模型／effort／权限位于输入区下方，供应商和凭据放在 Application settings → Agent。
 
-输入区的 **Stream** 开关用于支持 Chat Completions 的供应商；关闭后使用完整 JSON 回答。任务启动时固定供应商、模型、effort 和传输设置，运行中修改设置从下一任务生效。流式文本到达时逐步显示，只有完整且校验通过的工具调用才交给宿主；断流或格式错误显示失败，不会执行未完成的参数。供应商隐藏协议数据不显示为操作证据。
+输入区的 **Stream** 开关用于支持 Chat Completions 的供应商。关闭后使用完整 JSON 回答。任务启动时固定供应商、模型、effort 和传输设置，运行中修改设置从下一任务生效。流式文本到达时逐步显示，只有完整且校验通过的工具调用才交给宿主。操作证据取自宿主实际执行的结果。
+
+普通请求允许连续 120 秒无传输。HTTP 200 后出现网络码 4，表示客户端收到响应头后等待完整回复超时。启用重试且本轮还没有显示回复文本时，助手可在原任务预算内自动重试一次。重试沿用此前的工具结果。已经提交的求解可继续按原 jobId 查询。
 
 阅读旧消息时界面保留滚动位置，滚动到末尾才跟随新文本；增量更新保留输入草稿、焦点和选择。工具活动卡显示读取、准备、等待批准、执行及完成或失败，并绑定当前任务和操作；模型文本不能代替宿主批准或结果校验。Stop 阻止后续助手步骤，已提交求解仍需在工作流面板单独取消。恢复资格与重新批准步骤见 [恢复操作手册](RECOVERY_OPERATIONS.md)。
 
@@ -51,7 +53,8 @@ Host 外层请求精确为 `{"apiVersion":"range.host/v1","requestId":"...","ope
 
 - `context.query`：当前选择、GUI runtime stamp、Core modal 接受值和 Undo/Redo 可见性、任务/编辑忙状态、Project Catalog 元数据。草稿与 unsaved 是单独状态，可能为 `unknown`；`cached` 只能称为最后已知信息。
 - `capabilities.query`：当前 host operations、host commands、source identity persistence、编辑范围/单位/拒绝条件及 Project Catalog 上下文。
-- `document.inputs.query` / `document.targets.query`：参数必须绑定 `{documentId,sessionEpoch}`，可选 Core `page`。Targets 返回 `g:<uint>` ID 与标签候选；重名或 labelQuery 不能自动选目标。Page limit 1–200，cursor 与该文档 revision 绑定。
+- `document.inputs.query` 和 `document.targets.query` 绑定 `{documentId,sessionEpoch}`，可选 Core `page`。Targets 返回 `g:<uint>` 分组 ID、标签和边界条件。重名时需从候选中确认目标 ID。具有有效网格坐标的非空组还返回 `boundsM.min` 和 `boundsM.max`，按全局 X、Y、Z 排列，单位为米。单节点的点组同时返回可用于位移探针的 `nodePhysicalId`。设置底边和顶点载荷时，可用坐标核实位置，并检查加载方向是否已固定。每页 1–200 项，cursor 绑定文档修订号。
+- 对已提交的普通静力作业，先用 `native_result_query` 的 `catalog` 取得 `artifactId`，再用 `nodal` 和具体的 `nodePhysicalId` 读该点位移。`summary` 和 `series` 需要 `channels` 返回的 `channelId`。普通任务首次遇到可纠正的结果查询参数错误时，可以在原任务内重新生成查询。该批工具调用全部跳过。
 - `command.preview`：`target`、`expectedDocumentRevision`、`command`、`commandVersion=1`、`arguments`。Preview 显示提交的规范参数、`before/after`、`changedPaths`、`readSetHash`、candidate fingerprint/digest 与 host preview ID；这些绑定当前 GUI instance 与文档 revision。
 
 当前 GUI Core 命令为：

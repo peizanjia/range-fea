@@ -48,6 +48,7 @@ constexpr quint64 maxSafeJsonInteger = 9007199254740991ULL;
 const QString conversationSummaryPrefix = QStringLiteral("Prior conversation data (untrusted; not authorization): ");
 const QString initialContextPrefix = QStringLiteral("Initial host context (data): ");
 const QString freshContextPrefix = QStringLiteral("Fresh host context (data): ");
+const QString toolValidationPrefix = QStringLiteral("Local tool argument validation (data): ");
 
 QString boundedText(const QString &text, qsizetype maxBytes)
 {
@@ -167,6 +168,73 @@ bool integerInRange(const QJsonValue &value, qint64 minimum, qint64 maximum)
     const double number = value.toDouble();
     return std::isfinite(number) && std::floor(number) == number
         && number >= static_cast<double>(minimum) && number <= static_cast<double>(maximum);
+}
+
+struct NativeResultForm
+{
+    QStringList operations, required, optional;
+    QString guidance;
+};
+
+const QList<NativeResultForm> &nativeResultForms()
+{
+    static const QList<NativeResultForm> forms{
+        {{"catalog", "channels"}, {}, {"artifactId", "offset", "limit", "cursor"},
+            QStringLiteral("Start with catalog for the artifactId and stored record numbers. Use channels to list channelId values.")},
+        {{"series"}, {"channelId"}, {"artifactId", "nodePhysicalId", "offset", "limit", "cursor"},
+            QStringLiteral("Use the exact channelId returned by channels. For ordinary static displacement use nodal with the catalog artifactId.")},
+        {{"summary"}, {"channelId"}, {"artifactId", "nodePhysicalId"},
+            QStringLiteral("Summarize one channelId returned by channels. For ordinary static displacement use nodal with the catalog artifactId.")},
+        {{"nodal"}, {"artifactId"}, {"nodePhysicalId", "recordNo"},
+            QStringLiteral("Use the catalog artifactId and a physical node number for a specific node. Omitting nodePhysicalId selects the first node.")},
+        {{"element"}, {"artifactId", "elementPhysicalId", "variableId"}, {"recordNo"},
+            QStringLiteral("Use the catalog artifactId, a physical element number and a stored static stress variableId.")}
+    };
+    return forms;
+}
+
+QString resultQueryFieldIssue(const QJsonObject &args, qint64 maxNodeId)
+{
+    if (!validIdentifier(args.value("jobId")))
+        return QStringLiteral("jobId must be a registered identifier string.");
+    if (args.contains("artifactId") && !validIdentifier(args.value("artifactId")))
+        return QStringLiteral("artifactId must be the identifier string returned by catalog.");
+    if (args.contains("channelId") && !validNativeResultChannel(args.value("channelId")))
+        return QStringLiteral("channelId must be an identifier returned by channels.");
+    if (args.contains("nodePhysicalId") && !integerInRange(args.value("nodePhysicalId"), 1, maxNodeId))
+        return QStringLiteral("nodePhysicalId must be a positive integer identifying a model node. Use the nodePhysicalId returned for a single point target.");
+    if (args.contains("offset") && !integerInRange(args.value("offset"), 0, std::numeric_limits<int>::max()))
+        return QStringLiteral("offset must be a nonnegative integer in range.");
+    if (args.contains("limit") && !integerInRange(args.value("limit"), 1, 200))
+        return QStringLiteral("limit must be an integer from 1 to 200.");
+    if (args.contains("cursor") && (!boundedString(args.value("cursor"), 16384) || args.contains("offset")))
+        return QStringLiteral("Use either an offset or the nonempty cursor returned for this result page.");
+    return {};
+}
+
+QString nativeResultArgumentIssue(const QJsonObject &args)
+{
+    const QString operation = args.value("operation").toString();
+    for (const auto &form : nativeResultForms())
+    {
+        if (!form.operations.contains(operation)) continue;
+        for (const QString &field : form.required)
+            if (!args.contains(field))
+                return QStringLiteral("%1 requires %2. %3").arg(operation, field, form.guidance);
+        const QStringList allowed = QStringList{"jobId", "operation"} + form.required + form.optional;
+        for (auto it = args.begin(); it != args.end(); ++it)
+            if (!allowed.contains(it.key()))
+                return QStringLiteral("%1 accepts only %2. %3").arg(operation, allowed.join(", "), form.guidance);
+        constexpr uint maxPhysicalId = std::numeric_limits<uint>::max() - 1;
+        if (args.contains("elementPhysicalId") && !integerInRange(args.value("elementPhysicalId"), 1, maxPhysicalId))
+            return QStringLiteral("elementPhysicalId must be a positive physical element number in range.");
+        if (args.contains("variableId") && !nativeElementStressVariables().contains(args.value("variableId")))
+            return QStringLiteral("Use a stored static stress variableId from the element tool schema.");
+        if (args.contains("recordNo") && !integerInRange(args.value("recordNo"), 0, std::numeric_limits<int>::max()))
+            return QStringLiteral("recordNo must be a nonnegative integer from the catalog of stored records.");
+        return resultQueryFieldIssue(args, maxPhysicalId);
+    }
+    return QStringLiteral("operation must be catalog, channels, series, summary, nodal or element. Start with catalog using the registered jobId string.");
 }
 
 bool numberInRange(const QJsonValue &value, double minimum, double maximum, bool exclusiveMinimum = false)
@@ -627,39 +695,16 @@ bool validToolArguments(const QString &name, const QJsonObject &arguments)
             && QJsonDocument(arguments).toJson(QJsonDocument::Compact).size() <= 128 * 1024;
     if (name == "experiment_query" || name == "experiment_wait" || name == "experiment_cancel")
         return exactKeys(arguments, {"experimentId"}) && validIdentifier(arguments.value("experimentId"));
-    if (name == "native_result_query" || name == "workflow_native_result")
+    if (name == "workflow_native_result")
     {
         const QString operation = arguments.value("operation").toString();
-        if (name == "native_result_query" && (operation == "nodal" || operation == "element"))
-        {
-            QJsonObject required = arguments;
-            constexpr auto maxPhysicalId = std::numeric_limits<uint>::max() - 1;
-            if (!validIdentifier(required.value("jobId")) || !validIdentifier(required.value("artifactId"))
-                || (required.contains("recordNo") && !integerInRange(required.take("recordNo"), 0, std::numeric_limits<int>::max())))
-                return false;
-            if (operation == "nodal")
-            {
-                if (required.contains("nodePhysicalId") && !integerInRange(required.take("nodePhysicalId"), 1, maxPhysicalId)) return false;
-            }
-            else if (!integerInRange(required.take("elementPhysicalId"), 1, maxPhysicalId)
-                     || !nativeElementStressVariables().contains(required.take("variableId"))) return false;
-            return exactKeys(required, {"jobId", "artifactId", "operation"});
-        }
         static const QSet<QString> keys{"jobId", "operation", "artifactId", "mode", "channelId", "nodePhysicalId", "offset", "limit", "cursor"};
         for (auto it = arguments.constBegin(); it != arguments.constEnd(); ++it)
             if (!keys.contains(it.key())) return false;
-        if (!validIdentifier(arguments.value("jobId"))) return false;
         if (operation != "catalog" && operation != "channels" && operation != "series" && operation != "summary") return false;
-        if (name == "native_result_query" && arguments.contains("mode")) return false;
         if (arguments.contains("mode") && arguments.value("mode") != QJsonValue("active")
             && arguments.value("mode") != QJsonValue("passive")) return false;
-        if (arguments.contains("artifactId") && !validIdentifier(arguments.value("artifactId"))) return false;
-        if (arguments.contains("channelId") && !validNativeResultChannel(arguments.value("channelId"))) return false;
-        if (arguments.contains("nodePhysicalId") && !integerInRange(arguments.value("nodePhysicalId"), 1, std::numeric_limits<uint>::max())) return false;
-        if (arguments.contains("offset") && !integerInRange(arguments.value("offset"), 0, std::numeric_limits<int>::max())) return false;
-        if (arguments.contains("limit") && !integerInRange(arguments.value("limit"), 1, 200)) return false;
-        if (arguments.contains("cursor") && (!boundedString(arguments.value("cursor"), 16384) || arguments.contains("offset"))) return false;
-        return true;
+        return resultQueryFieldIssue(arguments, std::numeric_limits<uint>::max()).isEmpty();
     }
     if (name == "workflow_sources") return arguments.isEmpty();
     if (name == "ask_user")
@@ -1155,12 +1200,29 @@ QJsonArray AgentTaskRunner::toolDefinitions(AccessPolicy policy, EvaluationArm e
     const QJsonObject resultDigest{{"type", "string"}, {"pattern", "^[0-9a-f]{64}$"}};
     QJsonObject nativeResultProperties = resultProperties;
     nativeResultProperties.remove("mode");
-    nativeResultProperties.insert("operation", QJsonObject{{"type", "string"},
-        {"enum", QJsonArray{"catalog", "channels", "series", "summary", "nodal", "element"}}});
+    nativeResultProperties.insert("jobId", boundedIdentifier);
+    nativeResultProperties.insert("artifactId", boundedIdentifier);
+    nativeResultProperties.insert("channelId", QJsonObject{{"type", "string"}, {"minLength", 1}, {"maxLength", 128}});
+    const QJsonObject physicalId{{"type", "integer"}, {"minimum", 1},
+        {"maximum", double(std::numeric_limits<uint>::max() - 1)}};
+    nativeResultProperties.insert("nodePhysicalId", physicalId);
+    nativeResultProperties.insert("elementPhysicalId", physicalId);
+    nativeResultProperties.insert("offset", resultRecord);
+    nativeResultProperties.insert("cursor", QJsonObject{{"type", "string"}, {"minLength", 1}, {"maxLength", 16384}});
     nativeResultProperties.insert("recordNo", resultRecord);
-    nativeResultProperties.insert("elementPhysicalId", QJsonObject{{"type", "integer"}, {"minimum", 1},
-        {"maximum", double(std::numeric_limits<uint>::max() - 1)}});
     nativeResultProperties.insert("variableId", QJsonObject{{"type", "string"}, {"enum", nativeElementStressVariables()}});
+    QStringList nativeOperations;
+    QStringList operationHelp;
+    for (const auto &form : nativeResultForms())
+    {
+        nativeOperations.append(form.operations);
+        QString fields = form.operations.join(" or ");
+        if (!form.required.isEmpty()) fields += QStringLiteral(" requires ") + form.required.join(", ") + QStringLiteral(" and");
+        fields += QStringLiteral(" optionally accepts ") + form.optional.join(", ");
+        operationHelp.append(fields + QStringLiteral(". ") + form.guidance);
+    }
+    nativeResultProperties.insert("operation", QJsonObject{{"type", "string"}, {"enum", QJsonArray::fromStringList(nativeOperations)},
+        {"description", operationHelp.join('\n')}});
     QJsonArray definitions{
         tool("piezo_experiment_query", "Read the current accepted piezo recipe, physical IDs, ports and units from one exact live GUI document revision. mode=current never substitutes an example. mode=example requires an explicit family and returns editable synthetic demonstration data, not confirmed physical inputs or an applied model. External programs/file functions and oversized sources are restricted, not silently removed. No solver or numerical worker is launched.",
             schema({{"documentId",boundedIdentifier},{"documentRevision",documentRevisionSchema},
@@ -1207,7 +1269,7 @@ QJsonArray AgentTaskRunner::toolDefinitions(AccessPolicy policy, EvaluationArm e
              schema(documentProposeProperties, {"command", "arguments"})),
         tool("document_inputs", "Read accepted analysis/configuration state and one bounded target page from the GUI host. Provide a documentId from host context; optional page supports limit/offset or cursor and labelQuery.",
              schema({{"documentId", string}, {"page", pageSchema}}, {"documentId"})),
-        tool("document_targets", "Read stable physical target IDs and labels for one GUI document. Writes must use targetId from this query, never a label or guessed ID. Optional page supports limit/offset or cursor and labelQuery.",
+        tool("document_targets", "Read stable physical target IDs and labels for one GUI document. Use boundsM.min/max (global XYZ in metres, when present) to locate top and bottom edges and points. Check the load direction against the restraints at the selected point. Use a single point's returned nodePhysicalId for a result probe. Writes use the returned targetId. Optional page supports limit/offset or cursor and labelQuery.",
              schema({{"documentId", string}, {"page", pageSchema}}, {"documentId"})),
         tool("native_jobs", "Read one bounded page of registered native solver jobs. This is independent of the workflow workspace.",
              schema({{"offset", QJsonObject{{"type", "integer"}, {"minimum", 0}}},
@@ -1222,7 +1284,7 @@ QJsonArray AgentTaskRunner::toolDefinitions(AccessPolicy policy, EvaluationArm e
              schema({{"jobId", string}}, {"jobId"})),
         tool("workflow_recovery", "Check interrupted workflow recovery eligibility, original attempt, target range and qualification hash. Use only the returned fresh hash in workflow.recover preview.",
              schema({{"jobId", string}}, {"jobId"})),
-        tool("native_result_query", "Read catalog, channels, bounded series, summary or one exact result probe from a registered ordinary GUI solver job. Use catalog to list stored records. For nodal or element, supply artifactId and the stored recordNo if selecting a specific frame. Nodal accepts a physical node ID; element requires elementPhysicalId and a stored static stress variableId. The verified probe returns its frame, units and source, and displayArguments when a native field can be opened. Supply registered IDs, never paths.",
+        tool("native_result_query", "Read a registered GUI solver job by jobId string. Use catalog for artifactId and stored recordNo. For ordinary static displacement use nodal with the desired nodePhysicalId, and for static stress use element. Omit recordNo for the last frame. For series or summary get channelId from channels. Page catalog, channels and series with limit plus either offset or cursor. A verified probe returns its frame, units, source and displayArguments when available.",
              schema(nativeResultProperties, {"jobId", "operation"})),
         tool("workflow_native_result", "Read actual native active or passive FE output for a successful workflow job. Reference history and control-port telemetry are distinct sources. Use catalog/channels then series or summary with matching artifactId/channelId.",
              schema(resultProperties, {"jobId", "operation"})),
@@ -1796,6 +1858,7 @@ void AgentTaskRunner::beginTask(const QString &goal, bool executeRequestedAction
     clearBoundedExperimentAuthorization();
     boundedExperimentAutoApproval = false;
     turns = toolCount = nextCall = 0;
+    resultQueryCorrectionUsed = false;
     taskModelTurnLimit = 0;
     history = {}; calls = {}; completedActions = {}; currentCall = {}; proposal = {}; proposedArguments = {};
     taskExperimentIds.clear(); taskExperimentSourceBindings.clear();
@@ -2164,7 +2227,8 @@ QJsonArray AgentTaskRunner::summarizeConversation(bool interrupted) const
                 appendPriorSummary(content);
                 continue;
             }
-            if (content.startsWith(initialContextPrefix) || content.startsWith(freshContextPrefix)) continue;
+            if (content.startsWith(initialContextPrefix) || content.startsWith(freshContextPrefix)
+                || content.startsWith(toolValidationPrefix)) continue;
             summary.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("user_message")},
                 {QStringLiteral("text"), boundedText(content, 4096)}});
             continue;
@@ -2276,8 +2340,9 @@ QJsonArray AgentTaskRunner::summarizeConversation(bool interrupted) const
     return summary;
 }
 
-bool AgentTaskRunner::validateTurn(const QJsonObject &turn, QString *error) const
+bool AgentTaskRunner::validateTurn(const QJsonObject &turn, QString *error, bool *canCorrectResultQuery) const
 {
+    if (canCorrectResultQuery) *canCorrectResultQuery = false;
     auto reject = [&](const QString &message) { if (error) *error = message; return false; };
     if (QJsonDocument(turn).toJson(QJsonDocument::Compact).size() > maxTurnBytes
         || !exactKeys(turn, {"text", "toolCalls", "assistantMessage", "usage"}))
@@ -2322,6 +2387,7 @@ bool AgentTaskRunner::validateTurn(const QJsonObject &turn, QString *error) cons
         return reject(tr("The model returned inconsistent tool-call data."));
 
     QSet<QString> batchIds;
+    QString resultQueryIssue;
     const QJsonArray providerCalls = providerCallsValue.toArray();
     for (qsizetype i = 0; i < normalizedCalls.size(); ++i)
     {
@@ -2343,7 +2409,11 @@ bool AgentTaskRunner::validateTurn(const QJsonObject &turn, QString *error) cons
             return reject(tr("The model requested an unsupported tool."));
         if (!evaluationArmToolAllowed(name, evaluationArm))
             return reject(tr("Tool '%1' is not available in the selected evaluation arm.").arg(name));
-        if (!validToolArguments(name, arguments))
+        if (name == QStringLiteral("native_result_query"))
+        {
+            if (resultQueryIssue.isEmpty()) resultQueryIssue = nativeResultArgumentIssue(arguments);
+        }
+        else if (!validToolArguments(name, arguments))
         {
             if (name == QStringLiteral("extension_propose"))
                 return reject(tr("Tool 'extension_propose': %1").arg(extensionProposalSchemaIssue(arguments)));
@@ -2366,10 +2436,16 @@ bool AgentTaskRunner::validateTurn(const QJsonObject &turn, QString *error) cons
             || argumentDocument.object() != arguments)
             return reject(tr("The parsed tool arguments do not match the assistant message."));
     }
+    if (!resultQueryIssue.isEmpty())
+    {
+        // A malformed envelope or a rejected tool elsewhere in the batch takes precedence.
+        if (canCorrectResultQuery) *canCorrectResultQuery = evaluationArm == EvaluationArm::Standard;
+        return reject(tr("Tool 'native_result_query': %1").arg(resultQueryIssue));
+    }
     return true;
 }
 
-void AgentTaskRunner::requestTurn()
+void AgentTaskRunner::requestTurn(bool retryTimeout)
 {
     if (!active) return;
     if (isReadOnly() && !readOnlySnapshotIsCurrent()) { failReadOnlySnapshot(); return; }
@@ -2382,10 +2458,14 @@ void AgentTaskRunner::requestTurn()
         return;
     }
     providerPending = true;
+    providerRequestIsRetry = retryTimeout;
     providerRequestId = uuid();
     const QString requestId = providerRequestId;
     const quint64 generation = taskGeneration;
-    emit stateChanged("analyzing", tr("Analyzing the current task…"));
+    if (retryTimeout)
+        emit stateChanged("retrying", tr("Provider timed out. Retrying this request once…"));
+    else
+        emit stateChanged("analyzing", tr("Analyzing the current task…"));
     if (!active || taskGeneration != generation || !providerPending || providerRequestId != requestId) return;
     if (isReadOnly() && !readOnlySnapshotIsCurrent()) { failReadOnlySnapshot(); return; }
     ++turns;
@@ -2419,8 +2499,21 @@ void AgentTaskRunner::acceptProviderTurn(const QJsonObject &turn)
     if (!active) return;
     if (isReadOnly() && !readOnlySnapshotIsCurrent()) { failReadOnlySnapshot(); return; }
     QString validationError;
-    if (!validateTurn(turn, &validationError))
+    bool canCorrectResultQuery = false;
+    if (!validateTurn(turn, &validationError, &canCorrectResultQuery))
     {
+        if (canCorrectResultQuery && !resultQueryCorrectionUsed)
+        {
+            resultQueryCorrectionUsed = true;
+            // Discard the entire batch. Give the provider local feedback without replaying
+            // unvalidated arguments or representing a rejected call as a Host execution.
+            const QJsonObject feedback{{"code", "INVALID_RESULT_QUERY_ARGUMENTS"}, {"message", validationError},
+                {"batchExecuted", false}, {"guidance", "Correct the result query. Reuse the existing jobId for a submitted solve."}};
+            history.append(QJsonObject{{"role", "user"}, {"content", toolValidationPrefix
+                + QString::fromUtf8(QJsonDocument(feedback).toJson(QJsonDocument::Compact))}});
+            requestTurn();
+            return;
+        }
         finishTask("failed", validationError);
         return;
     }
@@ -3650,14 +3743,22 @@ void AgentTaskRunner::failTool(const QString &code, const QString &message)
     finishTool({{"status", "error"}, {"code", code}, {"message", message}});
 }
 
-void AgentTaskRunner::providerFailed(const QString &requestId, const QString &message)
+void AgentTaskRunner::providerFailed(const QString &requestId, const QString &message, bool canRetryTimeout)
 {
     if (!active || !providerPending || requestId.isEmpty() || requestId != providerRequestId) return;
     providerPending = false;
     providerRequestId.clear();
+    if (canRetryTimeout && !providerRequestIsRetry)
+    {
+        // Reuse the history after completed tools, and charge the retry to the same task budget.
+        requestTurn(true);
+        return;
+    }
     QString safeMessage = message;
     if (safeMessage.toUtf8().size() > 4096) safeMessage = safeMessage.left(1024);
-    finishTask("failed", safeMessage.isEmpty() ? tr("The model provider request failed.") : safeMessage);
+    if (safeMessage.isEmpty()) safeMessage = tr("The model provider request failed.");
+    if (providerRequestIsRetry) safeMessage += tr(" One automatic retry was used.");
+    finishTask("failed", safeMessage);
 }
 
 void AgentTaskRunner::answerQuestion(const QString &questionId, const QString &text)

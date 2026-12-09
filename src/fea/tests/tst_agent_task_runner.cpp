@@ -2521,12 +2521,21 @@ private slots:
             QSignalSpy finished(&runner, &AgentTaskRunner::finished);
             QSignalSpy proposals(&runner, &AgentTaskRunner::proposalReady);
             runner.startTask(QStringLiteral("Validate a bounded read or source selector."));
-            runner.receiveTurn(requested.first().at(0).toString(), parseProviderBody(providerBody({},
-                {providerCall(QStringLiteral("invalid-call"), name, arguments)})));
+            const auto invalid = parseProviderBody(providerBody({},
+                {providerCall(QStringLiteral("invalid-call"), name, arguments)}));
+            runner.receiveTurn(requested.first().at(0).toString(), invalid);
+            if (name == QStringLiteral("native_result_query"))
+            {
+                QCOMPARE(requested.size(), 2);
+                QCOMPARE(finished.size(), 0);
+                QCOMPARE(runner.toolCount, 0);
+                runner.receiveTurn(requested.last().at(0).toString(), invalid);
+            }
             QCOMPARE(finished.size(), 1);
             QCOMPARE(finished.first().at(0).toString(), QStringLiteral("failed"));
             QCOMPARE(proposals.size(), 0);
-            QCOMPARE(requested.size(), 1);
+            QCOMPARE(runner.toolCount, 0);
+            QCOMPARE(requested.size(), name == QStringLiteral("native_result_query") ? 2 : 1);
         };
         const QJsonObject native{{QStringLiteral("jobId"), QStringLiteral("opaque-job")},
                                  {QStringLiteral("operation"), QStringLiteral("catalog")}};
@@ -2579,6 +2588,95 @@ private slots:
         configure.insert(QStringLiteral("model"), QStringLiteral("four-rod"));
         reject(QStringLiteral("workflow_propose"), {{QStringLiteral("command"), QStringLiteral("workflow.configure")},
                                                    {QStringLiteral("arguments"), configure}});
+    }
+
+    void nativeResultQueryCorrectionIsAtomicAndRequiresConsistentCalls()
+    {
+        auto *session = Application::instance()->getSession();
+        session->addModel(modalFixture());
+        const auto stamp = session->modelCommandStamp(0);
+        WorkflowProcess workflow;
+        AgentTaskRunner runner(session->getModelCommandHost(), &workflow);
+        QSignalSpy requests(&runner, &AgentTaskRunner::turnRequested);
+        QSignalSpy proposals(&runner, &AgentTaskRunner::proposalReady);
+        QSignalSpy finished(&runner, &AgentTaskRunner::finished);
+        runner.startTask("Inspect the current result.", true);
+        const auto badQuery = providerCall("bad-summary", "native_result_query",
+            {{"jobId", "job"}, {"operation", "summary"}, {"extra", "private-rejected-marker"}});
+        const auto edit = providerCall("edit", "document_propose", documentProposal(stamp.first, stamp.second));
+        const auto batch = parseProviderBody(providerBody({}, {edit, badQuery}));
+        runner.receiveTurn(requests.last()[0].toString(), batch);
+        QCOMPARE(requests.size(), 2);
+        QCOMPARE(proposals.size(), 0);
+        QCOMPARE(runner.toolCount, 0);
+        QCOMPARE(session->modelCommandStamp(0), stamp);
+        const auto correctionHistory = requests.last()[1].toJsonArray();
+        const auto feedback = correctionHistory.last().toObject().value("content").toString();
+        QVERIFY(feedback.contains("INVALID_RESULT_QUERY_ARGUMENTS"));
+        QVERIFY(feedback.contains("channelId"));
+        QVERIFY(feedback.contains("nodal"));
+        QVERIFY(!QJsonDocument(correctionHistory).toJson().contains("private-rejected-marker"));
+        runner.receiveTurn(requests.last()[0].toString(), batch);
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(requests.size(), 2);
+        QCOMPARE(proposals.size(), 0);
+        QCOMPARE(session->modelCommandStamp(0), stamp);
+
+        runner.startTask("Inspect the result again.");
+        auto inconsistent = parseProviderBody(providerBody({}, {badQuery, edit}));
+        auto calls = inconsistent.value("toolCalls").toArray();
+        auto changed = calls.last().toObject();
+        changed.insert("id", "changed-in-normalization");
+        calls.replace(1, changed);
+        inconsistent.insert("toolCalls", calls);
+        runner.receiveTurn(requests.last()[0].toString(), inconsistent);
+        QCOMPARE(finished.size(), 2);
+        QVERIFY(finished.last()[1].toString().contains("do not match the assistant message"));
+        QCOMPARE(requests.size(), 3);
+        QCOMPARE(proposals.size(), 0);
+
+        AgentTaskRunner evaluated(session->getModelCommandHost(), &workflow, nullptr,
+            AgentTaskRunner::AccessPolicy::ReadWrite, AgentTaskRunner::EvaluationArm::FullTrusted);
+        QString error;
+        bool canCorrect = true;
+        QVERIFY(!evaluated.validateTurn(parseProviderBody(providerBody({}, {badQuery})), &error, &canCorrect));
+        QVERIFY(!canCorrect);
+    }
+
+    void nativeResultQueryPublishesOperationSpecificFields()
+    {
+        QJsonObject parameters;
+        for (const auto &entry : AgentTaskRunner::toolDefinitions())
+        {
+            const auto function = entry.toObject().value("function").toObject();
+            if (function.value("name") == QJsonValue("native_result_query"))
+                parameters = function.value("parameters").toObject();
+        }
+        QCOMPARE(parameters.value("required").toArray(), (QJsonArray{"jobId", "operation"}));
+        QCOMPARE(parameters.keys(), (QStringList{"additionalProperties", "properties", "required", "type"}));
+        const auto operation = parameters.value("properties").toObject().value("operation").toObject();
+        QCOMPARE(operation.value("enum").toArray().size(), 6);
+        const auto help = operation.value("description").toString();
+        QVERIFY(help.contains("series requires channelId"));
+        QVERIFY(help.contains("summary requires channelId"));
+        QVERIFY(help.contains("nodal requires artifactId"));
+        QVERIFY(help.contains("element requires artifactId, elementPhysicalId, variableId"));
+
+        WorkflowProcess workflow;
+        AgentTaskRunner runner(Application::instance()->getSession()->getModelCommandHost(), &workflow);
+        const auto accepts = [&](QString operation, QJsonObject fields) {
+            fields.insert("jobId", "registered-job");
+            fields.insert("operation", operation);
+            return runner.validateTurn(parseProviderBody(providerBody({}, {
+                providerCall("read", "native_result_query", fields)})), nullptr);
+        };
+        QVERIFY(accepts("catalog", {{"limit", 200}, {"offset", 0}}));
+        QVERIFY(!accepts("catalog", {{"cursor", "page"}, {"offset", 0}}));
+        QVERIFY(accepts("summary", {{"channelId", "node:1:displacement:X"}}));
+        QVERIFY(!accepts("summary", {{"channelId", "node:1:displacement:X"}, {"limit", 1}}));
+        QVERIFY(accepts("nodal", {{"artifactId", "artifact"}, {"nodePhysicalId", 4294967294.0}}));
+        QVERIFY(!accepts("nodal", {{"artifactId", "artifact"}, {"nodePhysicalId", 4294967295.0}}));
+        QVERIFY(!accepts("nodal", {{"artifactId", "artifact"}, {"nodePhysicalId", "g:12"}}));
     }
 
     void nativeResultToolReadsActualHostBrokerSamplesAndRejectsAnotherArtifact()
@@ -2870,6 +2968,22 @@ private slots:
         if (terminal.value("state") != QJsonValue("succeeded")) directory.setAutoRemove(false);
         QVERIFY2(terminal.value("state") == QJsonValue("succeeded"), qPrintable(QJsonDocument(waited).toJson()));
         QVERIFY(terminal.value("resultArtifactVerified").toBool());
+        const auto runningTask = runner.taskId();
+        replay({providerCall("missing-channel", "native_result_query", {{"jobId", newJob}, {"operation", "summary"}})});
+        QCOMPARE(runner.taskId(), runningTask);
+        const auto correction = turns.last()[1].toJsonArray().last().toObject().value("content").toString();
+        QVERIFY(correction.contains("channelId"));
+        QVERIFY(correction.contains("nodal"));
+        const uint nodeId = session->getModel(session->findModelByCommandIdentity(initial.first)).getNodePhysicalId(2);
+        replay({providerCall("displacement", "native_result_query", {{"jobId", newJob}, {"operation", "nodal"},
+            {"artifactId", terminal.value("resultArtifactId")}, {"nodePhysicalId", double(nodeId)}})});
+        const auto displacement = reply("displacement");
+        QVERIFY2(displacement.value("status") == QJsonValue("ok"), qPrintable(QJsonDocument(displacement).toJson()));
+        const auto probe = displacement.value("result").toObject().value("probe").toObject();
+        QCOMPARE(probe.value("nodePhysicalId").toDouble(), double(nodeId));
+        QCOMPARE(probe.value("unit"), QJsonValue("m"));
+        QVERIFY(probe.value("magnitude").toDouble() > 0);
+        QCOMPARE(applied.size(), 2);
         runner.receiveTurn(turns.last()[0].toString(), parseProviderBody(providerBody("The missing X restraint was restored on the intended left edge. The new native calculation succeeded.")));
         QVERIFY(!runner.isActive());
         QTRY_VERIFY_WITH_TIMEOUT(manager.getNRunning() == 0 && manager.getNWaiting() == 0, 15000);

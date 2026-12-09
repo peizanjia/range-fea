@@ -170,6 +170,7 @@ private slots:
     void materialRejectsTabulatedReplacementWithoutMutation();
     void boundarySetUsesGlobalXYZAndStrictUnits();
     void targetPagesBindCursorsAndDisambiguateLabels();
+    void targetCoordinatesDistinguishSupportsAndLoadPoints();
     void contextReportsStructuralControlAndPaginatesConditioning();
     void contextMarksInvalidStructuralControlUnavailable();
     void duplicatePhysicalIdsRejectTargetQueries();
@@ -703,6 +704,56 @@ void TestModelCommandService::targetPagesBindCursorsAndDisambiguateLabels()
     QVERIFY(stable.candidate.findElementGroupByPhysicalId(id, &type, &index));
     QCOMPARE(type, R_ENTITY_GROUP_POINT);
     QCOMPARE(stable.candidate.getPoint(index).getMaterial().getName(), QStringLiteral("Steel"));
+}
+
+void TestModelCommandService::targetCoordinatesDistinguishSupportsAndLoadPoints()
+{
+    RModel model = stressLineModel();
+    model.setNNodes(3);
+    model.getNode(0).set(-0.2, -0.2, 0);
+    model.getNode(1).set(0.8, -0.2, 0);
+    model.getNode(2).set(-0.2, 1.0, 0);
+    model.setNodePhysicalId(0, 69);
+    model.setNodePhysicalId(2, 91);
+    model.setNPoints(3);
+    RElement point(R_ELEMENT_POINT);
+    point.setNodeId(0, 0);
+    model.addElement(point, true, 0);
+    point.setNodeId(0, 2);
+    model.addElement(point, true, 1);
+
+    const auto targets = [&model] {
+        QJsonObject byId;
+        const auto page = RModelCommandService::targets(model, "doc", "1", {});
+        for (const auto &value : page.value("targets").toArray())
+            byId.insert(value.toObject().value("id").toString(), value);
+        return byId;
+    };
+    const QString lineId = QStringLiteral("g:%1").arg(model.getLine(0).getPhysicalId());
+    const QString bottomId = QStringLiteral("g:%1").arg(model.getPoint(0).getPhysicalId());
+    const QString topId = QStringLiteral("g:%1").arg(model.getPoint(1).getPhysicalId());
+    const QString emptyId = QStringLiteral("g:%1").arg(model.getPoint(2).getPhysicalId());
+    const auto page = targets();
+    const auto bottomEdge = page.value(lineId).toObject();
+    const QJsonArray bottom{-0.2, -0.2, 0}, top{-0.2, 1.0, 0};
+    const QJsonArray bottomRight{0.8, -0.2, 0};
+    QCOMPARE(bottomEdge.value("boundsM").toObject().value("min").toArray(), bottom);
+    QCOMPARE(bottomEdge.value("boundsM").toObject().value("max").toArray(), bottomRight);
+    QVERIFY(!bottomEdge.contains("nodePhysicalId"));
+    QCOMPARE(page.value(bottomId).toObject().value("nodePhysicalId").toInt(), 69);
+    QCOMPARE(page.value(bottomId).toObject().value("boundsM").toObject().value("min").toArray(), bottom);
+    QCOMPARE(page.value(topId).toObject().value("nodePhysicalId").toInt(), 91);
+    QCOMPARE(page.value(topId).toObject().value("boundsM").toObject().value("max").toArray(), top);
+    QVERIFY(!page.value(emptyId).toObject().contains("boundsM"));
+
+    model.getElement(0).setNodeId(0, model.getNNodes());
+    const auto invalidEdge = targets().value(lineId).toObject();
+    QCOMPARE(invalidEdge.value("meshMembershipValid"), QJsonValue(false));
+    QVERIFY(!invalidEdge.contains("boundsM"));
+    model.getNode(2) = RNode(-0.2, 1, 0);
+    const auto unidentifiedPoint = targets().value(topId).toObject();
+    QVERIFY(unidentifiedPoint.contains("boundsM"));
+    QVERIFY(!unidentifiedPoint.contains("nodePhysicalId"));
 }
 
 void TestModelCommandService::contextReportsStructuralControlAndPaginatesConditioning()
