@@ -1,16 +1,22 @@
 #include "antenna_control_views.h"
 
+#include <QElapsedTimer>
+#include <QFile>
 #include <QJsonArray>
 #include <QLineF>
 #include <QMouseEvent>
 #include <QMatrix4x4>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTimer>
 #include <QToolTip>
+#include <QtEndian>
 #include <QtMath>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace
 {
@@ -92,7 +98,7 @@ QList<double> tickValues(double low, double high, double step, int desired)
 AntennaGeometryView::AntennaGeometryView(QWidget *parent) : QWidget(parent)
 {
     setObjectName("antennaGeometry");
-    setAccessibleName(tr("Antenna geometry"));
+    setAccessibleName(tr("Model geometry"));
     setMinimumHeight(230);
     setMouseTracking(true);
 }
@@ -103,43 +109,116 @@ bool AntennaGeometryView::load(const QJsonObject &geometry)
         return false;
 
     const auto sourceNodes = geometry.value("nodes").toArray();
+    if (sourceNodes.isEmpty() || sourceNodes.size() > std::numeric_limits<int>::max())
+        return false;
+
+    QList<QVector3D> loadedNodes;
+    loadedNodes.reserve(sourceNodes.size());
+    const auto coordinate = [](const QJsonValue &value)
+    {
+        const double scalar = value.toDouble(std::numeric_limits<double>::quiet_NaN());
+        return std::abs(scalar) <= std::numeric_limits<float>::max();
+    };
     for (const QJsonValue &node : sourceNodes)
     {
         const auto point = node.toArray();
-        if (point.size() != 3 || !point[0].isDouble() || !point[1].isDouble() || !point[2].isDouble())
+        if (point.size() != 3 || !coordinate(point[0]) || !coordinate(point[1]) || !coordinate(point[2]))
             return false;
-        nodes.emplace_back(point[0].toDouble(), point[1].toDouble(), point[2].toDouble());
+        loadedNodes.emplace_back(point[0].toDouble(), point[1].toDouble(), point[2].toDouble());
     }
-    if (nodes.isEmpty())
-        return false;
 
-    const auto validNode = [this](int node) { return node > 0 && node <= nodes.size(); };
-    const auto edges = [this, &geometry, &validNode](const QString &key)
+    QHash<int, Edge> loadedBeams;
+    QList<Edge> loadedCables, loadedFork, loadedArm;
+    const auto validNode = [&loadedNodes](int node) { return node > 0 && node <= loadedNodes.size(); };
+    const auto loadEdges = [&](const QString &key)
     {
-        for (const auto &source : geometry.value(key).toArray())
+        const auto members = geometry.value(key);
+        if (!members.isUndefined() && !members.isArray())
+            return false;
+
+        for (const auto &source : members.toArray())
         {
             const auto row = source.toArray();
-            if (row.size() < 3 || !validNode(row[1].toInt()) || !validNode(row[2].toInt()))
+            const int id = row.at(0).toInt();
+            const int first = row.at(1).toInt();
+            const int last = row.at(2).toInt();
+            if (id <= 0 || !validNode(first) || !validNode(last) || first == last)
                 return false;
 
-            const Edge edge{row[1].toInt() - 1, row[2].toInt() - 1};
+            const Edge edge{first - 1, last - 1};
             if (key == "beams")
-                beams.insert(row[0].toInt(), edge);
+            {
+                if (loadedBeams.contains(id))
+                    return false;
+                loadedBeams.insert(id, edge);
+                if (row.at(3) == QJsonValue("antenna_yoke"))
+                    loadedFork.append(edge);
+                else if (row.at(3) == QJsonValue("boom_small"))
+                    loadedArm.append(edge);
+            }
             else
-                cables.append(edge);
+                loadedCables.append(edge);
         }
         return true;
     };
-    if (!edges("beams") || !edges("cables") || beams.isEmpty())
+    if (!loadEdges("beams") || !loadEdges("cables") || loadedBeams.isEmpty())
         return false;
 
+    QSet<int> loadedSelectableBeams;
     for (const auto &candidate : geometry.value("selectable_beam_ids").toArray())
-        if (beams.contains(candidate.toInt()))
-            selectableBeams.insert(candidate.toInt());
+    {
+        const int id = candidate.toInt();
+        if (!loadedBeams.contains(id))
+            return false;
+        loadedSelectableBeams.insert(id);
+    }
+    const int loadedFixedNode = geometry.value("fixed_node_id").toInt();
+    const int loadedHammerNode = geometry.value("hammer_node_id").toInt();
+    if (loadedSelectableBeams.isEmpty() || !validNode(loadedFixedNode) || !validNode(loadedHammerNode))
+        return false;
 
-    fixedNode = geometry.value("fixed_node_id").toInt();
-    defaultHammerNode = geometry.value("hammer_node_id").toInt();
-    return !selectableBeams.isEmpty() && validNode(fixedNode) && validNode(defaultHammerNode);
+    QSet<int> loadedArmNodes, loadedAttachments;
+    int loadedForkJunction = -1;
+    for (const Edge &edge : loadedArm)
+    {
+        loadedArmNodes.insert(edge.first);
+        loadedArmNodes.insert(edge.last);
+    }
+    for (const Edge &edge : loadedFork)
+    {
+        for (const int end : {edge.first, edge.last})
+        {
+            if (loadedArmNodes.contains(end))
+                loadedForkJunction = end;
+            else
+                loadedAttachments.insert(end);
+        }
+    }
+    loadedArmNodes.unite(loadedAttachments);
+
+    nodes = std::move(loadedNodes);
+    beams = std::move(loadedBeams);
+    cables = std::move(loadedCables);
+    fork = std::move(loadedFork);
+    smallArm = std::move(loadedArm);
+    armNodes = std::move(loadedArmNodes);
+    attachments = std::move(loadedAttachments);
+    selectableBeams = std::move(loadedSelectableBeams);
+    forkJunction = loadedForkJunction;
+    fixedNode = loadedFixedNode;
+    defaultHammerNode = loadedHammerNode;
+    observationNode = 0;
+    if (dragging)
+    {
+        dragging = false;
+        unsetCursor();
+    }
+    if (armFocus && armNodes.isEmpty())
+        resetView(false);
+    else
+        zoom = 1;
+    setSelection({}, {}, 0);
+    return true;
 }
 
 void AntennaGeometryView::setSelection(const QList<int> &newActuators, const QList<int> &newSensors, int hammer)
@@ -150,11 +229,29 @@ void AntennaGeometryView::setSelection(const QList<int> &newActuators, const QLi
     update();
 }
 
+void AntennaGeometryView::setObservationNode(int node)
+{
+    observationNode = node > 0 && node <= nodes.size() ? node : 0;
+    update();
+}
+
 void AntennaGeometryView::resetView(bool top)
 {
     yaw = top ? 0 : -20;
-    tilt = top ? 0 : 31;
+    tilt = top ? 0 : 50;
     zoom = 1;
+    armFocus = false;
+    update();
+}
+
+void AntennaGeometryView::focusSmallArm()
+{
+    if (armNodes.isEmpty())
+        return;
+    yaw = 0;
+    tilt = 75;
+    zoom = 1;
+    armFocus = true;
     update();
 }
 
@@ -167,18 +264,23 @@ QList<QPointF> AntennaGeometryView::project() const
     points.reserve(nodes.size());
     QPointF lower(std::numeric_limits<double>::max(), std::numeric_limits<double>::max());
     QPointF upper(-lower.x(), -lower.y());
-    for (const auto &node : nodes)
+    for (int i = 0; i < nodes.size(); ++i)
     {
-        const auto mapped = rotation.mapVector(node);
+        const auto mapped = rotation.mapVector(nodes.at(i));
         const QPointF point(mapped.x(), -mapped.y());
-        lower = {std::min(lower.x(), point.x()), std::min(lower.y(), point.y())};
-        upper = {std::max(upper.x(), point.x()), std::max(upper.y(), point.y())};
         points.append(point);
+        if (!armFocus || armNodes.contains(i))
+        {
+            lower = {std::min(lower.x(), point.x()), std::min(lower.y(), point.y())};
+            upper = {std::max(upper.x(), point.x()), std::max(upper.y(), point.y())};
+        }
     }
     const auto centre = (lower + upper) / 2;
     const auto span = upper - lower;
+    const double minimumHeight = armFocus && forkJunction >= 0 && fixedNode > 0
+        ? (nodes.at(fixedNode - 1) - nodes.at(forkJunction)).length() : 0.001;
     const double scale = zoom * std::min(std::max(1, width() - 70) / std::max(span.x(), 0.001),
-                                         std::max(1, height() - 52) / std::max(span.y(), 0.001));
+                                         std::max(1, height() - 52) / std::max({span.y(), minimumHeight, 0.001}));
     const QPointF origin(rect().center());
     for (auto &point : points)
         point = origin + (point - centre) * scale;
@@ -194,7 +296,7 @@ void AntennaGeometryView::paintEvent(QPaintEvent *)
     if (nodes.isEmpty() || beams.isEmpty())
     {
         painter.setPen(colors.muted);
-        painter.drawText(rect(), Qt::AlignCenter, tr("Antenna geometry unavailable"));
+        painter.drawText(rect(), Qt::AlignCenter, tr("No model loaded"));
         return;
     }
 
@@ -204,33 +306,87 @@ void AntennaGeometryView::paintEvent(QPaintEvent *)
         painter.drawLine(points.at(edge.first), points.at(edge.last));
     };
 
-    painter.setPen(QPen(colors.grid, 0.7));
+    auto cableInk = colors.grid;
+    if (armFocus)
+        cableInk.setAlphaF(0.48);
+    painter.setPen(QPen(cableInk, 0.7));
     for (const Edge &edge : cables)
         drawEdge(edge);
     auto beamInk = colors.muted;
-    beamInk.setAlphaF(0.55);
+    beamInk.setAlphaF(armFocus ? 0.25 : 0.55);
     painter.setPen(QPen(beamInk, 0.8));
     for (const Edge &edge : beams)
         drawEdge(edge);
-    if (pick != Pick::Hammer)
+    if (pick == Pick::Actuator || pick == Pick::Sensor)
     {
-        painter.setPen(QPen(colors.muted, 1.2));
+        painter.setPen(QPen(armFocus ? beamInk : colors.muted, 1.2));
         for (const int id : selectableBeams)
             drawEdge(beams.value(id));
     }
 
-    const auto label = [&painter, &colors, this](const QPointF &anchor, const QString &name, int vertical)
+    const bool dark = colors.surface.lightnessF() < 0.5;
+    const QColor armInk(dark ? "#66d7ce" : "#087c78");
+    const QColor forkInk(dark ? "#ffa66d" : "#aa461a");
+    painter.setPen(QPen(colors.surface, 7, Qt::SolidLine, Qt::RoundCap));
+    for (const Edge &edge : fork)
+        drawEdge(edge);
+    for (const Edge &edge : smallArm)
+        drawEdge(edge);
+    painter.setPen(QPen(forkInk, 3, Qt::SolidLine, Qt::RoundCap));
+    for (const Edge &edge : fork)
+        drawEdge(edge);
+    painter.setPen(QPen(armInk, 3.8, Qt::SolidLine, Qt::RoundCap));
+    for (const Edge &edge : smallArm)
+        drawEdge(edge);
+
+    QList<QRectF> labels;
+    const auto label = [&painter, &colors, &labels, this]
+        (const QPointF &anchor, const QString &name, int vertical, const QColor &ink, bool right = true)
     {
-        const auto widthText = painter.fontMetrics().horizontalAdvance(name) + 10;
-        const qreal x = anchor.x() + 9 + widthText <= width() ? anchor.x() + 9 : anchor.x() - widthText - 9;
-        const QRectF box(x, anchor.y() + vertical, widthText, painter.fontMetrics().height() + 5);
-        painter.setPen(QPen(colors.grid, 1));
-        painter.setBrush(colors.surface);
-        painter.drawRoundedRect(box, 3, 3);
-        painter.setPen(colors.ink);
-        painter.drawText(box, Qt::AlignCenter, name);
+        if (!QRectF(rect()).contains(anchor) || width() < 24)
+            return;
+        const auto metrics = painter.fontMetrics();
+        const QString text = metrics.elidedText(name, Qt::ElideRight, width() - 18);
+        const qreal textWidth = metrics.horizontalAdvance(text) + 10;
+        const qreal textHeight = metrics.height() + 5;
+        const QRectF bounds = QRectF(rect()).adjusted(3, 3, -3, -3);
+        if (textWidth > bounds.width() || textHeight > bounds.height())
+            return;
+        for (const int step : {0, -1, 1, -2, 2, -3, 3})
+        {
+            for (const bool toRight : {right, !right})
+            {
+                const qreal x = toRight ? anchor.x() + 11 : anchor.x() - textWidth - 11;
+                const qreal y = anchor.y() + vertical + step * (textHeight + 3);
+                const QRectF box(std::clamp(x, bounds.left(), bounds.right() - textWidth),
+                                 std::clamp(y, bounds.top(), bounds.bottom() - textHeight),
+                                 textWidth, textHeight);
+                if (box.contains(anchor) || std::any_of(labels.cbegin(), labels.cend(), [&box](const QRectF &other)
+                    { return box.adjusted(-2, -2, 2, 2).intersects(other); }))
+                    continue;
+                const QPointF edge(std::clamp(anchor.x(), box.left(), box.right()),
+                                   std::clamp(anchor.y(), box.top(), box.bottom()));
+                painter.setPen(QPen(ink, 1));
+                painter.drawLine(anchor, edge);
+                painter.setBrush(colors.surface);
+                painter.drawRoundedRect(box, 3, 3);
+                painter.setPen(colors.ink);
+                painter.drawText(box, Qt::AlignCenter, text);
+                labels.append(box);
+                return;
+            }
+        }
     };
 
+    for (const int node : armNodes)
+    {
+        if (node + 1 == fixedNode)
+            continue;
+        const auto point = points.at(node);
+        painter.setPen(QPen(colors.surface, 1.4));
+        painter.setBrush(attachments.contains(node) ? forkInk : armInk);
+        painter.drawEllipse(point, 4.3, 4.3);
+    }
     painter.setPen(QPen(colors.series[0], 4, Qt::SolidLine, Qt::RoundCap));
     for (const int id : actuators)
         if (beams.contains(id))
@@ -240,36 +396,57 @@ void AntennaGeometryView::paintEvent(QPaintEvent *)
         if (beams.contains(id))
             drawEdge(beams.value(id));
 
-    for (const int id : actuators.sliced(0, std::min<qsizetype>(actuators.size(), 4)))
-    {
-        if (!beams.contains(id))
-            continue;
-        const auto line = beams.value(id);
-        const auto middle = (points.at(line.first) + points.at(line.last)) / 2;
-        label(middle, sensors.contains(id) ? tr("Pushrod + sensor E%1").arg(id) : tr("Pushrod E%1").arg(id), 7);
-    }
-    for (const int id : sensors.sliced(0, std::min<qsizetype>(sensors.size(), 4)))
-    {
-        if (!beams.contains(id) || actuators.contains(id))
-            continue;
-        const auto line = beams.value(id);
-        label((points.at(line.first) + points.at(line.last)) / 2, tr("Sensor E%1").arg(id), -28);
-    }
     if (fixedNode > 0 && fixedNode <= points.size())
     {
         const auto point = points.at(fixedNode - 1);
         painter.setPen(QPen(colors.surface, 2));
-        painter.setBrush(colors.muted);
-        painter.drawRect(QRectF(point - QPointF(5, 5), QSizeF(10, 10)));
-        label(point, tr("Fixed N%1").arg(fixedNode), -25);
+        painter.setBrush(armInk);
+        painter.drawRect(QRectF(point - QPointF(5.5, 5.5), QSizeF(11, 11)));
+        label(point, tr("Fixed N%1").arg(fixedNode), 4, armInk);
     }
+    if (observationNode > 0 && observationNode <= points.size())
+    {
+        const auto point = points.at(observationNode - 1);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(colors.surface, 4));
+        painter.drawEllipse(point, 8, 8);
+        painter.setPen(QPen(colors.series[0], 2));
+        painter.drawEllipse(point, 8, 8);
+        label(point, tr("Observe N%1").arg(observationNode), 8, colors.series[0], false);
+    }
+    if (forkJunction >= 0)
+        label(points.at(forkJunction), tr("Fork junction N%1").arg(forkJunction + 1), -24, forkInk);
+    for (const int node : armNodes)
+        if (node != forkJunction && node + 1 != fixedNode && !attachments.contains(node))
+            label(points.at(node), tr("Small arm N%1").arg(node + 1), -9, armInk);
+    auto attachmentIds = attachments.values();
+    std::sort(attachmentIds.begin(), attachmentIds.end());
+    for (const int node : attachmentIds)
+        label(points.at(node), tr("Attachment N%1").arg(node + 1), -9, forkInk, false);
     if (hammerNode > 0 && hammerNode <= points.size())
     {
         const auto point = points.at(hammerNode - 1);
         painter.setPen(QPen(colors.surface, 2));
         painter.setBrush(colors.series[2]);
         painter.drawEllipse(point, 6, 6);
-        label(point, tr("Load N%1").arg(hammerNode), -25);
+        label(point, tr("Load N%1").arg(hammerNode), -25, colors.series[2]);
+    }
+    for (const int id : actuators.sliced(0, std::min<qsizetype>(actuators.size(), 4)))
+    {
+        if (!beams.contains(id))
+            continue;
+        const auto line = beams.value(id);
+        const auto middle = (points.at(line.first) + points.at(line.last)) / 2;
+        label(middle, sensors.contains(id) ? tr("Pushrod + sensor E%1").arg(id) : tr("Pushrod E%1").arg(id),
+              7, colors.series[0]);
+    }
+    for (const int id : sensors.sliced(0, std::min<qsizetype>(sensors.size(), 4)))
+    {
+        if (!beams.contains(id) || actuators.contains(id))
+            continue;
+        const auto line = beams.value(id);
+        label((points.at(line.first) + points.at(line.last)) / 2, tr("Sensor E%1").arg(id),
+              -28, colors.series[1]);
     }
 }
 
@@ -286,12 +463,13 @@ void AntennaGeometryView::mousePressEvent(QMouseEvent *event)
         const auto points = project();
         auto nearest = 0;
         auto best = 15.;
-        if (pick == Pick::Hammer)
+        const bool nodePick = pick == Pick::Hammer || pick == Pick::Observation;
+        if (nodePick)
         {
             for (int i = 0; i < points.size(); ++i)
             {
                 const double distance = QLineF(event->position(), points.at(i)).length();
-                if (i + 1 != fixedNode && distance < best)
+                if ((pick == Pick::Observation || i + 1 != fixedNode) && distance < best)
                 {
                     best = distance;
                     nearest = i + 1;
@@ -315,8 +493,8 @@ void AntennaGeometryView::mousePressEvent(QMouseEvent *event)
             onPick(pick, nearest);
         else
             QToolTip::showText(event->globalPosition().toPoint(),
-                pick == Pick::Hammer ? tr("Click near an antenna node.")
-                                     : tr("Click a highlighted beam or enter an element ID."), this);
+                nodePick ? tr("Click near a model node or enter a node ID.")
+                         : tr("Click a highlighted beam or enter an element ID."), this);
     }
 }
 
@@ -497,8 +675,13 @@ AntennaScopeView::AntennaScopeView(const AntennaTraceModel &trace, QWidget *pare
     setMinimumHeight(153);
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
-    connect(&trace, &QAbstractItemModel::rowsInserted, this, [this] { update(); });
-    connect(&trace, &QAbstractItemModel::modelReset, this, [this] { cursor = -1; update(); });
+    connect(&trace, &QAbstractItemModel::rowsInserted, this, &AntennaScopeView::refresh);
+    connect(&trace, &QAbstractItemModel::modelReset, this, [this] {
+        projection.clear();
+        historyUnavailable = false;
+        cursor = -1;
+        refresh();
+    });
 }
 
 void AntennaScopeView::setSeries(const QString &newUnit, double newScale, const QList<Series> &value)
@@ -516,6 +699,140 @@ void AntennaScopeView::setDuration(double value)
     update();
 }
 
+void AntennaScopeView::setNodalHistory(const QString &path, int nodeCount)
+{
+    historyPath = path;
+    historyNodeCount = std::max(0, nodeCount);
+    if (observedNode > historyNodeCount)
+        observedNode = 0;
+    projection.clear();
+    historyUnavailable = false;
+    cursor = -1;
+    refresh();
+}
+
+bool AntennaScopeView::setObservation(int node, const QVector3D &direction)
+{
+    const double length = std::hypot(double(direction.x()), double(direction.y()), double(direction.z()));
+    if (node <= 0 || node > historyNodeCount || !std::isfinite(length) || length == 0)
+        return false;
+
+    const std::array<double, 3> normalized{direction.x() / length, direction.y() / length, direction.z() / length};
+    if (observedNode == node && observationDirection == normalized)
+        return true;
+    observationDirection = normalized;
+    observedNode = node;
+    projection.clear();
+    historyUnavailable = false;
+    cursor = -1;
+    refresh();
+    return true;
+}
+
+void AntennaScopeView::clearObservation()
+{
+    observedNode = 0;
+    projection.clear();
+    historyUnavailable = false;
+    cursor = -1;
+    update();
+}
+
+bool AntennaScopeView::observationMetres(int row, double *open, double *closed) const
+{
+    if (row < 0 || row >= projection.size())
+        return false;
+    const auto &value = projection.at(row);
+    if (!std::isfinite(value[0]) || !std::isfinite(value[1]))
+        return false;
+    if (open)
+        *open = value[0];
+    if (closed)
+        *closed = value[1];
+    return true;
+}
+
+void AntennaScopeView::refresh()
+{
+    update();
+    if (observedNode == 0 || projection.size() >= trace.rowCount() || historyReadPending)
+        return;
+    if (historyPath.isEmpty())
+    {
+        historyUnavailable = true;
+        return;
+    }
+    historyReadPending = true;
+    QTimer::singleShot(0, this, [this] {
+        historyReadPending = false;
+        loadNodalHistory();
+    });
+}
+
+void AntennaScopeView::loadNodalHistory()
+{
+    if (observedNode == 0 || projection.size() >= trace.rowCount() || historyPath.isEmpty())
+        return;
+
+    QFile history(historyPath);
+    if (!history.open(QIODevice::ReadOnly))
+    {
+        historyUnavailable = true;
+        update();
+        return;
+    }
+
+    constexpr qint64 bytesPerNode = 6 * sizeof(quint32);
+    constexpr qint64 windowBytes = 8 * 1024 * 1024;
+    const qint64 rowBytes = historyNodeCount * bytesPerNode;
+    const qint64 nodeOffset = (observedNode - 1) * bytesPerNode;
+    const qint64 available = std::min<qint64>(trace.rowCount(), history.size() / rowBytes);
+    const qint64 rowsPerWindow = std::max<qint64>(1, windowBytes / rowBytes);
+    QElapsedTimer timer;
+    timer.start();
+
+    // Map contiguous windows and touch only the two XYZ vectors needed per row.
+    // Yield between batches so a large re-projection can share the event loop.
+    while (projection.size() < available)
+    {
+        const qint64 rows = std::min(rowsPerWindow, available - projection.size());
+        const qint64 offset = projection.size() * rowBytes + nodeOffset;
+        const qint64 bytes = (rows - 1) * rowBytes + bytesPerNode;
+        uchar *mapped = history.map(offset, bytes, QFileDevice::MapPrivateOption);
+        QByteArray buffer;
+        if (!mapped && history.seek(offset))
+            buffer = history.read(bytes);
+        if (!mapped && buffer.size() != bytes)
+        {
+            historyUnavailable = true;
+            update();
+            return;
+        }
+        const uchar *data = mapped ? mapped : reinterpret_cast<const uchar *>(buffer.constData());
+        for (qint64 row = 0; row < rows; ++row)
+        {
+            std::array<double, 2> values{};
+            for (int which = 0; which < 2; ++which)
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    const auto bits = qFromLittleEndian<quint32>(
+                        data + row * rowBytes + (which * 3 + axis) * sizeof(quint32));
+                    values[which] += observationDirection[axis] * std::bit_cast<float>(bits);
+                }
+            projection.append(values);
+        }
+        if (mapped)
+            history.unmap(mapped);
+        if (timer.elapsed() >= 12)
+            break;
+    }
+    historyUnavailable = projection.size() >= available && available < trace.rowCount();
+    if (projection.size() < available)
+        refresh();
+    else
+        update();
+}
+
 QRectF AntennaScopeView::plot() const
 {
     return QRectF(rect()).adjusted(66, 23, -17, -46);
@@ -523,7 +840,15 @@ QRectF AntennaScopeView::plot() const
 
 double AntennaScopeView::lastTime() const
 {
-    return trace.rowCount() ? std::max(duration, trace.number(trace.rowCount() - 1, 0)) : duration;
+    if (trace.rowCount() < 2) return duration;
+    const double last = trace.number(trace.rowCount() - 1, 0);
+    const double step = gridStep(last / 5);
+    return step > 0 ? std::max(last, std::min(duration, step * std::ceil(last / step))) : duration;
+}
+
+int AntennaScopeView::sampleCount() const
+{
+    return observedNode > 0 ? projection.size() : trace.rowCount();
 }
 
 void AntennaScopeView::paintEvent(QPaintEvent *)
@@ -537,21 +862,26 @@ void AntennaScopeView::paintEvent(QPaintEvent *)
         return;
     painter.setRenderHint(QPainter::Antialiasing);
 
+    const bool nodal = observedNode > 0;
+    const QList<Series> nodalSeries{{{}, tr("Open loop")}, {{}, tr("Closed loop")}};
+    const auto &activeSeries = nodal ? nodalSeries : series;
     QList<int> fields;
-    for (const auto &signal : series)
+    for (const auto &signal : activeSeries)
         fields.append(trace.column(signal.key, signal.channel));
+    const auto displayValue = [this, nodal, &fields](int row, int which)
+    {
+        return nodal ? 1000 * projection.at(row)[which] : trace.number(row, fields.at(which)) * scale;
+    };
 
-    int count = trace.rowCount();
+    const int count = sampleCount();
     double low = 0.0;
     double high = 0.0;
     bool hasValue = false;
-    for (const int column : fields)
+    for (int which = 0; which < activeSeries.size(); ++which)
     {
-        if (column < 0)
-            continue;
         for (int i = 0; i < count; ++i)
         {
-            const double value = trace.number(i, column) * scale;
+            const double value = displayValue(i, which);
             if (!std::isfinite(value))
                 continue;
             low = std::min(low, value);
@@ -583,7 +913,13 @@ void AntennaScopeView::paintEvent(QPaintEvent *)
         return area.bottom() - area.height() * ((value / yMagnitude - normalizedLow) / normalizedSpan);
     };
     painter.setPen(colors.ink);
-    painter.drawText(QPointF(12, 15), unit);
+    const QString title = nodal
+        ? tr("N%1 displacement along (%2, %3, %4) (mm)").arg(observedNode)
+            .arg(formatNumber(observationDirection[0]), formatNumber(observationDirection[1]),
+                 formatNumber(observationDirection[2]))
+        : unit;
+    const int titleWidth = std::max(1, width() - (cursor >= 0 ? 144 : 24));
+    painter.drawText(QPointF(12, 15), painter.fontMetrics().elidedText(title, Qt::ElideRight, titleWidth));
     painter.setPen(colors.grid);
     painter.drawRect(area);
     for (const double value : tickValues(low, high, yStep, 3))
@@ -608,27 +944,33 @@ void AntennaScopeView::paintEvent(QPaintEvent *)
     painter.drawText(QRectF(area.right() - 74, height() - 23, 74, 18),
                      Qt::AlignRight | Qt::AlignVCenter, tr("Time (s)"));
 
-    if (!hasValue)
-        painter.drawText(area, Qt::AlignCenter, tr("Waiting for samples"));
+    QString status;
+    if (nodal && (historyUnavailable || (!hasValue && count > 0)))
+        status = tr("Nodal history unavailable");
+    else if (nodal && count < trace.rowCount())
+        status = tr("Reading nodal history");
+    else if (!hasValue)
+        status = tr("Waiting for samples");
+    if (!status.isEmpty())
+        painter.drawText(area.adjusted(4, 4, -4, -4), hasValue ? Qt::AlignTop | Qt::AlignRight : Qt::AlignCenter, status);
     int readout = cursor >= 0 ? cursor : count - 1;
     qreal legendX = 11;
     const qreal legendY = height() - 14;
-    for (int j = 0; j < series.size(); ++j)
+    for (int j = 0; j < activeSeries.size(); ++j)
     {
-        const auto color = colors.series.at(j);
+        const auto color = colors.series.at(j % colors.series.size());
         const auto style = j == 1 ? Qt::DashLine : j == 2 ? Qt::DotLine : Qt::SolidLine;
         const QPen pen(color, 2, style, Qt::RoundCap, Qt::RoundJoin);
         painter.setPen(pen);
         painter.drawLine(QPointF(legendX, legendY), QPointF(legendX + 14, legendY));
         painter.setPen(colors.ink);
-        const int field = fields.at(j);
-        QString label = series.at(j).label;
+        QString label = activeSeries.at(j).label;
         if (readout >= 0)
-            label += "  " + formatNumber(trace.number(readout, field) * scale);
+            label += "  " + formatNumber(displayValue(readout, j));
         painter.drawText(QPointF(legendX + 20, legendY + 4), label);
         legendX += 30 + painter.fontMetrics().horizontalAdvance(label);
 
-        if (field < 0 || count == 0)
+        if ((!nodal && fields.at(j) < 0) || count == 0)
             continue;
         painter.save();
         painter.setClipRect(area.adjusted(-1, -1, 1, 1));
@@ -637,7 +979,7 @@ void AntennaScopeView::paintEvent(QPaintEvent *)
         bool started = false;
         for (int i = 0; i < count; ++i)
         {
-            const double value = trace.number(i, field) * scale;
+            const double value = displayValue(i, j);
             if (!std::isfinite(value))
             {
                 started = false;
@@ -653,9 +995,9 @@ void AntennaScopeView::paintEvent(QPaintEvent *)
             }
         }
         painter.drawPath(path);
-        if (readout >= 0 && std::isfinite(trace.number(readout, field) * scale))
+        if (readout >= 0 && std::isfinite(displayValue(readout, j)))
         {
-            const QPointF marker(xAt(trace.number(readout, 0)), yAt(trace.number(readout, field) * scale));
+            const QPointF marker(xAt(trace.number(readout, 0)), yAt(displayValue(readout, j)));
             painter.setPen(QPen(colors.surface, 2));
             painter.setBrush(color);
             painter.drawEllipse(marker, 4, 4);
@@ -676,7 +1018,8 @@ void AntennaScopeView::paintEvent(QPaintEvent *)
 void AntennaScopeView::mouseMoveEvent(QMouseEvent *event)
 {
     const auto area = plot();
-    if (trace.rowCount() == 0 || !area.contains(event->position()))
+    const int count = sampleCount();
+    if (count == 0 || !area.contains(event->position()))
     {
         cursor = -1;
         update();
@@ -685,7 +1028,7 @@ void AntennaScopeView::mouseMoveEvent(QMouseEvent *event)
 
     const double target = lastTime() * ((event->position().x() - area.left()) / area.width());
     int low = 0;
-    int high = trace.rowCount() - 1;
+    int high = count - 1;
     while (low < high)
     {
         const int middle = low + (high - low) / 2;
@@ -708,7 +1051,7 @@ void AntennaScopeView::leaveEvent(QEvent *)
 
 void AntennaScopeView::keyPressEvent(QKeyEvent *event)
 {
-    const int count = trace.rowCount();
+    const int count = sampleCount();
     if (count == 0 || (event->key() != Qt::Key_Left && event->key() != Qt::Key_Right))
     {
         QWidget::keyPressEvent(event);

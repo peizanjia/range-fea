@@ -1,2 +1,2 @@
 @echo off
-start "" "%~dp0..\..\bin\fea.exe" --antenna-control
+start "" "%~dp0..\..\bin\fea.exe" --control "%~dp0antenna-ringdown.rcontrol"

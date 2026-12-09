@@ -1,5 +1,7 @@
 """Focused time-domain regressions for antenna feedback and force input."""
 
+from io import BytesIO
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -11,7 +13,7 @@ from scipy import sparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
-from range_workflow.antenna_control import Controller, RunConfig, run_analysis
+from range_workflow.antenna_control import Controller, RunConfig, main, run_analysis
 from range_workflow.antenna_dynamics import Newmark, VoltageRamp
 
 
@@ -26,6 +28,7 @@ class TwoModeAntenna:
     actuator_ids = (77,)
     sensor_ids = (77,)
     cable_reference_tension = np.array([10.0, 12.0])
+    translational_dofs = np.array([[-1, -1, -1], [1, -1, 0]])
 
     def surface_error(self, displacement):
         return float(np.linalg.norm(displacement) / np.sqrt(2))
@@ -311,6 +314,75 @@ class AntennaControlTest(unittest.TestCase):
             self.assertEqual(other["method"], method)
             self.assertAlmostEqual(other["closed"]["rms_displacement_m"], full["closed"]["rms_displacement_m"],
                                    delta=1e-9)
+
+    def test_cli_nodal_history_precedes_each_sample_and_recovers_arbitrary_direction(self):
+        assembly = TwoModeAntenna()
+        assembly.summary = {"node_count": 2}
+        direction = np.array([1., -2., 3.])
+        direction /= np.linalg.norm(direction)
+        assembly.observation = direction[[2, 0]]
+        for method in ("full", "modal", "nonlinear"):
+            with self.subTest(method=method), TemporaryDirectory() as path:
+                directory = Path(path)
+                model_path = directory / "model.npz"
+                model_path.touch()
+                config_path = directory / "settings.json"
+                history_path = directory / "nodal.bin"
+                settings = {
+                    "duration_s": .025, "fe_dt_s": .001, "control_dt_s": .005,
+                    "output_every_controls": 2, "method": method, "modal_modes": 1,
+                    "observation_direction": direction.tolist(),
+                    "initial": {"displacement_m": .0002},
+                    "excitation": {"kind": "impulse", "start_s": 0, "direction": [1, 0, 1]},
+                }
+                config_path.write_text(json.dumps(settings), encoding="utf-8")
+                times = []
+                samples = []
+
+                def emit(entry):
+                    if entry["type"] != "sample":
+                        return
+                    times.append(entry["time_s"])
+                    samples.append(entry)
+                    rows = np.fromfile(history_path, dtype="<f4").reshape(-1, 2, 2, 3)
+                    self.assertEqual(len(rows), len(times))
+                    row = rows[-1]
+                    np.testing.assert_array_equal(row[0], 0.)
+                    np.testing.assert_allclose(
+                        row[1] @ direction, [entry["open_displacement_m"], entry["closed_displacement_m"]],
+                        rtol=1e-7, atol=1e-12,
+                    )
+                    if len(times) == 1:
+                        np.testing.assert_array_equal(row[:, 0, :], row[:, 1, :])
+                        self.assertTrue(np.any(row[1] != 0.))
+
+                with patch("range_workflow.antenna_mechanics.assemble", return_value=assembly), \
+                        patch("range_workflow.antenna_control._emit_json", side_effect=emit):
+                    self.assertEqual(main(["--model", str(model_path), "--config", str(config_path),
+                                           "--nodal-history", str(history_path)]), 0)
+                np.testing.assert_allclose(times, [0., .01, .02, .025], rtol=0, atol=1e-15)
+                baseline = []
+                run_analysis(assembly, RunConfig.from_dict(settings), baseline.append)
+                self.assertEqual(samples, [entry for entry in baseline if entry["type"] == "sample"])
+
+    def test_failed_nodal_history_write_emits_no_sample(self):
+        class FailingHistory(BytesIO):
+            def flush(self):
+                raise OSError("disk full")
+
+        events = []
+        with self.assertRaisesRegex(OSError, "Could not write nodal history at t=0 s: disk full"):
+            run_analysis(TwoModeAntenna(), RunConfig(), events.append, nodal_history=FailingHistory())
+        self.assertFalse(any(entry["type"] == "sample" for entry in events))
+
+    def test_nodal_history_rejects_float32_overflow_before_writing(self):
+        config = RunConfig.from_dict({"initial": {"displacement_m": 1e40}})
+        events = []
+        with BytesIO() as history:
+            with self.assertRaisesRegex(ValueError, "Nodal displacement.*exceeds float32 range at t=0 s"):
+                run_analysis(TwoModeAntenna(), config, events.append, nodal_history=history)
+            self.assertEqual(history.getvalue(), b"")
+        self.assertFalse(any(entry["type"] == "sample" for entry in events))
 
     def test_nonlinear_solver_samples_the_exact_gauge(self):
         class FiniteGauge(TwoModeAntenna):

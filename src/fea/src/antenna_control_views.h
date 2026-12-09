@@ -2,17 +2,24 @@
 #define ANTENNA_CONTROL_VIEWS_H
 
 #include <QAbstractTableModel>
+#include <QByteArray>
 #include <QHash>
 #include <QJsonObject>
+#include <QList>
+#include <QPointF>
+#include <QRectF>
 #include <QSet>
+#include <QString>
+#include <QVariant>
 #include <QVector3D>
 #include <QWidget>
+#include <array>
 #include <functional>
 
 class AntennaGeometryView final : public QWidget
 {
 public:
-    enum class Pick { Actuator, Sensor, Hammer };
+    enum class Pick { Actuator, Sensor, Hammer, Observation };
 
     explicit AntennaGeometryView(QWidget *parent = nullptr);
     bool load(const QJsonObject &geometry);
@@ -21,8 +28,10 @@ public:
     int fixedNodeId() const { return fixedNode; }
     int defaultHammerNodeId() const { return defaultHammerNode; }
     void setSelection(const QList<int> &actuators, const QList<int> &sensors, int hammer);
-    void setPick(Pick value) { pick = value; }
+    void setObservationNode(int node);
+    void setPick(Pick value) { pick = value; update(); }
     void resetView(bool top);
+    void focusSmallArm();
     std::function<void(Pick, int)> onPick;
 
 protected:
@@ -38,17 +47,24 @@ private:
     QList<QVector3D> nodes;
     QHash<int, Edge> beams;
     QList<Edge> cables;
+    QList<Edge> fork;
+    QList<Edge> smallArm;
+    QSet<int> armNodes;
+    QSet<int> attachments;
+    int forkJunction = -1;
     QSet<int> selectableBeams;
     QList<int> actuators;
     QList<int> sensors;
     int fixedNode = 0;
     int defaultHammerNode = 0;
     int hammerNode = 0;
+    int observationNode = 0;
     Pick pick = Pick::Actuator;
     double yaw = -20;
-    double tilt = 31;
+    double tilt = 50;
     double zoom = 1;
     QPointF dragPosition;
+    bool armFocus = false;
     bool dragging = false;
 };
 
@@ -81,6 +97,13 @@ public:
     explicit AntennaScopeView(const AntennaTraceModel &trace, QWidget *parent = nullptr);
     void setSeries(const QString &unit, double scale, const QList<Series> &value);
     void setDuration(double duration);
+    // Binary rows follow the trace samples in order. Each one-based node has
+    // open then closed XYZ IEEE-754 float32 components in little-endian metres.
+    void setNodalHistory(const QString &path, int nodeCount);
+    bool setObservation(int node, const QVector3D &direction);
+    void clearObservation();
+    bool observationMetres(int row, double *open, double *closed) const;
+    void refresh();
 
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -91,11 +114,20 @@ protected:
 private:
     QRectF plot() const;
     double lastTime() const;
+    int sampleCount() const;
+    void loadNodalHistory();
     const AntennaTraceModel &trace;
     QList<Series> series;
     QString unit;
     double scale = 1;
     double duration = 1;
+    QString historyPath;
+    int historyNodeCount = 0;
+    int observedNode = 0;
+    std::array<double, 3> observationDirection{};
+    QList<std::array<double, 2>> projection;
+    bool historyReadPending = false;
+    bool historyUnavailable = false;
     int cursor = -1;
 };
 

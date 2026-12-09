@@ -14,4 +14,4 @@ export XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache"
 export XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state" TMPDIR="$work/tmp"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 cd -- "$work"
-exec "$executable" --antenna-control
+exec "$executable" --control "$checkout/src/fea/examples/antenna-control/antenna-ringdown.rcontrol"

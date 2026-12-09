@@ -1,5 +1,11 @@
 #include "antenna_control_dialog.h"
 #include "antenna_control_views.h"
+#include "control_model_bridge.h"
+#include "control_project_file.h"
+
+#include <rbl_error.h>
+#include <rml_model.h>
+#include <rproject_catalog.h>
 
 #include <QComboBox>
 #include <QCoreApplication>
@@ -20,6 +26,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStandardPaths>
 #include <QTableView>
@@ -90,7 +97,7 @@ QString examplePath()
     for (const QString &root : roots)
     {
         const QDir candidate(QDir(root).absoluteFilePath("examples/antenna-control"));
-        if (candidate.exists("geometry.json") || candidate.exists("antenna.npz") || candidate.exists("default.json"))
+        if (candidate.exists("antenna.rbm") || candidate.exists("antenna-ringdown.rcontrol") || candidate.exists("default.json"))
             return candidate.absolutePath();
     }
     if (!checkoutBuildRoot().isEmpty())
@@ -237,17 +244,17 @@ QJsonArray readDirection(const QString &value)
     const auto parts = value.split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts);
     if (parts.size() != 3)
         return {};
-    double magnitudeSquared = 0;
+    bool nonzero = false;
     for (const auto &part : parts)
     {
         bool ok;
         const auto component = QLocale::c().toDouble(part, &ok);
         if (!ok || !std::isfinite(component))
             return {};
-        magnitudeSquared += component * component;
+        nonzero |= component != 0;
         vector.append(component);
     }
-    return magnitudeSquared > 0 && std::isfinite(magnitudeSquared) ? vector : QJsonArray{};
+    return nonzero ? vector : QJsonArray{};
 }
 
 QLabel *plainLabel(const QString &text, QWidget *parent)
@@ -268,10 +275,10 @@ QString cleanProcessError(const QByteArray &bytes)
 class AntennaControlDialog::Impl
 {
 public:
-    explicit Impl(AntennaControlDialog &owner) : window(owner), trace(&owner), worker(&owner)
+    explicit Impl(AntennaControlDialog &owner, Start start) : window(owner), trace(&owner), worker(&owner)
     {
         window.setObjectName("antennaControlDialog");
-        window.setWindowTitle(tr("Antenna vibration control"));
+        window.setWindowTitle(tr("Control workbench"));
         window.setProperty("sampleCount", 0);
         window.resize(1160, 835);
         window.setMinimumSize(760, 600);
@@ -284,11 +291,15 @@ public:
         run->setDefault(true);
         stop = button(tr("Stop"), "antennaStop", actions);
         actions->addStretch();
-        open = button(tr("Open configuration…"), "antennaOpenConfig", actions);
-        save = button(tr("Save configuration…"), "antennaSaveConfig", actions);
+        open = button(tr("Open project or model…"), "antennaOpenConfig", actions);
+        open->setToolTip(tr("Open a control project, a supported Range model, or parameter settings for the current model."));
+        save = button(tr("Save project…"), "antennaSaveConfig", actions);
         exportCsv = button(tr("Export traces…"), "antennaExport", actions);
         exportReceipt = button(tr("Export receipt…"), "antennaExportReceipt", actions);
         layout->addLayout(actions);
+        source = plainLabel({}, &window);
+        source->setObjectName("controlModelSource");
+        layout->addWidget(source);
 
         auto *split = new QSplitter(Qt::Horizontal, &window);
         split->setChildrenCollapsible(false);
@@ -298,11 +309,11 @@ public:
         settings->setMaximumWidth(540);
         addSettings();
 
-        auto *views = new QSplitter(Qt::Vertical, split);
-        views->setChildrenCollapsible(false);
-        addGeometry(views);
-        addScope(views);
-        views->setSizes({300, 400});
+        modelViews = new QSplitter(Qt::Vertical, split);
+        modelViews->setChildrenCollapsible(false);
+        addGeometry(modelViews);
+        addScope(modelViews);
+        modelViews->setSizes({300, 400});
         split->setSizes({328, 804});
         split->setStretchFactor(1, 1);
         layout->addWidget(split, 1);
@@ -346,17 +357,12 @@ public:
         });
 
         const QDir example(examplePath());
-        modelPath = example.filePath("antenna.npz");
-        const auto geometryObject = readObject(example.filePath("geometry.json"));
-        fixtureAvailable = geometry->load(geometryObject) && QFileInfo(modelPath).isFile();
-        QString error;
-        defaults = readObject(example.filePath("default.json"), &error);
-        applyConfig(defaults, example.absolutePath());
-        updateState("ready", fixtureAvailable
-            ? tr("Choose physical IDs or click the structure. Run to compute both responses.")
-            : tr("Antenna example unavailable in %1").arg(example.absolutePath()));
-        if (fixtureAvailable && !error.isEmpty())
-            status->setText(tr("Could not read the starting configuration. %1").arg(error));
+        defaults = readObject(example.filePath("default.json"));
+        loading = false;
+        source->setText(tr("Open a Range model or a saved control project."));
+        updateState("empty", tr("Open a .rbm model or a .rcontrol project to configure its sensors and actuators."));
+        if (start == Start::CourseExample)
+            openNativeFile(example.filePath("antenna.rbm"), true);
     }
 
     ~Impl()
@@ -367,6 +373,7 @@ public:
             worker.kill();
             worker.waitForFinished(1000);
         }
+        response->setNodalHistory({}, 0);
     }
 
 private:
@@ -447,8 +454,8 @@ private:
         observation = edit(ports, tr("Observation node"), "antennaObservationNode");
         observationDirection = edit(ports, tr("Observation direction X, Y, Z"), "antennaObservationDirection");
         for (auto *entry : {actuators, sensors})
-            entry->setPlaceholderText("E77, E257");
-        hammer->setPlaceholderText("N5");
+            entry->setPlaceholderText(tr("Element IDs"));
+        hammer->setPlaceholderText(tr("Node ID"));
         observation->setPlaceholderText(tr("Use load node"));
         method = choice(ports, tr("Structural solution"), "antennaMethod",
                         {{tr("Full FE tangent"), "full"}, {tr("Modal reduction"), "modal"},
@@ -543,13 +550,14 @@ private:
         layout->setContentsMargins(0, 0, 0, 0);
         auto *tools = new QHBoxLayout;
         auto *select = new QComboBox(panel);
+        pickMode = select;
         select->setObjectName("antennaPickMode");
-        select->addItems({tr("Pick pushrod"), tr("Pick strain sensor"), tr("Pick load node")});
+        select->addItems({tr("Pick pushrod"), tr("Pick strain sensor"), tr("Pick load node"), tr("Pick scope node")});
         tools->addWidget(select);
         tools->addStretch();
         auto *view = new QComboBox(panel);
         view->setObjectName("antennaGeometryView");
-        view->addItems({tr("Oblique view"), tr("Top view")});
+        view->addItems({tr("Oblique view"), tr("Top view"), tr("Arm and attachments")});
         tools->addWidget(view);
         auto *reset = button(tr("Fit"), "antennaFitGeometry", tools);
         layout->addLayout(tools);
@@ -558,19 +566,27 @@ private:
         layout->addWidget(geometry, 1);
         AntennaControlDialog::connect(select, &QComboBox::currentIndexChanged, &window,
                                     [this](int index) { geometry->setPick(Pick(index)); geometry->update(); });
-        AntennaControlDialog::connect(view, &QComboBox::currentIndexChanged, &window,
-                                    [this](int index) { geometry->resetView(index == 1); });
-        AntennaControlDialog::connect(reset, &QPushButton::clicked, &window,
-                                    [this, view] { geometry->resetView(view->currentIndex() == 1); });
+        const auto frame = [this, view] {
+            if (view->currentIndex() == 2) geometry->focusSmallArm();
+            else geometry->resetView(view->currentIndex() == 1);
+        };
+        AntennaControlDialog::connect(view, &QComboBox::currentIndexChanged, &window, frame);
+        AntennaControlDialog::connect(reset, &QPushButton::clicked, &window, frame);
         geometry->onPick = [this](Pick selection, int id)
         {
-            if (worker.state() != QProcess::NotRunning || !fixtureAvailable)
+            if (!fixtureAvailable || (worker.state() != QProcess::NotRunning && selection != Pick::Observation))
                 return;
             switch (selection)
             {
                 case Pick::Actuator: actuators->setText(displayIds({id}, 'E')); break;
                 case Pick::Sensor: sensors->setText(displayIds({id}, 'E')); break;
                 case Pick::Hammer: hammer->setText(displayIds({id}, 'N')); break;
+                case Pick::Observation:
+                    probeFollowsSetup = false;
+                    probeNode->setText(QStringLiteral("N%1").arg(id));
+                    primarySignal->setCurrentIndex(0);
+                    setSignals();
+                    break;
             }
         };
     }
@@ -602,6 +618,32 @@ private:
         filters->addWidget(secondarySignal);
         filters->addWidget(channel);
         layout->addLayout(filters);
+        probeRow = new QWidget(plots);
+        auto *probeLayout = new QHBoxLayout(probeRow);
+        probeLayout->setContentsMargins(0, 0, 0, 0);
+        probeLayout->addWidget(new QLabel(tr("Probe node"), probeRow));
+        probeNode = new QLineEdit(probeRow);
+        probeNode->setObjectName("controlProbeNode");
+        probeNode->setMaximumWidth(95);
+        probeNode->setToolTip(tr("Enter a physical node ID or choose Pick scope node above the geometry."));
+        probeLayout->addWidget(probeNode);
+        probeLayout->addWidget(new QLabel(tr("Direction"), probeRow));
+        probeDirection = new QComboBox(probeRow);
+        probeDirection->setObjectName("controlProbeDirection");
+        probeDirection->setEditable(true);
+        probeDirection->setInsertPolicy(QComboBox::NoInsert);
+        probeDirection->addItems({"X", "Y", "Z"});
+        probeDirection->setMinimumWidth(96);
+        probeDirection->setToolTip(tr("Choose a global axis or enter a vector such as 1, 1, 0."));
+        probeLayout->addWidget(probeDirection);
+        auto *follow = button(tr("Use setup observation"), "controlFollowObservation", probeLayout);
+        AntennaControlDialog::connect(follow, &QPushButton::clicked, &window, [this] {
+            probeFollowsSetup = true;
+            selectSetupProbe();
+            setSignals();
+        });
+        probeLayout->addStretch();
+        layout->addWidget(probeRow);
 
         response = new AntennaScopeView(trace, plots);
         response->setObjectName("antennaScope");
@@ -625,6 +667,35 @@ private:
         AntennaControlDialog::connect(secondarySignal, &QComboBox::currentIndexChanged, &window,
                                     [this] { rebuildChannels(); });
         AntennaControlDialog::connect(channel, &QComboBox::currentIndexChanged, &window, [this] { setSignals(); });
+        const auto changeProbe = [this] { probeFollowsSetup = false; setSignals(); };
+        AntennaControlDialog::connect(probeNode, &QLineEdit::textChanged, &window, changeProbe);
+        AntennaControlDialog::connect(probeDirection, &QComboBox::currentTextChanged, &window, changeProbe);
+        probeRow->hide();
+    }
+
+    QJsonArray scopeDirection() const
+    {
+        const auto axis = probeDirection->currentText().trimmed().toUpper();
+        if (axis == "X") return {1, 0, 0};
+        if (axis == "Y") return {0, 1, 0};
+        if (axis == "Z") return {0, 0, 1};
+        return readDirection(axis);
+    }
+
+    void selectProbe(const QString &node, const QJsonArray &v)
+    {
+        const QSignalBlocker blockNode(probeNode), blockDirection(probeDirection);
+        probeNode->setText(node);
+        const QString text = v == QJsonArray{1,0,0} ? QStringLiteral("X")
+                           : v == QJsonArray{0,1,0} ? QStringLiteral("Y")
+                           : v == QJsonArray{0,0,1} ? QStringLiteral("Z") : displayDirection(v);
+        probeDirection->setCurrentText(text);
+    }
+
+    void selectSetupProbe()
+    {
+        selectProbe(observation->text().trimmed().isEmpty() ? hammer->text() : observation->text(),
+                    readDirection(observationDirection->text()));
     }
 
     void rebuildChannels()
@@ -656,11 +727,15 @@ private:
 
     void setSignals()
     {
+        if (loading) return;
         const int index = std::max(0, channel->currentIndex());
         const int sensorIndex = std::max(0, responseChannel->currentIndex());
         responseChannel->setVisible(primarySignal->currentIndex() == 3);
         const QString openLabel = tr("Open loop");
         const QString closedLabel = tr("Closed loop");
+        const bool nodal = primarySignal->currentIndex() == 0;
+        probeRow->setVisible(nodal);
+        if (!nodal) response->clearObservation();
         QString signalHelp;
         if (secondarySignal->currentIndex() == 2)
             signalHelp = tr("Each signed current sample is averaged over the preceding FE interval. At time zero it shows the initial motion current.");
@@ -683,9 +758,25 @@ private:
                      {"closed_sensor_strain", closedLabel, sensorIndex}});
                 break;
             default:
+            {
+                const auto ids = readIds(probeNode->text(), 'N');
+                const auto v = scopeDirection();
+                if (ids.size() != 1 || ids.front() > geometry->nodeCount() || v.isEmpty())
+                {
+                    geometry->setObservationNode(0);
+                    response->clearObservation();
+                    response->setSeries(tr("Enter a node and a nonzero direction"), 1, {});
+                    break;
+                }
+                geometry->setObservationNode(ids.front());
                 response->setSeries(tr("Displacement (mm)"), 1000,
                     {{"open_displacement_m", openLabel}, {"closed_displacement_m", closedLabel}});
+                const double x = v[0].toDouble(), y = v[1].toDouble(), z = v[2].toDouble();
+                const double scale = std::max({std::abs(x), std::abs(y), std::abs(z)});
+                if (!response->setObservation(ids.front(), QVector3D(x / scale, y / scale, z / scale)))
+                    response->clearObservation();
                 break;
+            }
         }
         switch (secondarySignal->currentIndex())
         {
@@ -720,6 +811,11 @@ private:
         const auto hammerIds = readIds(hammer->text(), 'N');
         geometry->setSelection(readIds(actuators->text(), 'E'), readIds(sensors->text(), 'E'),
                                hammerIds.isEmpty() ? 0 : hammerIds.front());
+        if (probeFollowsSetup && !trace.rowCount())
+        {
+            selectSetupProbe();
+            setSignals();
+        }
         if (fixtureAvailable && worker.state() == QProcess::NotRunning)
             updateState("dirty", trace.rowCount() ? tr("Settings changed. Run to update the displayed traces.")
                                                   : tr("Settings changed. Run to calculate the response."));
@@ -887,14 +983,202 @@ private:
             return QDir(profile).absoluteFilePath("application-data/antenna-control");
         const auto checkout = checkoutBuildRoot();
         if (!checkout.isEmpty())
-            return QDir(checkout).filePath("artifacts/coursework-antenna-live-20261208/gui");
+            return QDir(checkout).filePath("artifacts/control-workbench/jobs");
         return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
             .absoluteFilePath("antenna-control");
     }
 
+    std::unique_ptr<QTemporaryDir> newModelDirectory()
+    {
+        const QDir root(workingRoot());
+        if (QDir().mkpath(root.path()))
+        {
+            auto result = std::make_unique<QTemporaryDir>(root.filePath("model-XXXXXX"));
+            if (result->isValid()) return result;
+        }
+        status->setText(tr("Could not create a model snapshot in %1.").arg(root.path()));
+        return {};
+    }
+
+    QJsonObject scopeSettings() const
+    {
+        return {{"response", primarySignal->currentIndex()}, {"signal", secondarySignal->currentIndex()},
+                {"sensor", responseChannel->currentText()}, {"channel", channel->currentText()},
+                {"node", probeNode->text()}, {"direction", scopeDirection()}, {"followSetup", probeFollowsSetup}};
+    }
+
+    void restoreScope(const QJsonObject &saved, bool courseExample)
+    {
+        const int primary = saved.value("response").toInt(courseExample ? 3 : 0);
+        const int secondary = saved.value("signal").toInt(0);
+        primarySignal->setCurrentIndex(std::clamp(primary, 0, primarySignal->count() - 1));
+        secondarySignal->setCurrentIndex(std::clamp(secondary, 0, secondarySignal->count() - 1));
+        rebuildChannels();
+        const int sensor = responseChannel->findText(saved.value("sensor").toString());
+        const int port = channel->findText(saved.value("channel").toString());
+        if (sensor >= 0) responseChannel->setCurrentIndex(sensor);
+        if (port >= 0) channel->setCurrentIndex(port);
+        if (saved.contains("node"))
+        {
+            probeFollowsSetup = saved.value("followSetup").toBool(
+                saved.value("node").toString() == probeNode->text() && saved.value("direction").toArray() == scopeDirection());
+            selectProbe(saved.value("node").toString(), saved.value("direction").toArray());
+        }
+        setSignals();
+    }
+
+    bool installModel(const RModel &model, std::unique_ptr<QTemporaryDir> directory, const QJsonObject &settingsValue,
+                      const QJsonObject &scope, const QString &caption, bool courseExample = false)
+    {
+        const auto binding = AntennaControlModel::bind(model);
+        if (!binding)
+        {
+            status->setText(binding.error);
+            return false;
+        }
+        const auto input = directory->filePath("mechanics.json");
+        if (!writeFile(input, QJsonDocument(binding.mechanics).toJson(QJsonDocument::Compact)))
+        {
+            status->setText(tr("Could not prepare the finite-element model for this control study."));
+            return false;
+        }
+        const QString nativePath = directory->filePath("model.rbm");
+        if (!QFileInfo::exists(nativePath))
+        {
+            try { model.write(nativePath, false); }
+            catch (const RError &error) { status->setText(error.getMessage()); return false; }
+        }
+        if (!geometry->load(binding.geometry))
+        {
+            status->setText(tr("The structural model has no usable geometry for this solver."));
+            return false;
+        }
+        response->setNodalHistory({}, 0);
+        trace.reset({}, {});
+        runDirectory.reset();
+        receiptPath.clear();
+        configFileName.clear();
+        window.setProperty("sampleCount", 0);
+        window.setProperty("controlSourceDocument", QString());
+        window.setProperty("controlSourceRevision", QVariant());
+        window.setProperty("controlModelFingerprint", binding.fingerprint);
+        modelDirectory = std::move(directory);
+        modelPath = input;
+        modelCaption = caption;
+        source->setText(caption);
+        fixtureAvailable = true;
+        outdated = false;
+        probeFollowsSetup = true;
+        stats = {};
+        summary->hide();
+        progress->resetFormat();
+        progress->setValue(0);
+        response->setDuration(settingsValue.value("duration_s").toDouble(1));
+        signalScope->setDuration(settingsValue.value("duration_s").toDouble(1));
+        applyConfig(settingsValue, modelDirectory->path());
+        restoreScope(scope, courseExample);
+        updateState("ready", tr("Choose sensors, actuators and a load. Run to compare the open and closed loop."));
+        return true;
+    }
+
+public:
+    bool useDocument(const RModel &model, const QString &identity, quint64 revision)
+    {
+        if (worker.state() != QProcess::NotRunning) return false;
+        auto directory = newModelDirectory();
+        if (!directory) return false;
+        const QString caption = tr("Range model · %1 · revision %2").arg(model.getName()).arg(revision);
+        const auto preset = readObject(QDir(examplePath()).filePath("n5-ringdown.json"));
+        if (!installModel(model, std::move(directory), preset, {}, caption))
+        {
+            outdated = true;
+            run->setEnabled(false);
+            source->setText(fixtureAvailable ? tr("Could not bind %1. The displayed study is %2.").arg(caption, modelCaption)
+                                             : caption);
+            return false;
+        }
+        window.setProperty("controlSourceDocument", identity);
+        window.setProperty("controlSourceRevision", QVariant::fromValue(revision));
+        return true;
+    }
+
+    void sourceChanged(const QString &identity)
+    {
+        if (identity.isEmpty() || window.property("controlSourceDocument").toString() != identity) return;
+        outdated = true;
+        source->setText(tr("%1 · source changed or closed. Reopen Control workbench from Range for the current revision.").arg(modelCaption));
+        run->setEnabled(false);
+    }
+
+    bool openNativeFile(const QString &filename, bool courseExample = false)
+    {
+        auto directory = newModelDirectory();
+        if (!directory) return false;
+        const bool project = QFileInfo(filename).suffix().compare("rcontrol", Qt::CaseInsensitive) == 0;
+        QJsonObject settingsValue, scope;
+        QString error;
+        RModel model;
+        try
+        {
+            if (project)
+            {
+                if (!ControlProjectFile::unpack(filename, QDir(directory->path()), settingsValue, scope, error))
+                {
+                    status->setText(error);
+                    return false;
+                }
+            }
+            else
+            {
+                settingsValue = courseExample ? defaults : readObject(QDir(examplePath()).filePath("n5-ringdown.json"));
+            }
+            QString nativePath = directory->filePath("model.rbm");
+            if (!project)
+            {
+                auto resolved = RProjectCatalog::resolveSourceBinding(filename, &error);
+                if (!resolved) { status->setText(error); return false; }
+                nativePath = resolved->resolvedSourcePath;
+            }
+            QFile file(nativePath);
+            if (!file.open(QIODevice::ReadOnly)) { status->setText(file.errorString()); return false; }
+            model.readFromVerifiedFile(file.fileName(), file);
+        }
+        catch (const RError &e) { status->setText(e.getMessage()); return false; }
+        const QString caption = project ? tr("Control project · %1 · %2").arg(QFileInfo(filename).fileName(), model.getName())
+                                        : tr("Range model · %1").arg(model.getName());
+        if (!installModel(model, std::move(directory), settingsValue, scope, caption, courseExample)) return false;
+        configFileName = project ? filename : QString();
+        return true;
+    }
+
+    bool openFile(const QString &filename)
+    {
+        if (worker.state() != QProcess::NotRunning) return false;
+        if (QFileInfo(filename).suffix().compare("json", Qt::CaseInsensitive) != 0)
+            return openNativeFile(filename);
+        if (!fixtureAvailable)
+        {
+            status->setText(tr("These are parameter settings. Open their Range model or a complete control project first."));
+            return false;
+        }
+        QString error;
+        const auto loaded = readObject(filename, &error);
+        if (!error.isEmpty() || loaded.contains("nodes") || loaded.contains("schema") || loaded.contains("format"))
+        {
+            status->setText(error.isEmpty() ? tr("Choose a control-parameter JSON file.") : error);
+            return false;
+        }
+        configFileName = filename;
+        applyConfig(loaded, QFileInfo(filename).absolutePath());
+        if (excitation->currentData().toString() == "callback")
+            status->setText(tr("Configuration uses an external Python load callback."));
+        return true;
+    }
+
+private:
     void startRun()
     {
-        if (!fixtureAvailable || worker.state() != QProcess::NotRunning)
+        if (!fixtureAvailable || outdated || worker.state() != QProcess::NotRunning)
             return;
         const auto kind = excitation->currentData().toString();
         if (kind == "callback")
@@ -919,13 +1203,13 @@ private:
         if (!QFileInfo(runtime.python).isFile()
             || !QFileInfo(QDir(runtime.modules).filePath("range_workflow/antenna_control.py")).isFile())
         {
-            updateState("failed", tr("The antenna numerical runtime is missing from this installation."));
+            updateState("failed", tr("The control solver runtime is missing from this installation."));
             return;
         }
         const auto root = workingRoot();
         if (!QDir().mkpath(root))
         {
-            updateState("failed", tr("Could not create the antenna run directory at %1.").arg(root));
+            updateState("failed", tr("Could not create the control run directory at %1.").arg(root));
             return;
         }
         auto candidate = std::make_unique<QTemporaryDir>(QDir(root).filePath("run-XXXXXX"));
@@ -935,12 +1219,17 @@ private:
             updateState("failed", tr("Could not write the run configuration at %1.").arg(root));
             return;
         }
+        response->setNodalHistory({}, 0);
         runDirectory = std::move(candidate);
         receiptPath = runDirectory->filePath("receipt.json");
         runActuators = arrayIds(requested.value("actuator_ids"));
         runSensors = arrayIds(requested.value("sensor_ids"));
         trace.reset(runActuators, runSensors);
+        if (probeFollowsSetup) selectSetupProbe();
+        const auto history = runDirectory->filePath("nodal-history.bin");
+        response->setNodalHistory(history, geometry->nodeCount());
         rebuildChannels();
+        pickMode->setCurrentIndex(int(Pick::Observation));
         const auto duration = requested.value("duration_s").toDouble();
         for (auto *scope : {response, signalScope})
             scope->setDuration(duration);
@@ -967,7 +1256,7 @@ private:
             "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
             "runpy.run_module('range_workflow.antenna_control',run_name='__main__',alter_sys=True)",
             QFileInfo(runtime.modules).absoluteFilePath(), "--model", modelPath, "--config", configPath,
-            "--receipt", receiptPath});
+            "--receipt", receiptPath, "--nodal-history", history});
         updateState("running", tr("Starting the structural solver…"));
         worker.start();
     }
@@ -1105,10 +1394,11 @@ private:
     {
         const bool active = state == "running";
         window.setProperty("runState", state);
-        settings->setEnabled(!active);
-        run->setEnabled(fixtureAvailable && !active);
+        settings->setEnabled(fixtureAvailable && !active);
+        modelViews->setEnabled(fixtureAvailable);
+        run->setEnabled(fixtureAvailable && !active && !outdated);
         stop->setEnabled(active);
-        open->setEnabled(fixtureAvailable && !active);
+        open->setEnabled(!active);
         save->setEnabled(fixtureAvailable && !active);
         exportCsv->setEnabled(trace.rowCount() > 0);
         exportReceipt->setEnabled(!active && !receiptPath.isEmpty() && QFileInfo(receiptPath).isFile());
@@ -1128,21 +1418,12 @@ private:
 
     void openConfig()
     {
-        const auto filename = QFileDialog::getOpenFileName(&window, tr("Open antenna configuration"),
-            configFileName.isEmpty() ? examplePath() : configFileName, tr("JSON files (*.json)"));
+        const auto filename = QFileDialog::getOpenFileName(&window, tr("Open control project or model"),
+            configFileName.isEmpty() ? examplePath() : configFileName,
+            tr("Control projects, Range models and settings (*.rcontrol *.rbm *.ram *.json);;Control projects (*.rcontrol);;Range models (*.rbm *.ram);;Parameter settings (*.json)"));
         if (filename.isEmpty())
             return;
-        QString error;
-        const auto loaded = readObject(filename, &error);
-        if (!error.isEmpty())
-        {
-            status->setText(tr("Could not open the configuration. %1").arg(error));
-            return;
-        }
-        configFileName = filename;
-        applyConfig(loaded, QFileInfo(filename).absolutePath());
-        if (excitation->currentData().toString() == "callback")
-            status->setText(tr("Configuration uses an external Python load callback."));
+        openFile(filename);
     }
 
     void saveConfig()
@@ -1154,32 +1435,66 @@ private:
             status->setText(error);
             return;
         }
-        const auto filename = QFileDialog::getSaveFileName(&window, tr("Save antenna configuration"),
-            configFileName.isEmpty() ? QStringLiteral("antenna-configuration.json") : configFileName,
-            tr("JSON files (*.json)"));
+        QString selectedFilter;
+        const auto projectFilter = tr("Control project with model (*.rcontrol)");
+        const auto jsonFilter = tr("Parameter settings only (*.json)");
+        const auto initial = QFileInfo(configFileName).suffix().compare("rcontrol", Qt::CaseInsensitive) == 0
+            ? configFileName : QStringLiteral("control-study.rcontrol");
+        auto filename = QFileDialog::getSaveFileName(&window, tr("Save control project"), initial,
+                                                      projectFilter + ";;" + jsonFilter, &selectedFilter);
         if (filename.isEmpty())
             return;
-        if (!writeFile(filename, QJsonDocument(settingsObject).toJson()))
-            status->setText(tr("Could not write %1.").arg(filename));
-        else
+        if (QFileInfo(filename).suffix().isEmpty()) filename += selectedFilter == jsonFilter ? ".json" : ".rcontrol";
+        if (QFileInfo(filename).suffix().compare("json", Qt::CaseInsensitive) == 0)
         {
-            configFileName = filename;
-            status->setText(tr("Configuration saved to %1.").arg(filename));
+            if (!writeFile(filename, QJsonDocument(settingsObject).toJson())) error = tr("Could not write %1.").arg(filename);
         }
+        else if (QFileInfo(filename).suffix().compare("rcontrol", Qt::CaseInsensitive) == 0)
+        {
+            ControlProjectFile::save(filename, modelDirectory->filePath("model.rbm"), settingsObject, scopeSettings(), error);
+        }
+        else error = tr("Use .rcontrol for a project or .json for parameter settings.");
+        if (!error.isEmpty()) { status->setText(error); return; }
+        configFileName = filename;
+        status->setText(tr("Saved %1.").arg(filename));
     }
 
     void saveTraces()
     {
-        const auto filename = QFileDialog::getSaveFileName(&window, tr("Export antenna traces"),
-            "antenna-traces.csv", tr("CSV files (*.csv)"));
+        const auto filename = QFileDialog::getSaveFileName(&window, tr("Export control traces"),
+            "control-traces.csv", tr("CSV files (*.csv)"));
         if (filename.isEmpty())
             return;
         QSaveFile output(filename);
-        const auto header = trace.csvHeader();
+        const bool includeProbe = primarySignal->currentIndex() == 0;
+        auto header = trace.csvHeader();
+        if (includeProbe)
+        {
+            double opened, closed;
+            if (!response->observationMetres(trace.rowCount() - 1, &opened, &closed))
+            {
+                status->setText(tr("The selected nodal history is not ready to export."));
+                return;
+            }
+            header.chop(1);
+            const auto unitVector = scopeDirection();
+            const auto ids = readIds(probeNode->text(), 'N');
+            if (ids.size() != 1) return;
+            const auto label = 'N' + QByteArray::number(ids.front()) + "_dir_"
+                + displayDirection(unitVector).replace(", ", "_").toLatin1() + "_m";
+            header += ",open_probe_" + label + ",closed_probe_" + label + '\n';
+        }
         bool ok = output.open(QIODevice::WriteOnly) && output.write(header) == header.size();
         for (int row = 0; row < trace.rowCount() && ok; ++row)
         {
-            const auto csv = trace.csvRow(row);
+            auto csv = trace.csvRow(row);
+            if (includeProbe)
+            {
+                double opened, closed;
+                if (!response->observationMetres(row, &opened, &closed)) { ok = false; break; }
+                csv.chop(1);
+                csv += ',' + QByteArray::number(opened, 'g', 15) + ',' + QByteArray::number(closed, 'g', 15) + '\n';
+            }
             ok = output.write(csv) == csv.size();
         }
         ok = ok && output.commit();
@@ -1189,8 +1504,8 @@ private:
 
     void saveReceipt()
     {
-        const auto filename = QFileDialog::getSaveFileName(&window, tr("Export antenna run receipt"),
-            "antenna-receipt.json", tr("JSON files (*.json)"));
+        const auto filename = QFileDialog::getSaveFileName(&window, tr("Export control run receipt"),
+            "control-receipt.json", tr("JSON files (*.json)"));
         if (filename.isEmpty())
             return;
         QFile receipt(receiptPath);
@@ -1203,30 +1518,45 @@ private:
     AntennaControlDialog &window;
     AntennaTraceModel trace;
     QProcess worker;
-    std::unique_ptr<QTemporaryDir> runDirectory;
+    std::unique_ptr<QTemporaryDir> modelDirectory, runDirectory;
     QList<Field> fields;
     QJsonObject defaults;
     QJsonObject config;
     QJsonObject stats;
     QList<int> runActuators, runSensors;
     QByteArray stdoutBuffer, stderrBuffer;
-    QString modelPath, configDirectory, configFileName, receiptPath, processError;
+    QString modelPath, modelCaption, configDirectory, configFileName, receiptPath, processError;
     bool fixtureAvailable = false;
+    bool outdated = false;
+    bool probeFollowsSetup = true;
     bool loading = true;
     bool stopRequested = false;
     QPushButton *run, *stop, *open, *save, *exportCsv, *exportReceipt;
     QLineEdit *actuators, *sensors, *hammer, *observation, *observationDirection, *forceFile, *direction;
     QComboBox *method, *replacement, *controller, *excitation, *primarySignal, *secondarySignal;
-    QComboBox *channel, *responseChannel;
-    QLabel *status, *summary;
+    QComboBox *channel, *responseChannel, *probeDirection, *pickMode;
+    QLineEdit *probeNode;
+    QWidget *probeRow;
+    QLabel *source, *status, *summary;
     QProgressBar *progress;
     QTabWidget *settings;
+    QSplitter *modelViews;
     AntennaGeometryView *geometry = nullptr;
     AntennaScopeView *response, *signalScope;
 };
 
-AntennaControlDialog::AntennaControlDialog(QWidget *parent) : QDialog(parent), impl(std::make_unique<Impl>(*this))
+AntennaControlDialog::AntennaControlDialog(QWidget *parent, Start start)
+    : QDialog(parent), impl(std::make_unique<Impl>(*this, start))
 {
 }
 
 AntennaControlDialog::~AntennaControlDialog() = default;
+
+bool AntennaControlDialog::useDocument(const RModel &model, const QString &identity, quint64 revision)
+{
+    return impl->useDocument(model, identity, revision);
+}
+
+bool AntennaControlDialog::openFile(const QString &path) { return impl->openFile(path); }
+
+void AntennaControlDialog::sourceChanged(const QString &identity) { impl->sourceChanged(identity); }

@@ -21,8 +21,16 @@
 
 int main(int argc, char *argv[])
 {
-    const bool antennaControlMode = (argc == 2 && QByteArray(argv[1]) == "--antenna-control")
-        || (argc == 1 && QFileInfo(QString::fromLocal8Bit(argv[0])).baseName() == "range-antenna-control");
+    const QString program = QFileInfo(QString::fromLocal8Bit(argv[0])).baseName();
+    const QByteArray first = argc > 1 ? QByteArray(argv[1]) : QByteArray();
+    const bool exampleMode = (argc == 2 && first == "--antenna-control")
+                             || (argc == 1 && program == "range-antenna-control");
+    const bool namedWorkbench = program == "range-control" && argc <= 2;
+    const bool workbenchOption = (argc == 2 || argc == 3) && first == "--control";
+    const bool projectArgument = argc == 2 && first.toLower().endsWith(".rcontrol");
+    const QString controlPath = workbenchOption && argc == 3 ? QString::fromLocal8Bit(argv[2])
+                              : ((namedWorkbench && argc == 2 && !first.startsWith("--")) || projectArgument)
+                                  ? QString::fromLocal8Bit(argv[1]) : QString();
     const bool trustedEvidenceReopenMode = argc == 2
         && QByteArray(argv[1]) == QByteArrayLiteral("--trusted-evidence-reopen");
     if (trustedEvidenceReopenMode)
@@ -100,14 +108,16 @@ int main(int argc, char *argv[])
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
 #endif
 
-    if (antennaControlMode)
+    if (exampleMode || namedWorkbench || workbenchOption || projectArgument)
     {
         argc = 1;
         argv[1] = nullptr;
         QApplication application(argc, argv);
         QCoreApplication::setOrganizationName(QStringLiteral("Range Software"));
         QCoreApplication::setApplicationName(QStringLiteral("Range FEA"));
-        AntennaControlDialog dialog;
+        AntennaControlDialog dialog(nullptr, exampleMode ? AntennaControlDialog::Start::CourseExample
+                                                        : AntennaControlDialog::Start::Empty);
+        if (!controlPath.isEmpty()) dialog.openFile(controlPath);
         dialog.show();
         return application.exec();
     }

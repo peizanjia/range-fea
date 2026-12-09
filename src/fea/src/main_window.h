@@ -80,6 +80,7 @@ class MainWindow : public QMainWindow
         QPointer<MeshSensitivityDialog> meshSensitivity;
         QHash<QString,quint64> attachedResultRevisions;
         void openMeshSensitivity();
+        void openControlWorkbench();
         QDockWidget *workspaceModelDock = nullptr;
 
         void createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *propertiesDock,

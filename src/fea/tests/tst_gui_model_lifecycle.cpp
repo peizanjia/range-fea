@@ -1,5 +1,6 @@
 #include <QtTest>
 #include <QFile>
+#include <QFileDialog>
 #include <QImage>
 #include <QDir>
 #include <QLabel>
@@ -275,24 +276,120 @@ class TestGuiModelLifecycle : public QObject
 private slots:
     void antennaWorkbenchOpensFromPhysicsAndProblemMenu()
     {
-        auto *window = Application::instance()->getMainWindow();
+        auto *application = Application::instance();
+        auto *window = application->getMainWindow();
+        auto *session = application->getSession();
         auto *physics = window->findChild<QToolButton *>("workspaceAntennaControl");
         auto *menu = window->findChild<QAction *>("openAntennaControl");
         QVERIFY(physics && menu);
         QVERIFY(physics->isEnabled() && menu->isEnabled());
+        QVERIFY(menu->text().contains("Control workbench"));
+        const auto closeDialogs = qScopeGuard([window] {
+            for (auto *item : window->findChildren<QDialog *>("antennaControlDialog")) item->close();
+        });
         physics->click();
         QPointer<QDialog> dialog = window->findChild<QDialog *>("antennaControlDialog");
         QVERIFY(dialog && dialog->isVisible());
-        QCOMPARE(dialog->property("runState").toString(), QString("ready"));
+        QCOMPARE(dialog->property("runState").toString(), QString("empty"));
         menu->trigger();
         QCOMPARE(window->findChildren<QDialog *>("antennaControlDialog").size(), 1);
         dialog->close();
         QTRY_VERIFY(dialog.isNull());
+
+        QTemporaryDir modelFiles;
+        QVERIFY(modelFiles.isValid());
+        const QDir examples(qEnvironmentVariable("RANGE_ANTENNA_EXAMPLE_DIR",
+            QStringLiteral(RANGE_WORKFLOW_SOURCE_ROOT "/fea/examples/antenna-control")));
+        const QString nativeInput = modelFiles.filePath("Renamed antenna.rbm");
+        QVERIFY(QFile::copy(examples.filePath("antenna.rbm"), nativeInput));
+        const auto nativeDialogs = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        const auto restoreDialogPreference = qScopeGuard([nativeDialogs] {
+            QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nativeDialogs);
+        });
+        QTimer::singleShot(0, [nativeInput] {
+            if (auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget()))
+            {
+                chooser->selectFile(nativeInput);
+                QMetaObject::invokeMethod(chooser, "accept", Qt::QueuedConnection);
+            }
+        });
+        application->getActionList()->getAction(Action::ACTION_MODEL_OPEN)->trigger();
+        QTRY_COMPARE_WITH_TIMEOUT(session->getNModels(), 1u, 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(!ModelCommandHost::isBusy(), 15000);
+        session->setModelSelected(0, true);
+        const auto findCurrentDialog = [window, session] {
+            const auto revision = session->modelCommandStamp(0);
+            for (auto *candidate : window->findChildren<QDialog *>("antennaControlDialog"))
+                if (candidate->property("controlSourceDocument").toString() == revision.first
+                    && candidate->property("controlSourceRevision").toULongLong() == revision.second)
+                    return candidate;
+            return static_cast<QDialog *>(nullptr);
+        };
         menu->trigger();
-        dialog = window->findChild<QDialog *>("antennaControlDialog");
+        dialog = findCurrentDialog();
         QVERIFY(dialog && dialog->isVisible());
-        dialog->close();
-        QTRY_VERIFY(dialog.isNull());
+        QCOMPARE(dialog->property("runState").toString(), QString("ready"));
+        auto *run = dialog->findChild<QPushButton *>("antennaRun");
+        QVERIFY(run && run->isEnabled());
+        const QString original = dialog->property("controlModelFingerprint").toString();
+        QCOMPARE(original.size(), 64);
+        const QString capture = qEnvironmentVariable("RANGE_CONTROL_ENTRY_CAPTURE");
+        if (!capture.isEmpty())
+        {
+            QVERIFY(dialog->grab().save(QDir(capture).filePath("control-from-native-model.png")));
+            if (QGuiApplication::platformName() == "xcb")
+            {
+                window->resize(1440, 900);
+                window->show();
+                const auto hideWindow = qScopeGuard([window] { window->hide(); });
+                QVERIFY(QTest::qWaitForWindowExposed(window));
+                auto *canvas = window->findChild<GLWidget *>();
+                QVERIFY(canvas);
+                QTRY_VERIFY_WITH_TIMEOUT(canvas->isValid(), 10000);
+                QVERIFY(window->grab().save(QDir(capture).filePath("native-antenna-in-range.png")));
+            }
+        }
+
+        auto &line = session->getModel(0).getLine(0);
+        const double originalArea = line.getCrossArea();
+        QVERIFY(originalArea > 0.);
+        line.setCrossArea(1.25 * originalArea);
+        session->setModelInputsChanged(0);
+        QTRY_VERIFY(!run->isEnabled());
+        menu->trigger();
+        auto *changed = findCurrentDialog();
+        QVERIFY(changed && changed != dialog.data());
+        QCOMPARE(changed->property("runState").toString(), QString("ready"));
+        QVERIFY(changed->property("controlModelFingerprint").toString() != original);
+
+        line.setCrossArea(originalArea);
+        session->setModelInputsChanged(0);
+        menu->trigger();
+        auto *restored = findCurrentDialog();
+        QVERIFY(restored && restored != changed && restored != dialog.data());
+        QCOMPARE(restored->property("controlModelFingerprint").toString(), original);
+        auto *restoredRun = restored->findChild<QPushButton *>("antennaRun");
+        QVERIFY(restoredRun && restoredRun->isEnabled());
+
+        session->addModel(fixture("Unsupported structural model"));
+        session->setModelSelected(0, false);
+        session->setModelSelected(1, true);
+        QSet<QDialog *> existing;
+        for (auto *candidate : window->findChildren<QDialog *>("antennaControlDialog")) existing.insert(candidate);
+        menu->trigger();
+        QDialog *unsupported = nullptr;
+        for (auto *candidate : window->findChildren<QDialog *>("antennaControlDialog"))
+            if (!existing.contains(candidate)) unsupported = candidate;
+        QVERIFY(unsupported);
+        auto *failedStatus = unsupported->findChild<QLabel *>("antennaStatus");
+        auto *failedRun = unsupported->findChild<QPushButton *>("antennaRun");
+        QVERIFY(failedStatus && failedRun);
+        QVERIFY(failedStatus->text().contains("antenna control reference"));
+        QVERIFY(!failedRun->isEnabled());
+        QVERIFY(restoredRun->isEnabled());
+        session->removeModel(0);
+        QTRY_VERIFY(!restoredRun->isEnabled());
     }
 
     void lineForceEditorAppliesValuesAndExplainsPerElementScope()

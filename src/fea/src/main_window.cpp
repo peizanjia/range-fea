@@ -80,22 +80,6 @@
 #include "model_io.h"
 #include "model_command_host.h"
 
-namespace
-{
-void showAntennaControl(QWidget *parent)
-{
-    auto *dialog = parent->findChild<AntennaControlDialog *>(QStringLiteral("antennaControlDialog"));
-    if (!dialog)
-    {
-        dialog = new AntennaControlDialog(parent);
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-    }
-    dialog->show();
-    dialog->raise();
-    dialog->activateWindow();
-}
-}
-
 #if RANGE_ENABLE_AGENT
 namespace
 {
@@ -1011,7 +995,7 @@ void MainWindow::createWorkspaceNavigation(QTabWidget *modelPages, QDockWidget *
     property(physics,tr("Initial"),"initialConditionsTabScroll");
     property(physics,tr("Environment"),"environmentConditionsTabScroll");
     property(physics,tr("Piezo control"),"piezoSummaryScroll");
-    shortcut(physics,tr("Antenna vibration control…"),[this] { showAntennaControl(this); })
+    shortcut(physics,tr("Control workbench…"),[this] { openControlWorkbench(); })
         ->setObjectName("workspaceAntennaControl");
 
     auto *study = addRoute();
@@ -1612,9 +1596,9 @@ void MainWindow::createMenus()
     menuProblem->addAction(this->actionList->getAction(Action::ACTION_PROBLEM_TASK_FLOW));
     menuProblem->addAction(this->actionList->getAction(Action::ACTION_PROBLEM_SOLVER_SETUP));
     menuProblem->addAction(this->actionList->getAction(Action::ACTION_PROBLEM_DEFINE_MONITORING_POINTS));
-    auto *antennaControl = menuProblem->addAction(tr("Antenna vibration control…"));
+    auto *antennaControl = menuProblem->addAction(tr("Control workbench…"));
     antennaControl->setObjectName(QStringLiteral("openAntennaControl"));
-    connect(antennaControl, &QAction::triggered, this, [this] { showAntennaControl(this); });
+    connect(antennaControl, &QAction::triggered, this, &MainWindow::openControlWorkbench);
     menuProblem->addSeparator();
     menuProblem->addAction(this->actionList->getAction(Action::ACTION_PROBLEM_RESET));
     menuBar->addAction(menuProblem->menuAction());
@@ -1941,6 +1925,59 @@ QWidget *MainWindow::createResultsTab()
                      &ResultsVariableTree::onResultsVariableSelected);
 
     return layoutResults;
+}
+
+void MainWindow::openControlWorkbench()
+{
+    if (ModelCommandHost::isMutationBlocked() || !session->trylock())
+    {
+        QMessageBox::information(this, tr("Control workbench"), tr("Wait for the current model operation to finish."));
+        return;
+    }
+    auto unlock = qScopeGuard([this] { session->unlock(); });
+    const auto selected = session->getSelectedModelIDs();
+    const auto *active = qobject_cast<SubWindow *>(centralTabWidget->getMdiArea()->currentSubWindow());
+    const uint id = selected.size() == 1 ? selected.first()
+                    : active ? active->getModelID() : session->getNModels() == 1 ? 0 : RConstants::eod;
+    const bool hasModel = id < session->getNModels();
+    if (!hasModel && session->getNModels() > 0)
+    {
+        session->unlock(); unlock.dismiss();
+        QMessageBox::information(this, tr("Control workbench"), tr("Select one Range model for the control study."));
+        return;
+    }
+    const auto stamp = hasModel ? session->modelCommandStamp(id) : QPair<QString, quint64>();
+    AntennaControlDialog *dialog = nullptr;
+    for (auto *candidate : findChildren<AntennaControlDialog *>(QString(), Qt::FindDirectChildrenOnly))
+    {
+        const bool matches = hasModel
+            ? candidate->property("controlSourceDocument").toString() == stamp.first
+              && candidate->property("controlSourceRevision").toULongLong() == stamp.second
+            : candidate->property("controlSourceDocument").toString().isEmpty();
+        if (matches) { dialog = candidate; break; }
+    }
+    std::unique_ptr<RModel> snapshot;
+    if (!dialog && hasModel) snapshot = std::make_unique<RModel>(session->getModel(id));
+    session->unlock(); unlock.dismiss();
+    if (!dialog)
+    {
+        dialog = new AntennaControlDialog(this, AntennaControlDialog::Start::Empty);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        if (snapshot && dialog->useDocument(*snapshot, stamp.first, stamp.second))
+        {
+            connect(session, &Session::documentRevisionChanged, dialog,
+                    [dialog, stamp](const QString &identity, quint64 revision) {
+                if (identity == stamp.first && revision != stamp.second) dialog->sourceChanged(identity);
+            });
+            connect(session, &Session::modelRemoved, dialog, [this, dialog, stamp] {
+                if (session->findModelByCommandIdentity(stamp.first) == RConstants::eod)
+                    dialog->sourceChanged(stamp.first);
+            });
+        }
+    }
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
 void MainWindow::openMeshSensitivity()

@@ -1,6 +1,7 @@
 """Clamped-antenna element and working-point acceptance checks."""
 
 from dataclasses import replace
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -11,15 +12,37 @@ from numpy.testing import assert_allclose
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 
 from range_workflow.antenna_mechanics import (
-    AntennaMechanicsError, D31Properties, _Scatter, _beam_matrices, _chord_state,
-    assemble, condense_d31,
+    AntennaMechanicsError, D31Properties, _Scatter, _beam_matrices, _chord_state, _decode_native_mechanics,
+    _unit_direction, assemble, condense_d31,
 )
+from range_workflow.antenna_control import _direction
 
 
 _MODEL = Path(__file__).resolve().parents[2] / "fea/examples/antenna-control/antenna.npz"
 
 
 class AntennaElementsTest(unittest.TestCase):
+    def test_scaled_load_and_observation_directions(self):
+        expected = np.array([1., 0., -1.]) / np.sqrt(2.)
+        for scale in (1e-300, 1e300):
+            vector = [scale, 0., -scale]
+            assert_allclose(_unit_direction({"axis": vector}, "axis"), expected)
+            assert_allclose(_direction(vector), expected)
+
+    def test_native_mechanics_decodes_same_arrays_as_the_archive(self):
+        with np.load(_MODEL, allow_pickle=False) as archive:
+            source = {key: archive[key].tolist() for key in archive.files}
+            source["schema"] = "range.coursework-antenna-mechanics/v1"
+            decoded = _decode_native_mechanics(json.loads(json.dumps(source)))
+            for name, values in decoded.items():
+                np.testing.assert_array_equal(values, archive[name], err_msg=name)
+
+            damaged = {**source, "beam_conn": [[0, 1], [0]]}
+            with self.assertRaisesRegex(AntennaMechanicsError, "beam_conn"):
+                _decode_native_mechanics(damaged)
+            with self.assertRaisesRegex(AntennaMechanicsError, "schema"):
+                _decode_native_mechanics({**source, "schema": "unrelated"})
+
     def test_d31_free_stroke_blocked_force_and_mass(self):
         p = D31Properties()
         mod, density, length = 140e9, 1600, .185

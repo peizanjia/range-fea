@@ -4,9 +4,9 @@
 
 工作分支为 `codex/coursework-gui`。Linux 构建命令为 `cmake --build build/coursework-gui --target fea`。在仓库根目录运行 `artifacts/coursework-planar-canvas-20261208/open-coursework-gui.sh`。启动器打印本次练习模型的完整路径，每次单独复制输入。界面上的五个阶段依次是 Model、Mesh、Physics、Study 和 Results。
 
-课程的第二个独立算例使用固定臂根的索网天线。现场入口为 **Physics → Antenna vibration control…**。同轴压电推杆、外环锤击、实时示波和开闭环对照的点击顺序见[天线演示操作单](../../../src/fea/examples/antenna-control/README.md)。
+课程的第二个独立算例使用固定臂根的索网天线。在主窗口打开 [antenna.rbm](../../../src/fea/examples/antenna-control/antenna.rbm)，选中模型后点 **Physics → Control workbench…**。同轴压电推杆、外环锤击、实时示波和开闭环对照的点击顺序见[天线演示操作单](../../../src/fea/examples/antenna-control/README.md)。
 
-演示外环点的振动衰减时，在该窗口点 **Open configuration…** 载入 [n5-ringdown.json](../../../src/fea/examples/antenna-control/n5-ringdown.json)，在 **Scope** 选择 **Observed displacement**，点 **Run**。仿真完成后，N5 的 90–120 s 峰峰值列在曲线下方的运行摘要中。
+演示外环点的振动衰减时，可在独立控制工作台点 **Open project or model…** 打开 [完整双杆工程](../../../src/fea/examples/antenna-control/antenna-ringdown.rcontrol)，在 **Scope** 选择 **Observed displacement**，点 **Run**。仿真完成后，N5 的 90–120 s 峰峰值列在曲线下方的运行摘要中。
 
 ## 先画一块双孔板
 
@@ -91,3 +91,5 @@
 | 孔位与排版 | 从冻结的两份正式场重新提取峰值与 M 点，核对九组细网格排序。21 页 PDF 经两轮 XeLaTeX 编译与逐页图像检查。 |
 
 完整材料可查阅[网格与求解回放](../../../artifacts/coursework-planar-canvas-20261208/frame-native/replay-final.log)、[右栏编辑测试](../../../artifacts/coursework-planar-canvas-20261208/physics-settings-tests/physics-settings-xcb-test.txt)和[正式场重读结果](../../../artifacts/coursework-planar-canvas-20261208/finalist-field-recheck.json)。
+
+12 月 9 日另用固定小臂天线复验了控制工作台。在 Range 主窗口打开原生模型后，工作台能识别同一模型及其修订。计算中从固定端切到 N19，再切换 E832 的测量应变和 E257 的电压，均可查看从零时刻起的曲线。双杆便携工程的 6001 行读数与原算例逐通道核对，N5 在 90–120 s 的位移峰峰值下降 79.82%。[运行收据](../../../artifacts/control-workbench-20261209/full-120-final/control-receipt.json) · [逐通道复核记录](../../../artifacts/control-workbench-20261209/verification.json)

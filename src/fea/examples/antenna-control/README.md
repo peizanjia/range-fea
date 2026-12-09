@@ -1,17 +1,38 @@
 # 固定臂根索网天线的敲击与压电控制
 
-在 Range FEA 的 **Physics → Antenna vibration control…** 打开演示，也可从 **Problem** 菜单打开同一窗口。Windows 课程包解压后，双击本目录的 **Open-Antenna-Control.cmd** 可直接进入。Linux 源码构建完成后可双击 `build/coursework-gui/fea/range-antenna-control`。模型和默认参数随包提供。
+## 从有限元模型或控制工程开始
+
+1. 在 Range 主窗口点 **Model → Open…**，打开 [antenna.rbm](antenna.rbm)。在模型树选中这份文档，再点 **Physics → Control workbench…**。工作台顶部显示当前 Range 模型的名称和修订号，双杆工况默认使用 E257、E427 作动和 E697、E832 测量。控制用到的节点、构件、材料、截面、点质量、索预张力和臂根约束来自这份模型。
+2. 在几何图右上角把 **Oblique view** 改成 **Arm and attachments**。两根叉杆 E7317、E7318 从环架 N1、N19 汇合于 N6646。小臂的 E7319 和 E7320 依次经过 N6647、N6648，方形标记为臂根的固定端。右键拖动可转动观察，切回 **Oblique view** 可看整副天线。
+3. 在 **Setup** 选择或输入推杆和传感器编号。**Pushrod** 设置执行器，**Load** 设置敲击或外力时程，**Controller** 设置反馈、采样、噪声和电压限值。在右下 **Scope** 选择 **Observed displacement**，在 **Probe node** 输入 `N5`、**Direction** 选 **Z**，右侧选 **Pushrod voltage → E257**，点左上 **Run**。
+4. 求解时可将右侧的 **Pushrod voltage** 切成 **Sensor strain → E832**。下图同时显示 **Closed measured**（含噪测量）、**Closed ideal** 和 **Open ideal**。上图可将 **Probe node** 改为 `N19`，在 **Direction** 输入 `1, 0, 1`，或在几何图区选 **Pick scope node** 后单击节点。位移沿所填向量的单位方向投影，曲线从仿真零时刻起显示。切换显示通道保持原有反馈、荷载和积分进度。横轴随已算出的时间展开。**Setup → Observation node** 决定完成摘要中的参考测点，**Scope → Probe node** 用于现场查看。点 **Use setup observation** 可回到摘要对应的节点和方向。
+5. 点 **Save project…** 存为一个 `.rcontrol` 文件，其中包含当时的原生有限元模型、控制设置、示波器选择，以及本次采用的外力 CSV。下次在空白工作台点 **Open project or model…** 即可继续。切回主窗口修改材料、截面或索张力后，再点 **Physics → Control workbench…** 可按新修订建试验。已有运行使用启动时的快照。
+6. 独立演示可直接打开 [antenna-ringdown.rcontrol](antenna-ringdown.rcontrol)。Linux 可双击构建目录的 `range-control` 后选工程，Windows 可双击 **Open-Control.cmd**。旧的 **Open-Antenna-Control.cmd** 是直接进入天线示例的快捷入口。
+
+当前控制后端识别随包天线的参照网格、环架接叉杆的拓扑和六分量固定臂根。改材料、截面、点质量和索预张力后会从原生文档重新组装。更换网格、移动节点、改变支承或打开其他结构时，工作台会说明适用条件。只有几何的网格文件缺少天线工作点和压电试验所需的物理数据。
+
+示波器每个绘图采样保存所有节点两组响应的 XYZ 增量位移。120 s 课堂预设每 0.02 s 记录一次，临时历史约 **913 MiB**，重新计算或关闭工作台时释放。**Export traces…** 导出逐时电压、传感应变和其他通道。在上图选择节点位移时，CSV 还包含所选节点、方向的开闭环位移（m）。**Export receipt…** 保存工况和统计读数。完整工程保存后可以重算，导出的时程可单独保留。当前便携格式每个嵌入文件最多 64 MiB。
+
+Range 主窗口的斜视图中，小臂位于外环左下方。下图的橙色构件从环架伸向灰色固定端。
+
+![Range 有限元主窗口中的天线、连接小臂与固定端](native-model.png)
+
+在控制工作台切到 **Arm and attachments**，可以看清两根叉杆分别接在哪个环架节点。
+
+![连接小臂的两根叉杆、汇合点与固定端](small-arm.png)
+
+![计算中查看 N19 的斜向位移及 E832 的含噪测量](live-sensor-probe.png)
 
 ## 从一次敲击开始
 
-1. 在 **Setup** 读出推杆、应变测点和敲击点。默认推杆及传感器同位于 **E437**，连接 **N401、N402**。外环 **N5** 既是敲击点，也是观察整体位移的位置。几何图上标有小臂的固定端 **N6648**。
+1. 先在已有天线模型的工作台点 **Open project or model…** 载入 [default.json](default.json) 的单杆工况。在 **Setup** 读出推杆、应变测点和敲击点。该工况的推杆及传感器同位于 **E437**，连接 **N401、N402**。外环 **N5** 既是敲击点，也是观察整体位移的位置。几何图上标有小臂的固定端 **N6648**。
 2. 在几何图上方选择作动、传感或载荷拾取模式，再单击杆或节点。颜色与文字标出选中的实体，其物理编号同步进入左侧输入框。滚轮放大，右键拖动旋转。多通道设置可在输入框中用逗号分隔多个物理编号。要复现本页结果，保留 E437、E437、N5。
 3. 在 **Pushrod** 选择纯轴向连接。模型用同轴推杆取代选定的原梁段，释放该段的弯曲和扭转刚度。电压使推杆沿两端节点连线伸缩。可修改压电常数、有效长度、电极间距、刚度、截面、极性和预应力倍率。
 4. 在 **Load** 选择 **Hammer impulse**。演示沿全局 +Z 给 N5 施加一次 0.01 N·s 的半正弦脉冲，从 0.020 s 起持续 0.004 s。初始位移、速度均取零，起算构形由预应力静平衡确定。导入外力时，选 **Force history CSV**，点 **Browse…** 选择本目录的 `hammer.csv`。它用 4 ms 的三角脉冲提供同样的冲量，峰值 5 N。
 5. 在 **Controller** 查看反馈增益、电压偏置、上下限、变化率、驱动上升时间、传感噪声及随机种子。默认带宽上限 20 Hz，控制采样间隔 0.002 s，FE 步长 0.0005 s，增益 10000 V·s，应变噪声服从均值 0、标准差 10⁻⁹ 的高斯分布。在 **Setup** 选 **Full FE tangent**，点 **Run**。
 6. **Scope** 在求解过程中画出每个已完成的采样。上图比较同一位置开环、闭环的轴向应变，下图显示实际施加的推杆电压。上图可以切换观测节点位移、前网面形 RMS 和最小索张力，下图可以切换理想/含噪测量、端口电流或敲击力。将光标移到波形上可读数，**Samples** 可看逐时数据表。
-7. 做两次现场对照。在 **Controller** 把增益改为 **0** 后再点 **Run**，两条物理响应应重合，默认零偏置下推杆电压为零。恢复增益 **10000**，把电压上下限改为 **−0.02 V、+0.02 V** 后重算，可在电压曲线和运行记录中核对削顶。**Open configuration…** 打开随包 `default.json` 可恢复演示工况。
-8. **Save configuration…** 保存当前输入，**Export traces…** 导出含单位和通道编号的 CSV，**Export receipt…** 保存模型摘要、求解设置、平衡残差、实际冲量与响应统计。更改参数后的图保留上一次计算的结果，点 **Run** 后刷新。
+7. 做两次现场对照。在 **Controller** 把增益改为 **0** 后再点 **Run**，两条物理响应应重合，默认零偏置下推杆电压为零。恢复增益 **10000**，把电压上下限改为 **−0.02 V、+0.02 V** 后重算，可在电压曲线和运行记录中核对削顶。**Open project or model…** 打开随包 `default.json` 可恢复演示工况。
+8. **Save project…** 保存模型和当前控制配置，**Export traces…** 导出含单位和通道编号的 CSV，**Export receipt…** 保存模型摘要、求解设置、平衡残差、实际冲量与响应统计。更改参数后的图保留上一次计算的结果，点 **Run** 后刷新。
 
 ## 结构、电路和反馈怎样联立
 
@@ -38,7 +59,7 @@
 
 ## 演示外环 N5 的尾振衰减
 
-1. 点 **Open configuration…**，选 [n5-ringdown.json](n5-ringdown.json)。在 **Setup** 核对推杆 **E257、E427**，应变测点 **E697、E832**，敲击和观测节点均为 **N5**，观测方向为全局 +Z。小臂在 N6648 固定。两根推杆沿原杆轴线施力，连接保留被动的弯曲和扭转刚度。
+1. 点 **Open project or model…**，选 [n5-ringdown.json](n5-ringdown.json)。在 **Setup** 核对推杆 **E257、E427**，应变测点 **E697、E832**，敲击和观测节点均为 **N5**，观测方向为全局 +Z。小臂在 N6648 固定。两根推杆沿原杆轴线施力，连接保留被动的弯曲和扭转刚度。
 2. 在 **Scope** 上方最左侧的下拉框选择 **Observed displacement**，右侧保留 **Pushrod voltage**，再点 **Run**。上图比较相同结构在同一次敲击后的开环与闭环位移，下图显示选中推杆的实际电压。曲线随求解推进，横轴为仿真时间。完整工况为 120 s。
 3. 完成后查看 **N5 tail displacement (90–120 s)**，读出最后 30 s 内两条位移曲线各自的最大值减最小值。完成摘要使用每个结构步的极值，**Export traces…** 导出每 0.02 s 的曲线数据。改选 **Cable-net surface RMS** 可以查看同一控制对网面的影响。
 
@@ -66,7 +87,7 @@ N5 尾段峰峰值下降 **79.82%**。第一摆的位移幅值仍约 0.33 mm。�
 
 ## 用 1 N·s 敲击观察索松弛与压电反馈
 
-1. 在工作台上方点 **Open configuration…**，首次打开时会列出演示文件。选择 [hammer-1Ns.json](hammer-1Ns.json)。
+1. 在工作台上方点 **Open project or model…**，首次打开时会列出演示文件。选择 [hammer-1Ns.json](hammer-1Ns.json)。
 2. 在 **Load** 核对 **Impulse (N·s)** 为 `1`、**Pulse width (s)** 为 `0.004`。冲量为基础工况的 100 倍，敲击点仍为 N5，方向仍为 +Z。在 **Setup → Structural solution** 核对已选择 **Nonlinear FE**。
 3. 点 **Run**，在 **Scope** 选 **Sensor axial strain → E437** 对照有控、无控的带符号应变，再切到位移查看 N5。若要展示电驱动过程，在下图选择 **Pushrod voltage**。
 4. 在敲击开始后的 3 ms（仿真时刻 0.023 s），已有索段失去张力。求解器逐步更新索的受力状态。完整 1 s 内，E437 的应变 RMS 由 1.673 降至 1.377 µε，下降 17.65%。结构步长减半至 0.25 ms 后，降幅为 17.61%。默认步长下 N5 位移峰值分别为 30.9114 和 30.9112 mm，推杆的电压峰值约 9.01 V。用 **Export receipt…** 导出实际冲量、最小索力、限压和限速记录。
@@ -83,4 +104,4 @@ N5 尾段峰峰值下降 **79.82%**。第一摆的位移幅值仍约 0.33 mm。�
 
 CSV 可用 `time_s,force_n`（沿 **Load** 的方向）或 `time_s,fx_n,fy_n,fz_n`（全局三个分量）。时间非负、严格递增，间隔内线性插值，表外力为零。若当前 FE 步长漏掉窄脉冲，程序会提示缩短步长。外部程序也可通过 Python 接口 `run_analysis(assembly, config, emit, force_callback=...)` 在线给力。把 `excitation.kind` 设为 `callback`，回调接收以秒计的时间，返回三个以 N 计的全局分量。开环与闭环共用同一次调用取得的力。
 
-几何及材料可用源码仓库的 `scripts/benchmark/export_coursework_antenna.py` 从源项目重建。数值输入为 `antenna.npz`，绘图区读取同一批物理编号生成的 `geometry.json`。Windows 课程包自带 Python、NumPy 和 SciPy。
+普通 Range 模型和便携控制工程可用 `generate-coursework-antenna-rbm` 工具及 `scripts/benchmark/generate_coursework_antenna_rbm.py` 从归档数据重建。几何及材料归档可用源码仓库的 `scripts/benchmark/export_coursework_antenna.py` 从源项目重建。原始归档为 `antenna.npz`，工作台从当前 Range 模型编译各物理量和几何图。Windows 课程包自带 Python、NumPy 和 SciPy。

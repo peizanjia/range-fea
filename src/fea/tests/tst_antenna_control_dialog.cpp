@@ -1,30 +1,40 @@
 #include "antenna_control_dialog.h"
 #include "antenna_control_views.h"
+#include <rml_model.h>
 
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QtEndian>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace
 {
-QJsonObject readObject(const QString &path)
+QByteArray readFile(const QString &path)
 {
     QFile file(path);
-    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject{};
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
+
+QJsonObject readObject(const QString &path)
+{
+    return QJsonDocument::fromJson(readFile(path)).object();
 }
 
 QString exampleDir()
@@ -39,6 +49,11 @@ void chooseFile(QPushButton *button, const QString &path)
     QTimer::singleShot(0, [path] {
         if (auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget()))
         {
+            if (chooser->acceptMode() == QFileDialog::AcceptSave && path.endsWith(".json"))
+            {
+                for (const auto &filter : chooser->nameFilters())
+                    if (filter.endsWith("(*.json)")) chooser->selectNameFilter(filter);
+            }
             chooser->selectFile(path);
             QMetaObject::invokeMethod(chooser, "accept", Qt::QueuedConnection);
         }
@@ -159,6 +174,274 @@ private slots:
         QCOMPARE(field("antenna_observer_process_velocity_std")->text().toDouble(), 1e-5);
         QCOMPARE(dialog.findChild<QComboBox *>("antennaMethod")->currentData().toString(), QString("full"));
         QCOMPARE(dialog.findChild<QComboBox *>("antennaController")->currentData().toString(), QString("modal_observer"));
+    }
+
+    void openAndSavePortableControlProject()
+    {
+        QTemporaryDir files;
+        QVERIFY(files.isValid());
+        const QString modelPath = files.filePath("Renamed antenna.rbm");
+        const QString aliasPath = files.filePath("Native alias.rbm");
+        const QString forcePath = files.filePath("Field hammer.csv");
+        const QString projectPath = files.filePath("portable.rcontrol");
+        QVERIFY(QFile::copy(QDir(exampleDir()).filePath("antenna.rbm"), modelPath));
+        QVERIFY(QFile::copy(QDir(exampleDir()).filePath("hammer.csv"), forcePath));
+        const auto forceBytes = readFile(forcePath);
+        QVERIFY(!forceBytes.isEmpty());
+
+        AntennaControlDialog dialog(nullptr, AntennaControlDialog::Start::Empty);
+        dialog.show();
+        auto *open = dialog.findChild<QPushButton *>("antennaOpenConfig");
+        auto *save = dialog.findChild<QPushButton *>("antennaSaveConfig");
+        auto *run = dialog.findChild<QPushButton *>("antennaRun");
+        auto *status = dialog.findChild<QLabel *>("antennaStatus");
+        auto *source = dialog.findChild<QLabel *>("controlModelSource");
+        auto *node = dialog.findChild<QLineEdit *>("controlProbeNode");
+        auto *direction = dialog.findChild<QComboBox *>("controlProbeDirection");
+        auto *follow = dialog.findChild<QPushButton *>("controlFollowObservation");
+        auto *setupNode = dialog.findChild<QLineEdit *>("antennaObservationNode");
+        auto *setupDirection = dialog.findChild<QLineEdit *>("antennaObservationDirection");
+        auto *excitation = dialog.findChild<QComboBox *>("antennaExcitation");
+        auto *force = dialog.findChild<QLineEdit *>("antennaForceCsv");
+        auto *secondary = dialog.findChild<QComboBox *>("antennaSignal");
+        auto *channel = dialog.findChild<QComboBox *>("antennaSignalChannel");
+        auto *pick = dialog.findChild<QComboBox *>("antennaPickMode");
+        auto *geometry = static_cast<AntennaGeometryView *>(dialog.findChild<QWidget *>("antennaGeometry"));
+        QVERIFY(open && save && run && status && source && node && direction && follow && setupNode && setupDirection
+                && excitation && force && secondary && channel && pick && geometry);
+        QCOMPARE(dialog.property("runState").toString(), QString("empty"));
+        QVERIFY(!run->isEnabled() && !save->isEnabled() && !pick->isEnabled());
+        chooseFile(open, QDir(exampleDir()).filePath("n5-ringdown.json"));
+        QCOMPARE(dialog.property("runState").toString(), QString("empty"));
+        QVERIFY(status->text().contains("parameter settings"));
+
+        chooseFile(open, modelPath);
+        QVERIFY2(run->isEnabled(), qPrintable(status->text()));
+        QVERIFY(pick->isEnabled());
+        const QString fingerprint = dialog.property("controlModelFingerprint").toString();
+        QCOMPARE(fingerprint.size(), 64);
+        QCOMPARE(geometry->nodeCount(), 6648);
+        RModel::writeLink(aliasPath, modelPath);
+        QVERIFY(dialog.openFile(aliasPath));
+        QCOMPARE(dialog.property("controlModelFingerprint").toString(), fingerprint);
+        QCOMPARE(geometry->nodeCount(), 6648);
+
+        QCOMPARE(node->text(), QString("N5"));
+        setupNode->setText("N1");
+        setupDirection->setText("1, 0, 0");
+        QCOMPARE(node->text(), QString("N1"));
+        QCOMPARE(direction->currentText(), QString("X"));
+        node->setText("N19");
+        setupNode->setText("N6");
+        QCOMPARE(node->text(), QString("N19"));
+        follow->click();
+        QCOMPARE(node->text(), QString("N6"));
+        setupNode->setText("N5");
+        setupDirection->setText("0, 0, 1");
+        QCOMPARE(node->text(), QString("N5"));
+        QCOMPARE(direction->currentText(), QString("Z"));
+
+        excitation->setCurrentIndex(excitation->findData("csv"));
+        force->setText(forcePath);
+        secondary->setCurrentIndex(secondary->findText("Sensor strain"));
+        QVERIFY(channel->findText("E832") >= 0);
+        channel->setCurrentText("E832");
+        node->setText("N19");
+        direction->setEditText("1, 0, 1");
+        chooseFile(save, projectPath);
+        QVERIFY2(QFileInfo(projectPath).isFile(), qPrintable(status->text()));
+        QVERIFY(QFile::remove(modelPath));
+        QVERIFY(QFile::remove(aliasPath));
+        QVERIFY(QFile::remove(forcePath));
+        const QString relocated = files.filePath("relocated.rcontrol");
+        QVERIFY(QFile::rename(projectPath, relocated));
+        chooseFile(open, relocated);
+        QVERIFY2(run->isEnabled(), qPrintable(status->text()));
+        QVERIFY(source->text().contains("relocated.rcontrol"));
+        QCOMPARE(dialog.property("controlModelFingerprint").toString(), fingerprint);
+        QCOMPARE(geometry->nodeCount(), 6648);
+        QCOMPARE(excitation->currentData().toString(), QString("csv"));
+        QVERIFY(force->text() != forcePath);
+        QCOMPARE(readFile(force->text()), forceBytes);
+        QCOMPARE(secondary->currentText(), QString("Sensor strain"));
+        QCOMPARE(channel->currentText(), QString("E832"));
+        QCOMPARE(node->text(), QString("N19"));
+        QCOMPARE(direction->currentText(), QString("1, 0, 1"));
+        setupNode->setText("N1");
+        QCOMPARE(node->text(), QString("N19"));
+
+        const QString loop = files.filePath("self-linked.rbm");
+        RModel::writeLink(loop, loop);
+        QVERIFY(!dialog.openFile(loop));
+        QVERIFY(status->text().contains("cycle", Qt::CaseInsensitive));
+        QCOMPARE(dialog.property("controlModelFingerprint").toString(), fingerprint);
+
+        // A damaged embedded CSV must be rejected without replacing the loaded project.
+        auto container = readObject(relocated);
+        auto asset = container.value("forceHistory").toObject();
+        QVERIFY(!asset.value("base64").toString().isEmpty());
+        asset["base64"] = QString::fromLatin1(QByteArray("different force history").toBase64());
+        container["forceHistory"] = asset;
+        QFile damaged(files.filePath("damaged.rcontrol"));
+        QVERIFY(damaged.open(QIODevice::WriteOnly));
+        const auto damagedBytes = QJsonDocument(container).toJson(QJsonDocument::Compact);
+        QCOMPARE(damaged.write(damagedBytes), damagedBytes.size());
+        damaged.close();
+        chooseFile(open, damaged.fileName());
+        QVERIFY(status->text().contains("damaged"));
+        QVERIFY(source->text().contains("relocated.rcontrol"));
+        QCOMPARE(readFile(force->text()), forceBytes);
+
+        QTemporaryDir emptyExamples;
+        QVERIFY(emptyExamples.isValid());
+        const auto originalExamples = qgetenv("RANGE_ANTENNA_EXAMPLE_DIR");
+        qputenv("RANGE_ANTENNA_EXAMPLE_DIR", QFile::encodeName(emptyExamples.path()));
+        const auto restoreExamples = qScopeGuard([originalExamples] {
+            if (originalExamples.isNull()) qunsetenv("RANGE_ANTENNA_EXAMPLE_DIR");
+            else qputenv("RANGE_ANTENNA_EXAMPLE_DIR", originalExamples);
+        });
+        AntennaControlDialog detached(nullptr, AntennaControlDialog::Start::Empty);
+        QVERIFY(detached.openFile(relocated));
+        QCOMPARE(detached.property("controlModelFingerprint").toString(), fingerprint);
+        auto *detachedForce = detached.findChild<QLineEdit *>("antennaForceCsv");
+        QVERIFY(detachedForce);
+        QCOMPARE(readFile(detachedForce->text()), forceBytes);
+    }
+
+    void switchLiveProbeAndSignal()
+    {
+        AntennaControlDialog dialog(nullptr, AntennaControlDialog::Start::Empty);
+        dialog.resize(1240, 880);
+        dialog.show();
+        auto *open = dialog.findChild<QPushButton *>("antennaOpenConfig");
+        auto *run = dialog.findChild<QPushButton *>("antennaRun");
+        auto *status = dialog.findChild<QLabel *>("antennaStatus");
+        auto *table = dialog.findChild<QTableView *>("antennaTraces");
+        auto *scope = static_cast<AntennaScopeView *>(dialog.findChild<QWidget *>("antennaScope"));
+        auto *node = dialog.findChild<QLineEdit *>("controlProbeNode");
+        auto *direction = dialog.findChild<QComboBox *>("controlProbeDirection");
+        auto *primary = dialog.findChild<QComboBox *>("antennaResponseSignal");
+        auto *secondary = dialog.findChild<QComboBox *>("antennaSignal");
+        auto *channel = dialog.findChild<QComboBox *>("antennaSignalChannel");
+        auto *hammer = dialog.findChild<QLineEdit *>("antennaHammerNode");
+        auto *scene = dialog.findChild<QComboBox *>("antennaGeometryView");
+        auto *geometry = dialog.findChild<QWidget *>("antennaGeometry");
+        auto *duration = dialog.findChild<QLineEdit *>("antenna_duration_s");
+        auto *stride = dialog.findChild<QLineEdit *>("antenna_output_every_controls");
+        QVERIFY(open && run && status && table && scope && node && direction && primary && secondary && channel && hammer
+                && scene && geometry && duration && stride);
+        const QString fullCapture = qEnvironmentVariable("RANGE_CONTROL_FULL_CAPTURE");
+        const bool fullRun = !fullCapture.isEmpty();
+        chooseFile(open, QDir(exampleDir()).filePath(fullRun ? "antenna-ringdown.rcontrol" : "antenna.rbm"));
+        QVERIFY2(run->isEnabled(), qPrintable(status->text()));
+        auto *traces = static_cast<AntennaTraceModel *>(table->model());
+        const auto state = [&] { return dialog.property("runState").toString(); };
+        const QString capture = fullRun ? fullCapture : qEnvironmentVariable("RANGE_CONTROL_TEST_CAPTURE");
+        if (!capture.isEmpty()) QVERIFY(QDir().mkpath(capture));
+        if (!fullRun)
+        {
+            duration->setText("0.5");
+            stride->setText("1");
+        }
+        const int expectedRows = fullRun ? 6001 : 51;
+        QCOMPARE(hammer->text(), QString("N5"));
+        QCOMPARE(primary->currentText(), QString("Observed displacement"));
+        node->setText("N6648");
+        const auto overview = geometry->grab().toImage();
+        const int detail = scene->findText("Arm and attachments");
+        QVERIFY(detail >= 0);
+        scene->setCurrentIndex(detail);
+        QVERIFY(geometry->grab().toImage() != overview);
+        if (!capture.isEmpty()) QVERIFY(geometry->grab().save(QDir(capture).filePath("control-arm-and-attachments.png")));
+
+        run->click();
+        QVERIFY2(state() == "running", qPrintable(status->text()));
+        double openMetres = 0, closedMetres = 0;
+        constexpr int previous = 5; // After the hammer pulse at either output stride.
+        QTRY_VERIFY_WITH_TIMEOUT(state() != "running" || scope->observationMetres(previous, &openMetres, &closedMetres), 180000);
+        QVERIFY2(state() == "running", qPrintable(status->text()));
+        QCOMPARE(openMetres, 0.);
+        QCOMPARE(closedMetres, 0.);
+        QCOMPARE(traces->number(0, traces->column("time_s")), 0.);
+        QVERIFY(scope->observationMetres(0, &openMetres, &closedMetres));
+        QCOMPARE(openMetres, 0.);
+        QCOMPARE(closedMetres, 0.);
+
+        const int strainSignal = secondary->findText("Sensor strain");
+        const int voltageSignal = secondary->findText("Pushrod voltage");
+        QVERIFY(strainSignal >= 0 && voltageSignal >= 0);
+        secondary->setCurrentIndex(strainSignal);
+        QVERIFY(channel->findText("E832") >= 0);
+        channel->setCurrentText("E832");
+        QVERIFY(traces->column("closed_sensor_strain", 1) >= 0);
+        node->setText("N19");
+        direction->setEditText("1, 0, 1");
+        QCOMPARE(hammer->text(), QString("N5"));
+        QTRY_VERIFY_WITH_TIMEOUT(scope->observationMetres(previous, &openMetres, &closedMetres), 15000);
+        QVERIFY2(state() == "running", qPrintable(status->text()));
+        if (!capture.isEmpty()) QVERIFY(dialog.grab().save(QDir(capture).filePath("control-live-node-and-strain.png")));
+
+        const auto jobs = QDir(qEnvironmentVariable("RANGE_ANTENNA_RUN_DIR"));
+        const auto runs = jobs.entryList({"run-*"}, QDir::Dirs | QDir::NoDotAndDotDot);
+        QCOMPARE(runs.size(), 1);
+        QFile history(jobs.filePath(runs.first() + "/nodal-history.bin"));
+        QVERIFY(history.open(QIODevice::ReadOnly));
+        constexpr qint64 nodeCount = 6648, nodeId = 19, recordWidth = 6 * sizeof(float);
+        QVERIFY(history.seek((previous * nodeCount + nodeId - 1) * recordWidth));
+        const auto record = history.read(recordWidth);
+        QCOMPARE(record.size(), recordWidth);
+        const auto component = [&](int index) {
+            return double(std::bit_cast<float>(qFromLittleEndian<quint32>(record.constData() + index * sizeof(float))));
+        };
+        const double expectedOpen = (component(0) + component(2)) / std::sqrt(2.);
+        const double expectedClosed = (component(3) + component(5)) / std::sqrt(2.);
+        QVERIFY(std::abs(expectedOpen) > 1e-12 && std::abs(expectedClosed) > 1e-12);
+        QVERIFY(std::abs(openMetres - expectedOpen) < 1e-14);
+        QVERIFY(std::abs(closedMetres - expectedClosed) < 1e-14);
+        if (!fullRun)
+        {
+            direction->setEditText("1e40, 0, 1e40");
+            QTRY_VERIFY(scope->observationMetres(previous, &openMetres, &closedMetres));
+            QVERIFY(std::abs(openMetres - expectedOpen) < 1e-14);
+            QVERIFY(std::abs(closedMetres - expectedClosed) < 1e-14);
+        }
+        QVERIFY(scope->observationMetres(0, &openMetres, &closedMetres));
+        QCOMPARE(openMetres, 0.);
+        QCOMPARE(closedMetres, 0.);
+
+        secondary->setCurrentIndex(voltageSignal);
+        QVERIFY(channel->findText("E427") >= 0);
+        channel->setCurrentText("E427");
+        QVERIFY(traces->column("voltage_v", 1) >= 0);
+        QCOMPARE(state(), QString("running"));
+        if (fullRun)
+        {
+            scene->setCurrentIndex(0);
+            node->setText("N5");
+            direction->setCurrentText("Z");
+            channel->setCurrentText("E257");
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(state() != "running", fullRun ? 30 * 60 * 1000 : 180000);
+        QVERIFY2(state() == "complete", qPrintable(status->text()));
+        QCOMPARE(traces->rowCount(), expectedRows);
+        QTRY_VERIFY(scope->observationMetres(expectedRows - 1, &openMetres, &closedMetres));
+        if (!capture.isEmpty()) QVERIFY(dialog.grab().save(QDir(capture).filePath("control-node-and-voltage.png")));
+        if (fullRun)
+        {
+            const QString csv = QDir(capture).filePath("control-traces.csv");
+            const QString receipt = QDir(capture).filePath("control-receipt.json");
+            auto *exportCsv = dialog.findChild<QPushButton *>("antennaExport");
+            auto *exportReceipt = dialog.findChild<QPushButton *>("antennaExportReceipt");
+            QVERIFY(exportCsv && exportReceipt);
+            QVERIFY(!QFileInfo::exists(csv) && !QFileInfo::exists(receipt));
+            chooseFile(exportCsv, csv);
+            chooseFile(exportReceipt, receipt);
+            QFile series(csv);
+            QVERIFY2(series.open(QIODevice::ReadOnly), qPrintable(status->text()));
+            QVERIFY(series.readLine().contains("closed_probe_N5_dir_0_0_1_m"));
+            QCOMPARE(series.readAll().count('\n'), expectedRows);
+            QCOMPARE(readObject(receipt).value("config").toObject().value("duration_s").toDouble(), 120.);
+        }
     }
 
     void runLiveAndExport()
@@ -288,8 +571,18 @@ private slots:
         // Resolve the 4 ms CSV hammer even when the preceding job used impact-only substeps.
         dialog.findChild<QLineEdit *>("antenna_fe_dt_s")->setText("0.0005");
         excitation->setCurrentIndex(excitation->findData("csv"));
-        forceFile->setText(QDir(exampleDir()).filePath("hammer.csv"));
+        QTemporaryDir csvProject;
+        QVERIFY(csvProject.isValid());
+        const QString externalForce = csvProject.filePath("external-force.csv");
+        const QString portable = csvProject.filePath("csv-run.rcontrol");
+        QVERIFY(QFile::copy(QDir(exampleDir()).filePath("hammer.csv"), externalForce));
+        forceFile->setText(externalForce);
         QCOMPARE(state(), QString("dirty"));
+        chooseFile(dialog.findChild<QPushButton *>("antennaSaveConfig"), portable);
+        QVERIFY2(QFileInfo::exists(portable), qPrintable(status->text()));
+        QVERIFY(QFile::remove(externalForce));
+        chooseFile(dialog.findChild<QPushButton *>("antennaOpenConfig"), portable);
+        QCOMPARE(state(), QString("ready"));
         run->click();
         QTRY_VERIFY_WITH_TIMEOUT(state() != "running", 180000);
         QVERIFY2(state() == "complete", qPrintable(status->text()));
@@ -312,6 +605,8 @@ private slots:
 
 int main(int argc, char **argv)
 {
+    if (qEnvironmentVariableIsSet("RANGE_CONTROL_FULL_CAPTURE") && !qEnvironmentVariableIsSet("QTEST_FUNCTION_TIMEOUT"))
+        qputenv("QTEST_FUNCTION_TIMEOUT", "2100000");
     const QString root = QStringLiteral(RANGE_WORKFLOW_SOURCE_ROOT "/../artifacts/antenna-dialog-tests");
     if (!QDir().mkpath(root)) return 2;
     QTemporaryDir work(QDir(root).filePath("run-XXXXXX"));

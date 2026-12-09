@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import csv
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
 from pathlib import Path
+import shutil
 import sys
 from typing import Callable
 
@@ -204,10 +206,11 @@ def _direction(value):
     direction = np.asarray(value, dtype=float)
     if direction.shape != (3,) or not np.isfinite(direction).all():
         raise ValueError("excitation.direction requires three finite components")
-    length = np.linalg.norm(direction)
-    if not np.isfinite(length) or length == 0:
+    scale = np.max(np.abs(direction))
+    if scale == 0:
         raise ValueError("excitation.direction requires a nonzero direction")
-    return direction / length
+    scaled = direction / scale
+    return scaled / np.linalg.norm(scaled)
 
 
 def _csv_history(path, direction, dt, duration):
@@ -429,10 +432,37 @@ def _projection(stiffness, mass, config, use_observer):
             modes[:, :observer_count] if observer_count else None)
 
 
+class _NodalHistory:
+    """Write one little-endian float32 row of incremental translations per emitted sample."""
+
+    def __init__(self, stream, translational_dofs):
+        self.stream = stream
+        self.fixed_nodes, self.fixed_axes = np.nonzero(translational_dofs < 0)
+        # Convert (free DOF, case) offsets to (physical node, case, xyz) order.
+        free_dofs = np.maximum(translational_dofs, 0)
+        self.case_dofs = free_dofs[:, None, :] * 2 + np.arange(2)[None, :, None]
+        self.row = np.zeros((len(translational_dofs), 2, 3), dtype="<f4")
+        self.data = memoryview(self.row).cast("B")
+
+    def append(self, displacement, time):
+        with np.errstate(over="ignore", invalid="ignore"):
+            self.row[:] = displacement.ravel()[self.case_dofs]
+        self.row[self.fixed_nodes, :, self.fixed_axes] = 0.
+        if not np.isfinite(self.row).all():
+            raise ValueError(f"Nodal displacement is nonfinite or exceeds float32 range at t={time:.9g} s")
+        try:
+            if self.stream.write(self.data) != len(self.data):
+                raise OSError("incomplete row")
+            self.stream.flush()
+        except OSError as exc:
+            raise OSError(f"Could not write nodal history at t={time:.9g} s: {exc}") from exc
+
+
 def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
-                 config_directory: Path = Path("."), force_callback=None):
-    """Advance independent free responses together and emit samples as they finish."""
+                 config_directory: Path = Path("."), force_callback=None, nodal_history=None):
+    """Advance independent responses and optionally write nodal rows to a binary stream."""
     stride, intervals = config.validate()
+    history = _NodalHistory(nodal_history, assembly.translational_dofs) if nodal_history is not None else None
     base_dt = config.fe_dt_s
     base_steps = stride * intervals
     hammer = config.excitation
@@ -607,6 +637,8 @@ def run_analysis(assembly, config: RunConfig, emit: Callable[[dict], None], *,
         if interval % config.output_every_controls == 0 or tick == end_tick:
             span = (tick - last_output_tick) * tick_dt
             mean_force = impulse_since_output / span if span else force_xyz
+            if history is not None:
+                history.append(physical_q, time)
             emit({
                 "type": "sample", "time_s": time, "force_n": force_xyz.tolist(),
                 "interval_mean_force_n": mean_force.tolist(),
@@ -705,9 +737,13 @@ def _model_digest(path):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, help="Antenna model NPZ in SI units")
+    parser.add_argument("--model", type=Path, help="Antenna mechanics snapshot (JSON) or model archive (NPZ), in SI units")
     parser.add_argument("--config", type=Path, help="Optional time-domain settings JSON. See --print-default-config.")
     parser.add_argument("--receipt", type=Path, help="Write the completed summary as a JSON file")
+    parser.add_argument(
+        "--nodal-history", type=Path,
+        help="Write a new binary file with little-endian float32 translations in metres (node, case, xyz) per sample",
+    )
     parser.add_argument("--print-default-config", action="store_true", help="Print the default configuration and exit")
     args = parser.parse_args(argv)
     if args.print_default_config:
@@ -724,7 +760,10 @@ def main(argv=None):
         started = perf_counter()
         config_values = json.loads(args.config.read_text(encoding="utf-8-sig")) if args.config else {}
         config = RunConfig.from_dict(config_values)
-        config.validate()
+        _, intervals = config.validate()
+        if args.nodal_history is not None and args.receipt is not None:
+            if args.nodal_history.resolve() == args.receipt.resolve():
+                raise ValueError("The nodal history and receipt require distinct paths")
         directory = args.config.resolve().parent if args.config else Path.cwd()
         model_path = args.model.resolve()
         model_digest = _model_digest(model_path)
@@ -746,7 +785,15 @@ def main(argv=None):
         _emit_json({"type": "progress", "stage": "prepare", "fraction": 0.0,
                     "message": "Assembling the fixed-elbow preloaded antenna"})
         assembly = assemble(model_path, mechanics_settings, preparation)
-        report = run_analysis(assembly, config, _emit_json, config_directory=directory)
+        if args.nodal_history is not None:
+            every = config.output_every_controls
+            sample_count = 1 + (intervals + every - 1) // every
+            byte_count = sample_count * len(assembly.translational_dofs) * 2 * 3 * np.dtype("<f4").itemsize
+            available = shutil.disk_usage(args.nodal_history.parent).free
+            if byte_count > available:
+                raise OSError(f"Nodal history requires {byte_count} bytes but only {available} are available")
+        with (args.nodal_history.open("xb") if args.nodal_history is not None else nullcontext()) as history:
+            report = run_analysis(assembly, config, _emit_json, config_directory=directory, nodal_history=history)
         report["equilibrium"] = assembly.summary
         report["model_sha256"] = model_digest
         report["elapsed_wall_s"] = perf_counter() - started

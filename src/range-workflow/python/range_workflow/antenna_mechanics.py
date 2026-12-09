@@ -7,6 +7,8 @@ voltage bias. Incremental dynamics are admitted only after that solve.
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
+import json
+from pathlib import Path
 
 import numpy as np
 from scipy import sparse
@@ -22,6 +24,7 @@ _END_DIFFERENCE = np.array([[1., -1.], [-1., 1.]])
 _END_MASS = np.array([[2., 1.], [1., 2.]]) / 6
 _I3 = np.eye(3)
 _DEFAULT_AXIAL_ELEMENT = 437
+_NATIVE_MECHANICS_SCHEMA = "range.coursework-antenna-mechanics/v1"
 
 
 class AntennaMechanicsError(ValueError):
@@ -350,8 +353,12 @@ def _validate_indices(array, name, shape, limit):
 
 
 def _load_geometry(path):
-    with np.load(path, allow_pickle=False) as model:
-        g = {name: model[name] for name in model.files}
+    path = Path(path)
+    if path.suffix.lower() == ".json":
+        g = _decode_native_mechanics(json.loads(path.read_text(encoding="utf-8")))
+    else:
+        with np.load(path, allow_pickle=False) as model:
+            g = {name: model[name] for name in model.files}
     coords = g["coords"]
     if coords.ndim != 2 or coords.shape[1] != 3 or not np.isfinite(coords).all():
         raise AntennaMechanicsError("coords must be an n×3 finite array")
@@ -388,6 +395,40 @@ def _load_geometry(path):
     return g
 
 
+def _decode_native_mechanics(model):
+    if not isinstance(model, dict) or model.get("schema") != _NATIVE_MECHANICS_SCHEMA:
+        raise AntennaMechanicsError("Unsupported antenna native mechanics schema")
+    fields = {
+        "coords", "beam_conn", "beam_ids", "beam_groups", "beam_E", "beam_G", "beam_A",
+        "beam_Iy", "beam_Iz", "beam_J", "beam_rho", "beam_N0", "cable_conn", "cable_ids",
+        "cable_groups", "cable_E", "cable_A", "cable_rho", "cable_T0", "point_mass",
+        "fixed_nodes", "hammer_node", "hammer_direction", "front_nodes", "front_weights",
+        "front_normals", "selectable_beam_ids", "gauge_beam_ids", "gauge_lengths",
+    }
+    missing = fields - model.keys()
+    if missing:
+        raise AntennaMechanicsError(f"Missing native antenna field {sorted(missing)[0]}")
+    indices = {
+        "beam_conn", "beam_ids", "cable_conn", "cable_ids", "fixed_nodes", "hammer_node",
+        "front_nodes", "selectable_beam_ids", "gauge_beam_ids",
+    }
+    groups = {"beam_groups", "cable_groups"}
+    g = {}
+    for name in sorted(fields):
+        try:
+            array = np.asarray(model[name])
+        except ValueError as error:
+            raise AntennaMechanicsError(f"{name} is not a rectangular array") from error
+        kinds = "U" if name in groups else "iu" if name in indices else "iuf"
+        if array.dtype.kind not in kinds:
+            raise AntennaMechanicsError(f"Invalid data type for native antenna field {name}")
+        g[name] = array if name in groups or name in indices else array.astype(np.float64, copy=False)
+    for prefix in ("beam", "cable"):
+        if g[f"{prefix}_groups"].shape != g[f"{prefix}_ids"].shape:
+            raise AntennaMechanicsError(f"Invalid native antenna {prefix} groups")
+    return g
+
+
 def _physical_ids(settings, name, available):
     values = settings.get(name, [_DEFAULT_AXIAL_ELEMENT])
     if not isinstance(values, (list, tuple, np.ndarray)):
@@ -404,7 +445,8 @@ def _unit_direction(settings, name):
     value = np.asarray(settings.get(name, [0., 0., 1.]), dtype=float)
     if value.shape != (3,):
         raise AntennaMechanicsError(f"{name} must be a three-component vector")
-    return value / _positive(np.linalg.norm(value), name)
+    scaled = value / _positive(np.max(np.abs(value)), name)
+    return scaled / np.linalg.norm(scaled)
 
 
 def _select_node(settings, name, default, count):

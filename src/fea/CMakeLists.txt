@@ -402,14 +402,25 @@ target_sources(fea PRIVATE src/workflow_process.cpp src/workflow_process.h
 target_sources(fea PRIVATE src/native_results_widget.cpp src/native_results_widget.h)
 target_sources(fea PRIVATE src/piezo_workbench_widget.cpp src/piezo_workbench_widget.h)
 target_sources(fea PRIVATE src/piezo_comparison_widget.cpp src/piezo_comparison_widget.h)
-target_sources(fea PRIVATE src/antenna_control_dialog.cpp src/antenna_control_dialog.h
-                           src/antenna_control_views.cpp src/antenna_control_views.h)
+set(_control_workbench_sources
+    src/antenna_control_dialog.cpp src/antenna_control_dialog.h
+    src/antenna_control_views.cpp src/antenna_control_views.h
+    src/control_model_bridge.cpp src/control_model_bridge.h
+    src/control_project_file.cpp src/control_project_file.h)
+target_sources(fea PRIVATE ${_control_workbench_sources})
+add_executable(generate-coursework-antenna-rbm EXCLUDE_FROM_ALL
+    ../../scripts/benchmark/generate_coursework_antenna_rbm.cpp
+    src/control_model_bridge.cpp src/control_model_bridge.h src/control_project_file.cpp src/control_project_file.h)
+target_include_directories(generate-coursework-antenna-rbm PRIVATE src)
+target_link_libraries(generate-coursework-antenna-rbm PRIVATE range-model-lib Qt6::Gui)
 if(UNIX AND NOT APPLE)
     # A regular executable can be opened directly by a Linux file manager.
     # Both names use the exact same executable and Qt deployment directory.
     add_custom_command(TARGET fea POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_FILE_DIR:fea>/range-antenna-control"
         COMMAND ${CMAKE_COMMAND} -E create_hardlink "$<TARGET_FILE:fea>" "$<TARGET_FILE_DIR:fea>/range-antenna-control"
+        COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_FILE_DIR:fea>/range-control"
+        COMMAND ${CMAKE_COMMAND} -E create_hardlink "$<TARGET_FILE:fea>" "$<TARGET_FILE_DIR:fea>/range-control"
         VERBATIM)
 endif()
 target_sources(fea PRIVATE src/coursework_study_widget.cpp src/coursework_study_widget.h)
@@ -805,21 +816,27 @@ if(RANGE_BUILD_TESTS)
         set_tests_properties(tst_piezo_comparison_widget PROPERTIES
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endif()
-    qt_add_executable(tst_antenna_control_dialog tests/tst_antenna_control_dialog.cpp
-        src/antenna_control_dialog.cpp src/antenna_control_dialog.h
-        src/antenna_control_views.cpp src/antenna_control_views.h)
+    qt_add_executable(tst_control_model_bridge tests/tst_control_model_bridge.cpp
+        src/control_model_bridge.cpp src/control_model_bridge.h)
+    target_include_directories(tst_control_model_bridge PRIVATE src)
+    target_link_libraries(tst_control_model_bridge PRIVATE range-model-lib Qt6::Test)
+    set_target_properties(tst_control_model_bridge PROPERTIES WIN32_EXECUTABLE FALSE MACOSX_BUNDLE FALSE)
+    add_test(NAME tst_control_model_bridge COMMAND tst_control_model_bridge)
+    qt_add_executable(tst_antenna_control_dialog tests/tst_antenna_control_dialog.cpp ${_control_workbench_sources})
     target_include_directories(tst_antenna_control_dialog PRIVATE src)
     target_compile_definitions(tst_antenna_control_dialog PRIVATE RANGE_WORKFLOW_SOURCE_ROOT="${CMAKE_SOURCE_DIR}")
-    target_link_libraries(tst_antenna_control_dialog PRIVATE Qt6::Widgets Qt6::Test)
+    target_link_libraries(tst_antenna_control_dialog PRIVATE range-application-lib Qt6::Widgets Qt6::Test)
     set_target_properties(tst_antenna_control_dialog PROPERTIES WIN32_EXECUTABLE FALSE MACOSX_BUNDLE FALSE)
     add_test(NAME tst_antenna_gui_selection COMMAND tst_antenna_control_dialog selectPhysicalEntities)
     add_test(NAME tst_antenna_gui_strong_hammer COMMAND tst_antenna_control_dialog openStrongHammerPreset)
     add_test(NAME tst_antenna_gui_ringdown COMMAND tst_antenna_control_dialog openRingdownPreset)
-    set(_antenna_gui_tests tst_antenna_gui_selection tst_antenna_gui_strong_hammer tst_antenna_gui_ringdown)
+    add_test(NAME tst_control_project_roundtrip COMMAND tst_antenna_control_dialog openAndSavePortableControlProject)
+    set(_antenna_gui_tests tst_control_model_bridge tst_antenna_gui_selection tst_antenna_gui_strong_hammer tst_antenna_gui_ringdown tst_control_project_roundtrip)
     if(RANGE_ANTENNA_TEST_RUNTIME)
         target_compile_definitions(tst_antenna_control_dialog PRIVATE RANGE_WORKFLOW_DEFAULT_PYTHON="${RANGE_ANTENNA_TEST_RUNTIME}")
         add_test(NAME tst_antenna_gui_live COMMAND tst_antenna_control_dialog runLiveAndExport)
-        list(APPEND _antenna_gui_tests tst_antenna_gui_live)
+        add_test(NAME tst_control_live_probe COMMAND tst_antenna_control_dialog switchLiveProbeAndSignal)
+        list(APPEND _antenna_gui_tests tst_antenna_gui_live tst_control_live_probe)
     endif()
     set_tests_properties(${_antenna_gui_tests} PROPERTIES TIMEOUT 360
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
