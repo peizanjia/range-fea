@@ -1,20 +1,24 @@
 # 智算机房液冷管线穿梁开孔布置
 
-16:9 中文 Madrid Beamer。正文 18 页，附 3 页备查。入口为 `main.tex`，第 8–13 页在 `optimization.tex`，第 14–17 页在 `innovation.tex`。正文各页配有可编辑的中文讲稿，见相应的 `\note{…}`。
+16:9 中文 Madrid Beamer，全稿含 19 页主讲和 3 页备查。[第一部分](optimization.tex)可单独编译为 8 页，也由[完整报告](main.tex)在封面后直接引入。全稿第 2–9 页讲解尾号 141 的孔位优化，第 10–14 页演示建模与求解，第 15–18 页演示[软件扩展](innovation.tex)。各页的中文讲稿保存在 `\note{…}` 中。
 
 ## 编译
 
-将源文件和 `figures/` 放在同一目录，使用带中文语言包、Fandol 字体、Beamer 和 PGF/TikZ 的 TeX Live。已有全部排版图片，可离线编译。
+将源文件和 `figures/` 放在同一目录，使用带中文语言包、Fandol、Beamer、PGF/TikZ 和 `subfiles` 的 TeX Live。第一部分的独立入口为 `optimization.tex`，全稿入口为 `main.tex`。在仓库根目录运行以下命令，输出位于 `build/coursework-beamer/`。
 
 ```bash
-xelatex -no-shell-escape -interaction=nonstopmode -halt-on-error main.tex
-xelatex -no-shell-escape -interaction=nonstopmode -halt-on-error main.tex
+out="$PWD/build/coursework-beamer"
+mkdir -p "$out"
+cd docs/rounds/2026-12-08-coursework-interface/beamer
+latexmk -xelatex -outdir="$out" optimization.tex
+latexmk -xelatex -outdir="$out" main.tex
 ```
 
 ## 读图与数值口径
 
 - `first-*` 是课堂软件中的实景裁图。二维草图由 21 个精确坐标顶点绘成，坐标轴单位为 m。Gmsh 截图来自初始试样 A。课堂原生网格与正式选孔网格各自标注了算例、尺寸和用途。
-- `opt-seed-*` 是新版 Range FEA 的孔位及网格截图。`opt-stress.pdf` 来自无孔正式计算场，`opt-gap-mesh.pdf` 来自终选网格连接关系，`opt-curves.pdf` 使用正式解的梁顶取样。梁顶评价量是最大向下位移，梁底 M 点另行报告。
+- 载荷箭头与方案 A 的 75 mm 试移由 TikZ 按坐标绘制。无孔应力图、终选孔位、狭缝网格与梁顶位移曲线均取自正式计算。梁顶峰值用于选孔，梁底跨中另报位移变化率。
+- 选型估算为粗网格约 1.5 s、细网格约 7 s。方案 A 用 Gmsh 与独立 SciPy 程序单线程交替复测 50/10、25/5 mm 各三次，全流程中位数为 **1.34 s、8.34 s**。同一协议下 Range FEA 与 CHOLMOD 的中位数为 **2.51 s、10.98 s**。两档均重新建网、求解并提取峰值。20/4 mm 窄缝终选使用单独的网格设置。[独立程序计时](../../../../artifacts/coursework-beamer-part1-20261209/timing-scipy.json) · [Range FEA 计时](../../../../artifacts/coursework-beamer-part1-20261209/timing.json)
 - `inn-*` 为网格、压电、助手和诊断界面裁图。本次局部加密页使用 08 双孔试样的真实审阅窗口，三轮数据来自基准和两次细化后的原生求解。压电悬臂是独立实验。压电界面配对样点的 RMS 与含初态的参考 RMS 分列，助手本机求解验收使用受控提供商响应。
 
 ## 原始记录

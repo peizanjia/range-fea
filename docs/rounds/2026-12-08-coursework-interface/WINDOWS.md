@@ -1,6 +1,6 @@
 # 在 Windows 构建和打包课程演示版
 
-目标为 Windows x64、MSVC Release。工作分支是 `codex/coursework-gui`。桌面界面、原生求解器、Assistant、压电数值运行时和课程算例一起打包。压电对比曲线、材料、二维模型和 21 页报告均可从本分支取回。
+目标为 Windows x64、MSVC Release。工作分支是 `codex/coursework-gui`。桌面界面、原生求解器、Assistant、压电数值运行时和课程算例一起打包。压电对比曲线、材料、二维模型和课程报告均可从本分支取回。
 
 ## 解压后打开两套演示
 

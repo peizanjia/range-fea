@@ -1,6 +1,6 @@
 # 双跨框架开孔作业的上机操作
 
-换到 Windows 时按[课程版构建与打包](WINDOWS.md)操作。拉取分支即可取得[练习模型与对照说明](../../../src/fea/examples/coursework-141/README.md)、[柱脚与框架面读数截图](../../../src/fea/examples/coursework-141/supports-gravity.png)和[可放映的 21 页 Madrid 课件](beamer/course-report.pdf)。
+换到 Windows 时按[课程版构建与打包](WINDOWS.md)操作。拉取分支即可取得[练习模型与对照说明](../../../src/fea/examples/coursework-141/README.md)、[柱脚与框架面读数截图](../../../src/fea/examples/coursework-141/supports-gravity.png)和[完整 Madrid 课件](beamer/course-report.pdf)。
 
 工作分支为 `codex/coursework-gui`。Linux 构建命令为 `cmake --build build/coursework-gui --target fea`。在仓库根目录运行 `artifacts/coursework-planar-canvas-20261208/open-coursework-gui.sh`。启动器打印本次练习模型的完整路径，每次单独复制输入。界面上的五个阶段依次是 Model、Mesh、Physics、Study 和 Results。
 
@@ -77,7 +77,7 @@
 
 ## 课程展示与验收
 
-[演示大纲](展示大纲.md)和[Beamer 源文件](beamer/main.tex)随分支保存；源文件同目录带排版所需的裁图与矢量图。[完整展示 PDF](../../../artifacts/coursework-madrid-20261208/课程展示.pdf)与[可移交源码压缩包](../../../artifacts/coursework-madrid-20261208/Beamer源文件.zip)位于本机课程产物目录。
+[演示大纲](展示大纲.md)、[全稿入口](beamer/main.tex)与[第一部分的独立 TeX 入口](beamer/optimization.tex)随分支保存。第一部分从尾号 141 的荷载布置讲到九组孔位的复算排序，并给出无孔和开孔的梁顶位移曲线。本机另有[八页预览](../../../artifacts/coursework-beamer-part1-20261209/第一部分_穿梁双孔优化.pdf)与[含图源文件包](../../../artifacts/coursework-beamer-part1-20261209/第一部分_Beamer源文件.zip)。
 
 在 Linux Release 构建（Ubuntu 26.04、Qt 6.10.2）上完成了下列专项复验。软件实现提交为 `af982a4`。
 
@@ -88,7 +88,7 @@
 | 平面应力与反力 | 原生应力回归 74 项通过。课堂无孔与试样 A 均从几何重新剖分、求解，三处固支、四组荷载均可区分；竖向反力分别为 1203.000000 N 与 1201.428927 N。 |
 | 自适应与压电 | 加密与网格敏感性 19 项通过，压电内核 7 项通过；压电操作界面 54 项通过，另有 1 项按设计跳过的可选数据准备。 |
 | 作业、Assistant 与可靠性 | 诊断页 13 项、助手界面 6 项、原生工具链 3 项、Study 5 项、原生结果 16 项、阶段导航 4 项通过。受控提供商驱动的本地求解与已授权修复使用实际求解器，未调用真实 DeepSeek 账户。Windows 专属中断恢复用例在 Linux 上跳过。 |
-| 孔位与排版 | 从冻结的两份正式场重新提取峰值与 M 点，核对九组细网格排序。21 页 PDF 经两轮 XeLaTeX 编译与逐页图像检查。 |
+| 孔位与排版 | 从冻结的两份正式场重新提取峰值与 M 点，核对九组细网格排序。12 月 8 日的 21 页版经两轮 XeLaTeX 编译与逐页图像检查。 |
 
 完整材料可查阅[网格与求解回放](../../../artifacts/coursework-planar-canvas-20261208/frame-native/replay-final.log)、[右栏编辑测试](../../../artifacts/coursework-planar-canvas-20261208/physics-settings-tests/physics-settings-xcb-test.txt)和[正式场重读结果](../../../artifacts/coursework-planar-canvas-20261208/finalist-field-recheck.json)。
 

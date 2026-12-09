@@ -2,7 +2,7 @@
 \documentclass[UTF8,aspectratio=169,10pt,fontset=fandol]{ctexbeamer}
 \usetheme{Madrid}
 \usefonttheme{professionalfonts}
-\usepackage{booktabs,amsmath,amssymb,graphicx,tikz,appendixnumberbeamer}
+\usepackage{booktabs,amsmath,amssymb,graphicx,tikz,appendixnumberbeamer,subfiles}
 \usetikzlibrary{arrows.meta,positioning,calc}
 \definecolor{Navy}{HTML}{17506B}
 \definecolor{Ink}{HTML}{193547}
@@ -26,7 +26,7 @@
 \newcommand{\Step}[2]{\par\noindent\Key{#1}\quad #2\par\vspace{.65ex}}
 \title[穿梁双孔布置]{智算机房液冷管线穿梁开孔布置}
 \subtitle{双跨框架的平面应力分析与孔位优化}
-\author[计算力学实践]{计算力学实践课程报告\quad 学号尾号 141}
+\author[计算力学实践]{计算力学实践课程报告\texorpdfstring{\quad}{ }学号尾号 141}
 \date{2026 年 12 月}
 \hypersetup{pdftitle={智算机房液冷管线穿梁开孔布置},pdfauthor={计算力学实践 · 尾号141},bookmarksopen=true}
 % Coordinates in metres; dimensions and labels on the slides use millimetres.
@@ -40,14 +40,21 @@
   \foreach \x in {.2,6.6,13}{\draw[Navy,line width=1pt] (\x-.36,-.065)--(\x+.36,-.065);
      \foreach \dx in {-.27,-.08,.11,.30}{\draw[Navy,line width=.4pt] (\x+\dx,-.08)--(\x+\dx-.14,-.23);}}
   \draw[Teal,line width=2.5pt] (.4,4.1)--(6.4,4.1);
-  \node[anchor=south,text=Teal] at (3.4,4.24){左跨梁顶评价边};
+  \ifnum#1=2
+    \foreach \loadx in {1.95,3.55,8.35,9.95}{
+      \draw[Coral,line width=.7pt] (\loadx,5)--++(.6,0);
+      \foreach \offsetx in {0,.3,.6}{
+        \draw[Coral,-{Latex[length=1mm,width=.7mm]}]
+          ({\loadx+\offsetx},5)--({\loadx+\offsetx},4.15);}}
+  \else
+    \node[anchor=south,text=Teal] at (3.4,4.24){左跨梁顶评价边};
+  \fi
   \fill[Coral] (3.4,3.3) circle(2.3pt);
   \draw[Coral] (3.4,3.22)--(3.4,2.6); \node[anchor=north,text=Coral] at (3.4,2.6){梁底跨中 $M$};
   \draw[<->,draw=Navy] (.4,-.57)--(6.4,-.57) node[midway,below]{6000};
   \draw[<->,draw=Navy] (6.8,-.57)--(12.8,-.57) node[midway,below]{6000};
 \end{tikzpicture}}
 \begin{document}
-\section{框架的有限元计算}
 \begin{frame}[t]
 \vspace{.1cm}
 \begin{beamercolorbox}[center,rounded=true,sep=.24cm]{title}
@@ -61,20 +68,9 @@
 \note{图中尺寸单位为毫米。先做一次无孔框架的静力计算，核对反力；随后用同一荷载与相同评价边比较孔位。}
 \end{frame}
 
-\begin{frame}{任务与评价位置}
-\begin{columns}[T,onlytextwidth]
-\begin{column}{.60\textwidth}
-\centering\vspace{.4cm}\FrameDrawing{.62}\par
-\smallskip {\scriptsize 长度单位为 mm。原点取左柱外侧柱脚，$x$ 向右，$y$ 向上。}
-\end{column}
-\begin{column}{.37\textwidth}
-\Step{计算对象}{两跨净宽均为 6000 mm。梁高 800 mm，柱宽 400 mm，三处柱脚固支。}
-\Step{如何选孔}{沿高亮梁顶读取竖向位移。在 $400\le x\le6400$ mm 上取最大下挠 $W=\max(-u_y)$。}
-\Step{如何交作业}{另取梁底 $M=(3400,3300)$ mm，报告开孔前后的下挠及变化率。}
-\end{column}
-\end{columns}
-\note{最大值的位置会随孔位移动，不能只读取 M 点，也不能以彩色云图的位移模值代替竖向位移。}
-\end{frame}
+\subfile{optimization}
+
+\section{课堂建模与求解}
 
 \begin{frame}{建立几何：梁与三根柱共用一个平面域}
 \begin{columns}[T,onlytextwidth]
@@ -151,7 +147,6 @@
 \note{自重由面积 14.52 平米、厚度 0.001 米和重度 25000 牛每立方米算得。复核支反力时从支座节点内力扣去分配到这些节点的外载。本次结果取自真实课堂网格，正式位移见后面的细网格比较。}
 \end{frame}
 
-\input{optimization}
 \input{innovation}
 
 \section{结论}
