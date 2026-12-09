@@ -2,7 +2,7 @@
 \documentclass[UTF8,aspectratio=169,10pt,fontset=fandol]{ctexbeamer}
 \usetheme{Madrid}
 \usefonttheme{professionalfonts}
-\usepackage{booktabs,amsmath,amssymb,graphicx,tikz,appendixnumberbeamer,subfiles}
+\usepackage{booktabs,amsmath,amssymb,graphicx,tikz,subfiles}
 \usetikzlibrary{arrows.meta,positioning,calc}
 \definecolor{Navy}{HTML}{17506B}
 \definecolor{Ink}{HTML}{193547}
@@ -24,35 +24,57 @@
 \newcommand{\Key}[1]{\textcolor{Navy}{\bfseries #1}}
 \newcommand{\Shot}[3][.61\textheight]{\begin{center}\includegraphics[width=\linewidth,height=#1,keepaspectratio]{#2}\par\vspace{.25ex}{\scriptsize\color{Navy}#3\par}\end{center}}
 \newcommand{\Step}[2]{\par\noindent\Key{#1}\quad #2\par\vspace{.65ex}}
+% 在此填写汇报人姓名。封面和尾页共用这一处署名。
+\newcommand{\ReportPresenter}{}
 \title[Range FEA 课程实践]{穿梁双孔布置优化与结构振动控制}
-\subtitle{智能建模、网格细化与压电主动控制}
-\author[计算力学实践]{计算力学实践课程报告\texorpdfstring{\quad}{ }学号尾号 141}
+\subtitle{Range FEA 的智能建模、网格细化与压电主动控制}
+\author[计算力学实践]{\texorpdfstring{汇报人\enspace\underline{\makebox[4.8em]{\ReportPresenter}}\qquad 学号尾号 141}{\ReportPresenter}}
+\institute[]{计算力学实践课程报告}
 \date{2026 年 12 月}
-\hypersetup{pdftitle={穿梁双孔布置优化与结构振动控制},pdfauthor={计算力学实践 · 尾号141},bookmarksopen=true}
+\hypersetup{pdftitle={穿梁双孔布置优化与结构振动控制},pdfsubject={计算力学实践课程报告，学号尾号 141},bookmarksopen=true}
+
+\setbeamertemplate{section in toc}{%
+  \leavevmode\makebox[4.8em][l]{{\small\color{Teal}第\zhnumber{\inserttocsectionnumber}部分}}%
+  {\large\bfseries\inserttocsection}\hfill
+  {\small\color{Ink}\hyperref[report-part-\inserttocsectionnumber]{第~\pageref*{report-part-\inserttocsectionnumber}~页}}\par}
 \begin{document}
-\begin{frame}[t]
-  \vspace{.12cm}
-  \begin{beamercolorbox}[center,rounded=true,sep=.24cm]{title}
-    {\Large\bfseries 穿梁双孔布置优化与结构振动控制}\par\smallskip
-    {\normalsize Range FEA 计算力学实践课程报告}
-  \end{beamercolorbox}
-  \vfill
-  \begin{columns}[c,onlytextwidth]
-    \begin{column}{.57\textwidth}\centering
-      \includegraphics[width=\linewidth,height=.42\textheight,keepaspectratio]{context-frame}\par\smallskip
-      \Key{双跨框架}\quad 穿梁开孔与平面应力分析
-    \end{column}
-    \begin{column}{.40\textwidth}\centering
-      \includegraphics[width=\linewidth,height=.42\textheight,keepaspectratio]{context-antenna}\par\smallskip
-      \Key{柔性天线}\quad 压电反馈抑振
-    \end{column}
-  \end{columns}
-  \vfill
-  \centering {\small 学号尾号 141\qquad 2026 年 12 月}
-  \note{左图来自尾号 141 框架的 Range 建模窗口，右图是臂根固定的索网天线原生模型。
-    作业比较相同载荷下的孔位。软件演示先讲助手怎样操作模型、网格如何随残差细化，
-    再讲怎样把结构、传感和作动接成闭环。}
+
+{
+\setbeamercolor{background canvas}{bg=Navy}
+\begin{frame}[plain,c]
+  \centering\color{white}
+  {\large\insertinstitute\par}
+  \vspace{.65cm}
+  {\huge\bfseries\inserttitle\par}
+  \vspace{.24cm}
+  {\large\insertsubtitle\par}
+  \vspace{.9cm}
+  {\normalsize\insertauthor\qquad\insertdate\par}
+  \note{本报告以学号尾号 141 的穿梁双孔任务为例，随后展示 Range FEA 的建模助手、网格细化与振动控制。}
 \end{frame}
+}
+
+\begin{frame}{目录}
+  \centering
+  \begin{minipage}[c][.54\textheight][c]{.80\linewidth}
+    \tableofcontents[hideallsubsections]
+  \end{minipage}
+  \note{先给出两孔布置的优化模型和结果，再用框架演示助手与网格细化，最后展示压电作动与振动控制。}
+\end{frame}
+
+% 章节页只在完整报告中插入，独立编译的作业和控制章节可直接从正文开始。
+\AtBeginSection[]{
+  \begin{frame}[plain,c]
+    \label{report-part-\thesection}
+    \centering
+    \begin{minipage}{.80\linewidth}
+      {\large\color{Teal}第\zhnum{section}部分\par}
+      \vspace{.33cm}
+      {\huge\bfseries\color{Navy}\insertsectionhead\par}
+    \end{minipage}
+    \note{\insertsectionhead}
+  \end{frame}
+}
 
 \subfile{optimization}
 
@@ -80,39 +102,18 @@
 \input{innovation}
 \subfile{control}
 
-\appendix
-\begin{frame}{备查\quad 模型、原始数据与复算}
-  \small
-  \begin{tabular}{@{}p{.23\linewidth}p{.71\linewidth}@{}}
-    \toprule
-    算例 & 可复查的记录\\ \midrule
-    双孔优化 & 保存逐次试移、九组细网格排序及梁顶整条评价边的位移曲线。各组有对应的有限元模型和结果。\\[.55em]
-    Agent & 柱脚修复记录保存原文档、51 个支承节点的位移修改，以及修改前后两次独立作业的状态。\\[.55em]
-    网格细化 & 08 双孔课堂模型保存曲边几何。各轮记录含单元数、残差指标、测点位移和终止条件。\\[.55em]
-    压电控制 & 悬臂梁分别保存无控、LQR、MPC 三组时程。天线工程保存模型和通道设置，
-      时程 CSV 与 JSON 记录可按同一时间窗复算开环、闭环指标。\\
-    \bottomrule
-  \end{tabular}
-  \note{双孔作业的三张原始表为 steps.csv、finalists.csv 和 top\_edge\_curves.csv。
-    模型、截图、作业日志及控制器资料的路径列在源稿目录的 README。检查控制效果时应固定初态、扰动、测点与时间窗。}
+{
+\setbeamercolor{background canvas}{bg=Navy}
+\begin{frame}[plain,c]
+  \centering\color{white}
+  {\large\insertinstitute\par}
+  \vspace{.62cm}
+  {\huge\bfseries 感谢聆听\par}
+  \vspace{.28cm}
+  {\Large\inserttitle\par}
+  \vspace{.9cm}
+  {\normalsize\insertauthor\qquad\insertdate\par}
+  \note{欢迎就孔位优化、误差指标或压电控制算例提问。}
 \end{frame}
-
-\begin{frame}{备查\quad 题目、方法与软件资料}
-  \small
-  \textbf{计算力学实践作业}\quad 《智算机房液冷管线穿梁开孔布置》，大作业考核 2026-2，第 2--8 页。\par\medskip
-  \textbf{网格与优化}\quad
-    \href{https://gmsh.info/doc/texinfo/gmsh.html}{\textcolor{Teal}{Gmsh 手册，t4、t10}}，
-    \href{https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.qmc.Sobol.html}{\textcolor{Teal}{SciPy 的 Sobol 序列}}。
-    \href{https://doi.org/10.1137/0733054}{\textcolor{Teal}{W. Dörfler，SIAM J. Numer. Anal.，1996}}（残差标记）。\par\medskip
-  \textbf{模态截断与溢出}\quad
-    \href{https://doi.org/10.1137/0316030}{\textcolor{Teal}{M. J. Balas，Modal Control of Certain Flexible Dynamic Systems，1978}}。\par\medskip
-  \textbf{模型接口与试验软件}\quad
-    \href{https://www.comsol.com/livelink-for-matlab}{\textcolor{Teal}{COMSOL LiveLink for MATLAB}}，
-    \href{https://www.comsol.com/livelink-for-simulink}{\textcolor{Teal}{LiveLink for Simulink}}，
-    \href{https://vibrationresearch.com/software/vibrationview/}{\textcolor{Teal}{VibrationVIEW}}。\par\medskip
-  \textbf{智能建模}\quad
-    \href{https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_modeling.19.029.html}{\textcolor{Teal}{COMSOL 6.4 使用手册，Using a Chatbot}}。
-  \note{软件能力按官方资料区分。LiveLink 两个产品的接口与典型用途不同。
-    操作耗时或产品市场份额未在本报告中测量。}
-\end{frame}
+}
 \end{document}

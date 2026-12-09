@@ -64,12 +64,13 @@
 \end{column}
 \begin{column}{.42\textwidth}
   \centering
-  \includegraphics[width=\linewidth]{opt-seed-mesh.png}\par
-  \smallskip
-  {\small Range FEA 网格界面，初始布局 A 的两孔及梁顶、梁底（画布单位 m）。}
+  \includegraphics[width=\linewidth,height=.29\textheight,keepaspectratio]{context-frame.png}\par
+  {\scriptsize\color{Navy}双跨框架全景。两孔位于左跨梁内。}\par\medskip
+  \includegraphics[width=\linewidth,height=.37\textheight,keepaspectratio]{opt-seed-mesh.png}\par
+  {\scriptsize\color{Navy}初始布局 A 的孔边网格。画布坐标单位为 m。}
 \end{column}
 \end{columns}
-\note{位移 \(u_y\) 以向上为正，\(W\) 取左跨梁顶整条评价边上的最大向下位移。内层取峰值，外层选孔位。若下确界由可行孔位取得，则该孔位属于所列 \(\operatorname{arg\,min}\)。有限搜索给出的是候选中的最小值。每个孔位扣除两个圆孔后重新生成曲边六节点三角形，按照剩余材料组装 \(\mathbf K(\mathbf p)\mathbf u=\mathbf f_q(\mathbf p)+\mathbf f_g(\mathbf p)\)。机柜的物理荷载固定，按网格分配等效节点力。程序对孔间距使用 \(10^{-6}\) mm 的几何容差，并合并交换孔号后的等价布局。图为初始布局 A，两个孔心为 \((2700,3700)\) 和 \((3000,3700)\) mm。原始截图在 \texttt{artifacts/coursework-planar-canvas-20261208/} 的 \texttt{final-course-hole-mesh.png}。约束见正式复算的 \texttt{results/summary.json}。}
+\note{位移 \(u_y\) 以向上为正，\(W\) 取左跨梁顶整条评价边上的最大向下位移。内层取峰值，外层选孔位。若下确界由可行孔位取得，则该孔位属于所列 \(\operatorname{arg\,min}\)。有限搜索给出的是候选中的最小值。每个孔位扣除两个圆孔后重新生成曲边六节点三角形，按照剩余材料组装 \(\mathbf K(\mathbf p)\mathbf u=\mathbf f_q(\mathbf p)+\mathbf f_g(\mathbf p)\)。机柜的物理荷载固定，按网格分配等效节点力。程序对孔间距使用 \(10^{-6}\) mm 的几何容差，并合并交换孔号后的等价布局。上图取自 final-course-model.png 的整体建模视图。下图为初始布局 A，两个孔心为 \((2700,3700)\) 和 \((3000,3700)\) mm。原始截图在 \texttt{artifacts/coursework-planar-canvas-20261208/} 的 \texttt{final-course-hole-mesh.png}。约束见正式复算的 \texttt{results/summary.json}。}
 \end{frame}
 
 \begin{frame}{多起点直接搜索与分级网格复核}

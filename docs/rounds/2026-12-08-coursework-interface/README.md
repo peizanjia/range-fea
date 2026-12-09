@@ -77,7 +77,7 @@
 
 ## 课程展示与验收
 
-[完整课件](beamer/course-report.pdf)共 23 页。[四页双孔优化](beamer/optimization.tex)给出载荷、搜索方法与结果，随后用一页核对无孔框架的支反力。第 7–11 页配图演示 Agent 与网格细化，第 12–21 页为[结构振动与压电控制](beamer/control.tex)。各页的实景与计算记录见[配图说明](beamer/README.md)和[展示大纲](展示大纲.md)。
+[完整课件](beamer/course-report.pdf)共 26 页。目录位于第 2 页，第 3、9、15 页分别进入双孔优化、智能建模与自适应网格、结构振动与压电主动控制。[四页双孔优化](beamer/optimization.tex)与[十页振动控制](beamer/control.tex)可分别编译。各页实景和计算记录见[配图说明](beamer/README.md)与[展示大纲](展示大纲.md)。
 
 [三处柱脚修复演练](../../../artifacts/study-monitor-20261208/agent-repair/verification.json)调用真实 DeepSeek 接口，测试程序分别批准修改与复算。[控制功能演练](../../../artifacts/coursework-beamer-20261210/control/verification.json)覆盖外力 CSV 与外部控制器握手。天线 120 秒全阶作业的[时程与收据](../../../artifacts/control-workbench-20261209/full-120-final/)用于核查尾段位移及全程面形误差。[本机可携带的课件源文件包](../../../artifacts/coursework-beamer-20261210/report/course-report-source.zip)含完整 TeX 和用到的图片。
 
