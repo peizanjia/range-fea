@@ -1,0 +1,75 @@
+\chapter{分析类型与求解设置}\label{chap:study}
+
+分析设置确定求解的方程、顺序和结果量。确定物理任务后，检查材料和边界是否齐全，再设置时间或迭代参数。所选分析类型同时影响预检、可用的求解设置和成果读取方式。
+
+\section{分析任务和依赖顺序}\label{sec:tasks}
+
+从 \ui{Problem} 菜单的 \ui{Problem(s) task flow} 打开任务树。未配置分析的文档也可在 \ui{Study} 的 \ui{Analysis setup} 面板点击 \ui{Set up analysis…}。点击 \ui{Add problem type} 加入需要的物理任务，使用上下移动和层级按钮调整顺序，核对迭代次数后点 \ui{Apply tasks}。修改任务可能改变所需材料与边界，保存新配置后再运行预检。
+
+\shot[.82\linewidth]{task-flow.png}{tasks}{原生分析的任务树}{无孔框架的分析任务是单次 Stress analysis。复合分析应按依赖排列。}
+
+对于包含多个任务的模型，将生成场量的任务排在使用该量的任务前。例如结构热应力使用前序的温度场，静磁任务使用相应电流密度，污染物扩散使用前序流场。保持同一来源的几何、材料域和结果记录。重排任务后重新检查输入条件。
+
+\section{结构静力与模态}\label{sec:static-modal}
+
+\shorttitle{结构静力} 选择 \ui{Stress analysis} 并核对支承、弹性参数、截面或厚度和载荷。需要考虑重力时核对密度。求解后读取位移和应力。检查整体平衡时核对支反力合计和外载。报告局部峰值时保留位置、应力定义和网格。
+
+\shorttitle{模态} 在任务类型中加入模态分析，打开 \ui{Modal analysis setup}。设置 \ui{Modal method}、\ui{Extract modes}、\ui{Iterations} 及 \ui{Convergence value}。刚度、质量和约束共同决定频率。结果区按阶次选择频率和振型，观察同阶振型相位，记录频率单位 Hz。振型的可视化倍率和归一化随设置定义，不宜作实际载荷下的位移量使用。
+
+\shot[.51\linewidth]{modal-settings.png}{modal-settings}{模态求解方法、阶数和容差}{对无孔框架副本设置多模态提取。示例目标为 4 阶，最大 100 次模态迭代。}
+
+\section{结构瞬态}\label{sec:transient}
+
+二阶结构瞬态求解采用 \(M\ddot{u}+C\dot{u}+Ku=f(t)\) 的受支持结构设置。用文件模型工具或模型接口写入配置。用法见本节末的接口说明。保存的模型由 \file{fea-solver} 计算。传统应力面板的 \ui{Time stepping} 对应旧的一阶时间松弛。采用物理振动时程时核对已存模型的二阶结构动力学设置。
+
+\begin{table}[H]\caption{二阶结构瞬态的关键参数}\label{tab:transient}
+\begin{fields}{@{}P{0.25\linewidth}L@{}}
+\toprule
+参数 & 判读与设置 \\
+\midrule
+积分方法 & Newmark 平均加速度适合常用线性基线。广义 \(\alpha\) 可设置高频数值耗散。采用中心差分时需要满足稳定步长检查。\\
+时间步与输出间隔 & 时间步决定积分分辨率，输出间隔决定保留的采样密度。对短脉冲或高频响应做步长敏感性检查。\\
+阻尼与初始状态 & 确认阻尼模型、初始位移和速度，以及移动支承等组合是否受当前入口支持。\\
+时程与重启 & 保存运行的荷载和配置，检查最后接受步。中断恢复条件见 \sref{recovery}。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+通过文件模型工具配置时，在 \file{range-model-command} 中使用下列命令。
+\begin{quote}
+\file{analysis.structural_dynamics.configure}
+\end{quote}
+压电闭环有独立的试验设置，见 \cref{piezo}。
+\projectdoc{docs/development/playbooks/structural_dynamics.md}{二阶配置字段、适用组合和积分方法}。
+
+\section{热、电、磁、声与流动任务}\label{sec:other-physics}
+
+配置对应任务后，再在 \ui{Physics} 为适用实体添加边界条件。表中列出常用输入与核对量。不同的求解组合受分析类型、模型、材料和当前构建制约。\ui{Help}\sep\ui{Help} 中的 Theory 和 Tutorials 可进一步查阅物理量定义和联立示例。
+
+\begin{table}[H]\caption{其他分析任务的设置与读数}\label{tab:other-tasks}
+\begin{fields}{@{}P{0.16\linewidth}P{0.49\linewidth}L@{}}
+\toprule
+任务 & 主要输入及依赖 & 主要核对量 \\
+\midrule
+传热 & 导热率、瞬态热容及温度、热源、热流或简单对流。 & 温度、热通量、热平衡。\\
+流体传热 & 使用前序流场，核对入口温度、热物性及热载荷。 & 温度、流场来源、热通量。\\
+辐射换热 & 和传热组合，设置辐射边界及视因子。 & 热量交换和视因子范围。\\
+静电 & 适用电学属性、参考电位、规定电位或电荷。 & 电位、电场、适用时的电流密度和焦耳热。\\
+静磁 & 配磁性材料，核对前序电流密度及导电路径。 & 磁场与电流来源。\\
+声学 & 介质参数、声学设置、速度、阻抗或吸收边界。 & 声压、声压级、质点速度。\\
+不可压黏流 & 密度、黏度、入口速度或流量、出口压力及壁面。 & 速度、压力及进出流量。\\
+污染物扩散 & 依赖流场，设置浓度、注入率和适用的初值。 & 浓度与时程、截面分布。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+体网格重构使用对应任务树和选定尺寸场，见 \sref{mesh-quality}。上表用于设置入口与结果读数的查阅。将多种物理场组合用于同一工程时，按实际任务树逐项检查必要的输入和物理依赖。
+
+\Needspace{.48\textheight}
+\section{方程求解与监测点}\label{sec:linear-solver}
+
+\ui{Study}\sep\ui{Solver settings} 打开线性方程设置，传统入口为 \ui{Problem}\sep\ui{Setup Problem(s) matrix solver}。\ui{Conjugate Gradient} 设置迭代数、收敛值和输出频率。\ui{Generalized Minimal Residual} 还区分内层和外层迭代。对同一输入比较方案时记录实际收敛值和最后迭代数。改变容差后，可比较关键响应是否稳定。
+
+\shot[.37\linewidth]{matrix-solver.png}{matrix-solver}{CG 和 GMRES 的迭代设置}{线性方程设置。CG 与 GMRES 的参数各自生效，图中为无孔框架副本显示的配置。}
+
+在 \ui{Problem}\sep\ui{Define monitoring points} 选择结果变量和参考位置。可录入 XYZ，或从选中的节点及单元位置确定监测点。求解后从 \ui{Report}\sep\ui{Monitoring points} 或 \ui{Results}\sep\ui{More} 中读取所保存的数据。比较不同网格时优先固定物理坐标和分量。CG 的方程残差用于判断离散方程的收敛，网格敏感性通过 \sref{mesh-stop} 的同点比较核对。

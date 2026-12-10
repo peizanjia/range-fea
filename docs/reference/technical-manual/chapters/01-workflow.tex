@@ -1,0 +1,58 @@
+\chapter{工作区与通用分析流程}\label{chap:workflow}
+
+Range FEA 的主窗口依次提供 \ui{Model}、\ui{Mesh}、\ui{Physics}、\ui{Study} 和 \ui{Results}。每一阶段都从当前文档读取模型。打开多个输入或结果时，先在模型树确定当前文档，再设置属性或提交作业。
+
+\section{安装、启动与版本}\label{sec:startup}
+
+\shorttitle{启动应用} Windows 便携包完整解压后运行 \file{bin/fea.exe}。保留同包的原生求解器、依赖库和示例目录。Linux 课程构建从仓库的 \file{build/coursework-gui/fea/fea} 启动。独立天线工作台可使用随包 \file{Open-Control.cmd} 或相应 Linux 构建中的 \file{range-control}。核对启动窗口或关于对话框中的版本。
+
+\shorttitle{设置求解环境} 在 \ui{File}\sep\ui{Application settings} 检查工作路径、可写性、显示和运行选项。启动后先打开一个小型随包模型，确认画布能显示几何、\ui{Study} 能找到原生求解器，并从 \ui{Help}\sep\ui{Help} 打开帮助。提交工程练习前，将输入复制到自己的工程目录。
+
+\begin{table}[H]\caption{运行入口和相关依赖}\label{tab:dependencies}
+\begin{fields}{@{}P{0.26\linewidth}L@{}}
+\toprule
+用途 & 需要核对的环境 \\
+\midrule
+本地有限元求解 & 主程序与对应版本的 \file{fea-solver} 可启动，工程目录有写权限。\\
+二维 Gmsh 剖分 & 当前包有可用的 Gmsh 辅助程序，或系统路径中可调用 Gmsh。以剖分器选单为准。\\
+智能体 & 构建提供 \ui{Assistant}，服务端点和模型配置有效。联机操作见 \cref{assistant}。\\
+结构控制 & 压电试验、固定臂根天线或独立控制工作流各用对应后端。可用入口和模型条件见 \cref{piezo}。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\section{工作区}\label{sec:workspace}
+
+\figref{workspace} 中，顶部导航改变当前阶段，左侧模型树确定文档和实体，中部画布用于查看与选择，右侧面板显示当前对象及设置。选择具体面、线、点或体以后，再到相应阶段编辑。若看到同一模型的多个副本，用文档名和显示的修订区分输入与结果。
+
+\shot{F01.png}{workspace}{五阶段工作区}{无孔框架打开在 Model 阶段。判断设置作用范围时，联合查看左侧选中的树项、画布高亮和右侧属性。}
+
+窗口较窄时可用 \ui{Tree} 恢复左侧模型树。用 \ui{Panels} 调整面板和传统工具栏，布局发生变化时可选 \ui{Reset workspace layout}。传统菜单 \ui{File}、\ui{Geometry}、\ui{Problem}、\ui{Solution}、\ui{Report} 和 \ui{Help} 还提供阶段栏以外的操作。帮助窗口按 General、Tutorials、Theory、Actions 和 3D area 提供文档与操作索引。
+
+\section{选取、视图与单位}\label{sec:selection}
+
+从模型树按名称选择对象，或在画布切换 \ui{Select} 的点、线、面选择类型后点选。按 Ctrl 增减选区。准备赋材料、力或位移条件时，先解读所选对象的类别，再核对面板中的作用范围。裸节点或单元边建组见 \sref{regions}。选择结果视口时，核对该视口绑定的文档。
+
+用 \ui{Fit} 恢复完整模型视图，二维 XY 模型可用底部 \ui{Z} 按钮正视。开启底部 \ui{Mesh} 可见单元边线。放大孔边、柱脚和尖角后，核对选区及局部网格。视图朝向、模型坐标和结果的位移分量各有独立含义。
+
+本手册的二维模型坐标以 m 输入。200 mm 应录为 0.200 m，30 GPa 应录为 \(3.0\times10^{10}\ \mathrm{Pa}\)。读图时保留软件色标给出的单位，报告使用换算后的单位时应标明。单位及结果符号见附录~\ref{chap:files}。
+
+\section{一次分析如何流转}\label{sec:workflow}
+
+用无孔双跨框架建立通用流程。新建模型时从几何定义开始。已有 \file{00-baseline-frame.rbm} 的读者可打开其副本，从输入核对开始。该例为平面应力静力分析，梁和三根柱连成一个材料域，三处柱脚受约束，四段梁顶承受载荷。
+
+\begin{table}[H]\caption{五阶段的输入、操作和完成判据}\label{tab:workflow}
+\begin{fields}{@{}P{0.13\linewidth}P{0.40\linewidth}L@{}}
+\toprule
+阶段 & 主要工作 & 进入下一阶段前核对 \\
+\midrule
+Model & 新建或导入几何，明确实体组。\cref{model}。 & 单位一致，轮廓闭合，柱脚与受载区间能选中。\\
+Mesh & 选择剖分器、单元族和尺寸。\cref{mesh}。 & 无孔基准采用 617 个 TRI2 面单元，受载边分组完整。\\
+Physics & 赋材料、厚度，设置位移、力和重力。\cref{physics}。 & 柱脚约束有效，四段机柜力合计 \(-840\) N。\\
+Study & 设置分析任务，预检并提交。\cref{study}、\cref{jobs}。 & 求解作业到达 \ui{Succeeded}，记录作业号。\\
+Results & 查看位移、结果身份和静力平衡。\cref{results}。 & 最大位移模量约 0.9493 mm，竖向反力合计约 \(+1203\) N。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+同一个设计的不同网格、载荷或控制条件分别保存输入。记录改过的参数，并将比较使用的作业号与结果保持对应。使用该框架从空白建模时可查 \sref{sketch} 的轮廓输入与 \sref{loads} 的载荷换算。

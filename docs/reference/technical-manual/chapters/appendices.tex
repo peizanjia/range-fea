@@ -1,0 +1,143 @@
+\chapter{单位、文件与扩展}\label{chap:files}
+
+\section{量纲与常用术语}\label{sec:units}
+
+建模输入以字段标注为准。画布坐标、网格参数、材料表和结果可以各有单位。粘贴数据前先换算，在报告中保留单位、坐标分量和时刻。
+
+\begin{table}[H]\caption{常用输入和读数的单位}\label{tab:units}
+\begin{fields}{@{}P{0.31\linewidth}L@{}}
+\toprule
+量 & 输入、检查与报告 \\
+\midrule
+长度、位移、截面与体积 & m、\(\mathrm{m^2}\)、\(\mathrm{m^3}\)。\(0.001\ \mathrm{m}=1\ \mathrm{mm}\)。\\
+力、应力和密度 & 力为 N。应力、弹性模量为 Pa，\(1\ \mathrm{MPa}=10^6\ \mathrm{Pa}\)。密度为 \(\mathrm{kg/m^3}\)。\\
+加速度、时间与频率 & \(\mathrm{m/s^2}\)、s、Hz。比较瞬态时注明采样间隔及起止时刻。\\
+电压、应变和面形误差 & 电压为 V。应变无量纲，可报告为微应变。面形误差是长度，可报告为 \(\mu\)m。\\
+符号和显示 & \(U_Y\)、\(U_Z\) 是带符号的坐标分量。\(\lVert\mathbf u\rVert\) 为位移模量。变形倍率用于显示。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\shorttitle{实体组和物理编号} 实体组把承担共同条件的节点、边、面或体组织起来。物理编号用于指明节点、单元或组。重划网格后跨模型对照时要保留物理坐标及由旧网格到新网格的映射依据。
+
+\shorttitle{文档修订和冻结输入} 修订记录工作文档的状态变化。冻结输入提供某次求解所用的确切版本。已接受记录是求解器完成该步并提交输出的结果。用作业号将它们与日志、收据和导出文件联系起来。
+
+\section{文件格式与项目归档}\label{sec:formats}
+
+\begin{table}[H]\caption{文件格式和用途}\label{tab:formats}
+\begin{fields}{@{}P{0.29\linewidth}L@{}}
+\toprule
+格式或产物 & 使用及归档要求 \\
+\midrule
+\file{.rbm} / \file{.ram} & 原生二进制 / 文本模型。保留输入和结果链接目标。曲边元数据需要可读该格式的构建。\\
+\file{.ras} / 项目工作区 & 会话保留打开的文档集合，项目记录文档身份、修订、作业和快照。归档时连同引用数据一起保存。\\
+STL、RAW、旧 Range 网格 & 用于支持的几何或网格交换。旧网格可见 \file{.tmsh} / \file{.bmsh}。导入后检查单位、面法向和组。\\
+\file{.rcontrol} / 控制配置 & 保存可重开的控制工程，包含试验需要的模型和配置。核对内嵌或引用的载荷、测量通道。\\
+CSV / JSON 收据 & CSV 保存时程或读数。收据保存来源、运行设置和统计。在文件旁注明通道、方向和窗口。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\section{命令行与扩展入口}\label{sec:interfaces}
+
+从可写的练习模型副本运行本机原生求解器，例如
+\begin{quote}
+\file{fea-solver --file=practice.rbm --log-file=study.log}
+\end{quote}
+运行前保存初始模型，必要时使用 \file{--nthreads=N} 指定线程数。完成后核对日志、保存结果和原输入路径是否更新为链接。静力弧长延拓与二阶动力学等功能有独立支持范围及配置接口。
+\projectdoc{docs/reference/NATIVE_MODEL_OPERATIONS.md}{原生模型与命令行操作}。
+
+需要调用接口时，根据目标选择文件模型 \file{range-model-command}、项目内的原生文档接口或独立 Workflow SDK。批量参数研究、扩展激活和会话管理各有自己的文档入口。使用 \ui{Panels}\sep\ui{Extensions} 时查看扩展版本、可用性和预览结果。适用的云会话通过 \ui{Cloud session manager} 管理。
+\projectdoc{docs/reference/NATIVE_DOCUMENT_SDK.md}{原生文档 SDK}。
+\projectdoc{docs/reference/WORKFLOW_SDK.md}{Workflow SDK}。
+\projectdoc{docs/reference/TASK_PLANS.md}{任务计划与参数研究}。
+
+\chapter{适用范围与排错}\label{chap:troubleshooting}
+
+\section{版本和后端适用性}\label{sec:limits}
+
+以安装包版本、当前分析任务、模型的单元及实际预检共同确定功能范围。本手册的课堂无孔框架、指定平面自适应、联机智能体修复、原生压电悬臂、固定臂根天线均有 Linux 专项运行记录。构建选项和依赖可能影响路径及可用控件。Windows 便携包的本机启动与可选功能以实际包验证。
+\projectdoc{docs/rounds/2026-12-08-coursework-interface/WINDOWS.md}{Windows 构建和部署说明}。
+
+\begin{table}[H]\caption{可选功能的前置条件与查询位置}\label{tab:capability}
+\begin{fields}{@{}P{0.26\linewidth}L@{}}
+\toprule
+功能 & 首先确认 \\
+\midrule
+二维 Gmsh 及曲边 & 安装环境可调用对应剖分器。完整圆孔的保存模型需与构建格式兼容。\sref{planar-mesh}。\\
+局部自适应加密 & 当前平面静力、材料、单元、定厚度和载荷满足窗口检查。\sref{adaptivity}。\\
+原生作业中断恢复 & 作业类型受支持并有身份匹配的已接受检查点。\sref{recovery}。\\
+联机 Assistant & 产品构建启用该入口，端点可用，当前操作可预览和审阅。\sref{agent-setup}。\\
+压电和天线 & 用与后端和示例相符的器件、单元及拓扑。天线工作台还需要专用参照模型。\sref{piezo-device}、\sref{antenna}。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\section{按可见症状排查}\label{sec:symptoms}
+
+\begin{table}[H]\caption{常见症状、首要检查和处理入口}\label{tab:trouble}
+\begin{fields}{@{}P{0.27\linewidth}L@{}}
+\toprule
+现象 & 检查与处理 \\
+\midrule
+导入后尺寸错误或只有表面 & 核对长度单位、实体组和面法向。检查围合后再生成体网格。\sref{geometry3d}、\sref{tetra}。\\
+属性似乎没有发生变化 & 重新选中实际实体，核对属性面板、范围、单位和当前文档修订。\sref{regions}、\sref{materials}。\\
+预检阻止求解 & 检查任务树、未赋材料的实体、必需条件和写入路径。\sref{tasks}、\sref{preflight}。\\
+达到迭代上限、残差异常 & 查看失败作业、支承和载荷。符合条件时审阅 Assistant 诊断。\sref{diagnostics}、\sref{agent-repair}。\\
+无法找到本次云图 & 从作业记录核对结果的文档、修订、通道和记录。\sref{contours}、\sref{result-check}。\\
+网格已停止但目标仍偏高 & 查停止原因和已求解轮数。打开最近结果，评估监测点随网格的变化。\sref{mesh-stop}。\\
+闭环曲线或幅值无法对照 & 核对通道、符号、单位、采样时间、初值与电压限幅。\sref{piezo-compare}。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\chapter{主题与案例索引}\label{chap:index}
+
+\section{中英文界面索引}\label{sec:command-index}
+
+按所见的英文菜单或要完成的任务查询。表中编号可跳到正文。
+
+\begin{table}[H]\caption{常用界面主题的两种检索词}\label{tab:index}
+\begin{fields}{@{}P{0.32\linewidth}L r@{}}
+\toprule
+中文主题 & 英文入口或控件 & 节 \\
+\midrule
+项目、版本和输入快照 & File / Project / Freeze selected document snapshot & \ref{sec:files}\\
+二维草图与布尔开孔 & Model / 2D sketch / Subtract & \ref{sec:sketch}\\
+创建可施加条件的组 & Create point region / Create edge region & \ref{sec:regions}\\
+生成二维和体网格 & Generate 2D mesh / Generate tetrahedra & \ref{sec:planar-mesh}, \ref{sec:tetra}\\
+局部标记、预算停止 & Adaptive refinement / Open latest result & \ref{sec:adaptivity}, \ref{sec:mesh-stop}\\
+材料、几何属性与约束 & Materials / Geometry / Boundary conditions & \ref{sec:materials}--\ref{sec:supports}\\
+线单元力与自重 & Force / Environment & \ref{sec:loads}\\
+分析任务和求解容差 & Analysis setup / Solver settings & \ref{sec:tasks}, \ref{sec:linear-solver}\\
+预检和监视器 & Check and solve / Job monitor & \ref{sec:preflight}, \ref{sec:jobs}\\
+作业恢复和失败诊断 & Document FE output / Residual diagnostics & \ref{sec:recovery}, \ref{sec:diagnostics}\\
+云图、探针和动画 & Contours / Native job results / Animation & \ref{sec:contours}, \ref{sec:probes}\\
+结果身份与交付 & Reliability / Export / Create report & \ref{sec:result-check}, \ref{sec:export}\\
+智能体建模和修复 & Assistant / Repair with Assistant & \ref{sec:agent-build}, \ref{sec:agent-repair}\\
+压电配置及闭环比较 & Edit experiment / Control comparison & \ref{sec:piezo-device}, \ref{sec:piezo-compare}\\
+天线、在线探针与时程 & Control workbench / Scope / Export traces & \ref{sec:antenna}\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\section{随包课程练习}\label{sec:case-index}
+
+\begin{table}[H]\caption{五项课程练习与正文入口}\label{tab:cases}
+\begin{fields}{@{}P{0.24\linewidth}P{0.39\linewidth}L@{}}
+\toprule
+练习 & 输入 & 对应操作和核对 \\
+\midrule
+无孔框架静力 & \file{00-baseline-frame.rbm} & \sref{workflow}、\sref{result-check}。求解与静力平衡。\\
+智能体诊断与修复 & \file{frame-repair-practice.rbm}。L 形支架另从空文档建模。 & \cref{assistant}。审批、复算与同一点位移比较。\\
+双孔框架局部加密 & \file{08-gmsh-adaptive-seed-A.rbm} & \sref{adaptivity}、\sref{mesh-stop}。单元、指标和同点位移。\\
+压电悬臂闭环 & \file{cantilever-none.rbm}、\file{cantilever-LQR.rbm}、\file{cantilever-MPC.rbm} & \sref{piezo-device} 至 \sref{piezo-compare}。同窗位移与实际电压。\\
+固定臂根天线 & \file{antenna.rbm}、\file{antenna-ringdown.rcontrol} & \sref{antenna}。在线探针、尾段响应与导出。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+练习的输入、参考值和图文步骤见
+\projectdoc{docs/rounds/2026-12-10-user-manual/COURSE_ATTACHMENT.md}{课程算例教程}、
+\projectdoc{src/fea/examples/coursework-141/README.md}{框架与压电示例说明}和
+\projectdoc{src/fea/examples/antenna-control/README.md}{天线控制示例说明}。

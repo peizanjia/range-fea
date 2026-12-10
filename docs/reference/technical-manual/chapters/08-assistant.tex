@@ -1,0 +1,71 @@
+\chapter{使用智能体辅助分析}\label{chap:assistant}
+
+Assistant 可根据任务内容读取模型、诊断作业或提出可执行的模型变更。需要确认操作时，面板先给出预览。本章采用逐项人工确认的方式，分别核对计划、实际状态与求解结果。
+
+\section{连接与任务范围}\label{sec:agent-setup}
+
+在 \ui{File}\sep\ui{Application settings}\sep\ui{Agent} 配置已部署的端点、模型与凭据，再打开 \ui{Assistant}。发出任务前确认当前文档、选择的对象和变更权限。练习中保持 \ui{Allow automatic changes} 未勾选。有时可从智能体动作菜单选择 \ui{Check and solve locally…}，使用相同的本地原生预检。端点、权限和可用工具取决于当前构建。
+
+输入任务宜同时陈述目标、物理假设、单位及允许的修改。例如，指定仅对当前选中模型的柱脚点组设置 XYZ 零位移，并先显示改动预览。运行活动中可查看提议、读取或核对动作，结果核验采用实际作业号与已回读的字段。关闭面板或停止会话后，到 \ui{Study}\sep\ui{Jobs} 检查已经提交的作业。
+
+\section{从工程描述建立平面模型}\label{sec:agent-build}
+
+空项目中打开 \ui{Assistant}，在任务中列出轮廓、面内假设、厚度、材料参数、支承、载荷位置、力方向和目标网格。下列 L 形支架示例使用平面应力，并将结果核对点设在远离加载顶点的位置。
+
+\begin{table}[H]\caption{L 形支架的建模和核对输入}\label{tab:linputs}
+\begin{fields}{@{}P{0.22\linewidth}L@{}}
+\toprule
+类别 & 本例输入 \\
+\midrule
+轮廓与厚度 & 按顺序连结 \((0,0)\)、\((40,0)\)、\((40,80)\)、\((120,80)\)、\((120,120)\)、\((0,120)\)，坐标为 mm，闭合。厚 5 mm。\\
+材料 & \(E=210\) GPa，\(\nu=0.3\)，\(\rho=7850\ \mathrm{kg/m^3}\)。\\
+边界和载荷 & 固定底边，在 \((120,120)\) mm 顶点施加向下集中力 1000 N。\\
+基准网格与核对点 & TRI1，目标边长 15 mm。指定查看 von Mises 应力和 \((120,80)\) mm 处位移模量。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+批准建模和求解前，检查预览中轮廓的单位、厚度、材料和支承。计算后先读回作业状态和结果。如果需研究凹角的局部网格，给出细化中心 \((40,80)\) mm，要求保留其他条件、先预览再复算。复算前检查半径以及拟生成的独立文档。精确读数见 \sref{agent-compare}。
+
+\section{诊断、审阅和批准修复}\label{sec:agent-repair}
+
+具备修复入口的失败作业，可从监视器的 \ui{Repair with Assistant} 发起诊断。核对草稿里的作业号、文档、失败日志和当前需要修正的模型条件。练习用 \file{frame-repair-practice.rbm} 将 51 个柱脚节点编成 \ui{Clamped feet (y = 0)} 点组，初始缺少题设的三向固定。
+
+\begin{enumerate}
+\item 打开练习副本并运行静力。失败后在 \ui{Job monitor} 点 \ui{Repair with Assistant}。如果询问支承方式，本例选择 \ui{Fix X, Y, and Z (full clamp)}。
+\item 在 \ui{Review proposed change} 核对文档、点组和 XYZ 零位移，单位为 m。若卡片将分量显示为 \ui{Structured data}，回到本次对话核对明确的作用对象和各分量值。
+\item 点击第一张卡片的 \ui{Apply}，接受边界条件变更。回到 \ui{Physics}\sep\ui{Boundary conditions}，重新选中柱脚组，确认三个零位移分量。
+\item 在单独的复算预览中核对修改后的文档、当前警告和作业范围，点击第二张卡片的 \ui{Apply}。到 \ui{Study}\sep\ui{Jobs} 核对新作业的终态和结果。
+\end{enumerate}
+
+\shot[.73\linewidth]{A02.png}{repair-ask}{柱脚约束的诊断与支承选择}{智能体读取失败作业和支承条件后提示确认支承形式。柱脚点组与本次问题关联。}
+
+\shot[.86\linewidth]{A03.png}{repair-preview}{位移边界条件的修改预览}{第一张操作卡用于审阅修改。分量采用结构化摘要时，在对话核对计划，再到物理设置复查结果。}
+
+\shot{A03-rerun.png}{repair-rerun}{已施加约束后的复算确认}{三处柱脚已出现固支符号。新的求解请求由单独的操作卡确认。}
+
+若端点返回 \ui{Request failed} 或工具请求格式错误，先查模型状态及已有作业，再用同一对话重述目标。描述为“仅给当前模型的 Clamped feet 点组设置 X、Y、Z 三个零位移，单位 m，先显示修改预览”。本例预检同时提示缺热膨胀系数，CG 失败从作业日志及实际缺失的支承定位。
+
+\section{比较修复或细化前后的结果}\label{sec:agent-compare}
+
+\begin{table}[H]\caption{柱脚修复前后的作业记录}\label{tab:repair}
+\begin{fields}{@{}P{0.24\linewidth}L L@{}}
+\toprule
+核对项 & 原作业 & 复算作业 \\
+\midrule
+作业号 & 2026121011200001 & 2026121011230001\\
+输入修订和状态 & 修订 2，Failed，退出码 1 & 修订 3，Succeeded，退出码 0\\
+求解未知数 & 65\,726 & 65\,624\\
+结果或终态信息 & CG 残差约 \(1.53\times10^9\)，门限约 \(6.82\times10^{-8}\) & 最大位移模量 0.786336 mm，最大 von Mises 应力 5.211 MPa\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\tabref{repair} 核对了修复后作业确实使用新修订，结果与原失败作业保持各自身份。记录改动的约束范围和新作业结果。作为另一类比较，L 形支架两次成功作业保持外载与支承相同，在 \((120,80)\) mm 处的位移模量由 0.18131 mm 变为 0.19799 mm，网格由 90 增至 218 个 TRI1。局部细化半径约 40.19 mm。内角或集中力附近的应力峰值应随网格和取值位置一并报告。
+
+\shot[.90\linewidth]{A04.png}{repair-result}{批准复算后的框架位移场}{框架柱脚修复后的成功结果。核对云图的量名、单位和其所属作业。}
+
+\shotpair{A05.png}{A06.png}{agent-l}{L 形支架的两次原生计算}{左图为粗网格，右图为局部细化后结果。比较时使用同一物理点。独立视口对输入的关联提示可在作业记录中进一步核对。}
+
+\projectdoc{docs/reference/AGENT_OPERATIONS.md}{智能体操作、工具与任务范围}。
+\projectdoc{docs/rounds/2026-12-10-agent-planar-study/README.md}{L 形支架两轮验收及参考网格}。

@@ -1,0 +1,199 @@
+\documentclass[UTF8,zihao=-4,fontset=none,openany,oneside]{ctexbook}
+\usepackage[a4paper,left=22mm,right=22mm,top=22mm,bottom=21mm,headheight=15pt,headsep=6mm,footskip=10mm]{geometry}
+\usepackage{fontspec}
+\setmainfont{TeX Gyre Termes}
+\setsansfont{TeX Gyre Heros}
+\setmonofont{DejaVu Sans Mono}[Scale=0.84]
+\setCJKmainfont{Noto Serif CJK SC}
+\setCJKsansfont{Noto Sans CJK SC}
+\setCJKmonofont{Noto Sans Mono CJK SC}
+
+\usepackage{graphicx,xcolor,booktabs,tabularx,array,amsmath}
+\usepackage{unicode-math}
+\setmathfont{TeX Gyre Termes Math}
+\usepackage{caption,enumitem,fancyhdr,tocloft,float,needspace}
+\usepackage[unicode,bookmarksnumbered,pdfborder={0 0 0},colorlinks=true,linkcolor=LinkBlue,urlcolor=LinkBlue]{hyperref}
+\usepackage{bookmark}
+
+\definecolor{LinkBlue}{HTML}{284E65}
+\definecolor{RuleGrey}{HTML}{62696E}
+\hypersetup{
+  pdftitle={Range FEA 技术使用手册},
+  pdfauthor={Range FEA},
+  pdfsubject={Range FEA 1.3.0 的建模、求解、结果核验和结构控制},
+  pdfkeywords={Range FEA, finite element analysis, 有限元, 用户手册},
+  pdfdisplaydoctitle=true
+}
+\ctexset{
+  contentsname={目录},
+  listfigurename={插图清单},
+  listtablename={表格清单},
+  figurename={图},
+  tablename={表},
+  chapter={name={,},number=\arabic{chapter},aftername=\quad,format=\raggedright\sffamily\bfseries\zihao{2},beforeskip=0pt,afterskip=16pt},
+  section={format=\raggedright\sffamily\bfseries\zihao{4},beforeskip=14pt,afterskip=5pt},
+  subsection={format=\raggedright\sffamily\bfseries\normalsize,beforeskip=10pt,afterskip=3pt},
+  appendix={name={附录\space,},number=\Alph{chapter}}
+}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{1}
+\renewcommand{\thefigure}{\thechapter-\arabic{figure}}
+\renewcommand{\thetable}{\thechapter-\arabic{table}}
+\renewcommand{\chaptermark}[1]{\markboth{\thechapter\quad #1}{}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt plus 1pt minus 1pt}
+\setlength{\emergencystretch}{1.6em}
+\setlength{\textfloatsep}{12pt plus 3pt minus 2pt}
+\setlength{\intextsep}{10pt plus 2pt minus 2pt}
+\setlength{\floatsep}{10pt plus 2pt minus 2pt}
+\renewcommand{\topfraction}{0.88}
+\renewcommand{\bottomfraction}{0.78}
+\renewcommand{\textfraction}{0.12}
+\renewcommand{\floatpagefraction}{0.69}
+\setcounter{topnumber}{3}
+\setcounter{bottomnumber}{2}
+\setcounter{totalnumber}{5}
+\setlist{topsep=3pt,itemsep=2pt,parsep=1pt,leftmargin=2em}
+\captionsetup{font=small,labelfont={bf,sf},labelsep=quad,justification=raggedright,singlelinecheck=false,skip=4pt}
+\captionsetup[table]{position=above}
+\renewcommand{\arraystretch}{1.18}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\renewcommand{\cfttoctitlefont}{\sffamily\bfseries\zihao{2}}
+\renewcommand{\cftloftitlefont}{\sffamily\bfseries\zihao{2}}
+\renewcommand{\cftlottitlefont}{\sffamily\bfseries\zihao{2}}
+\setlength{\cftbeforetoctitleskip}{0pt}
+\setlength{\cftbeforeloftitleskip}{0pt}
+\setlength{\cftbeforelottitleskip}{0pt}
+\setlength{\cftaftertoctitleskip}{14pt}
+\setlength{\cftafterloftitleskip}{15pt}
+\setlength{\cftafterlottitleskip}{15pt}
+\setlength{\cftbeforechapskip}{6pt}
+\setlength{\cftbeforesecskip}{1pt}
+\setlength{\cftbeforefigskip}{2.5pt}
+\setlength{\cftbeforetabskip}{2.5pt}
+\setlength{\cftchapnumwidth}{2.6em}
+\setlength{\cftsecindent}{2.6em}
+\setlength{\cftsecnumwidth}{3em}
+\setlength{\cftfignumwidth}{3.35em}
+\setlength{\cfttabnumwidth}{3.35em}
+\setlength{\cftfigindent}{0pt}
+\setlength{\cfttabindent}{0pt}
+\renewcommand{\cftchapfont}{\sffamily\bfseries}
+\renewcommand{\cftchapleader}{\cftdotfill{4.5}}
+
+\fancypagestyle{manual}{
+  \fancyhf{}
+  \fancyhead[L]{\sffamily\footnotesize Range FEA 技术使用手册}
+  \fancyhead[R]{\sffamily\footnotesize\nouppercase{\leftmark}}
+  \fancyfoot[R]{\sffamily\small\thepage}
+  \renewcommand{\headrulewidth}{0.35pt}
+  \renewcommand{\footrulewidth}{0pt}
+}
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \fancyfoot[R]{\sffamily\small\thepage}
+  \renewcommand{\headrulewidth}{0pt}
+  \renewcommand{\footrulewidth}{0pt}
+}
+\pagestyle{manual}
+
+\newcommand{\ui}[1]{\textsf{#1}}
+\newcommand{\sep}{\hspace{0.26em}\texorpdfstring{\(\rightarrow\)}{>}\hspace{0.26em}}
+\newcommand{\file}[1]{\nolinkurl{#1}}
+\newcommand{\figref}[1]{图~\ref{fig:#1}}
+\newcommand{\tabref}[1]{表~\ref{tab:#1}}
+\newcommand{\sref}[1]{第~\ref{sec:#1}~节}
+\newcommand{\cref}[1]{第~\ref{chap:#1}~章}
+\newcommand{\projectdoc}[2]{%
+  \href{https://github.com/peizanjia/range-fea/blob/codex/coursework-gui/#1}{#2}}
+\newcommand{\shorttitle}[1]{\smallskip\noindent\textbf{#1}\enspace}
+\newenvironment{fields}[1]{%
+  \small\setlength{\tabcolsep}{6pt}%
+  \tabularx{\linewidth}{#1}%
+}{\endtabularx}
+\graphicspath{{figures/}{../../rounds/2026-12-10-user-manual/figures/}{../../rounds/2026-12-08-coursework-interface/beamer/figures/}}
+% Arguments: optional width, image file, cross-reference id, title in the list, full caption.
+\newcommand{\shot}[5][\linewidth]{%
+  \begin{figure}[H]
+    \centering\includegraphics[width=#1,height=0.43\textheight,keepaspectratio]{#2}%
+    \caption[#4]{#5}\label{fig:#3}
+  \end{figure}%
+}
+% Two adjacent views from the same workflow, read left to right.
+\newcommand{\shotpair}[5]{%
+  \begin{figure}[H]
+    \centering
+    \begin{minipage}[c]{0.488\linewidth}\centering\includegraphics[width=\linewidth,height=0.32\textheight,keepaspectratio]{#1}\end{minipage}\hfill
+    \begin{minipage}[c]{0.488\linewidth}\centering\includegraphics[width=\linewidth,height=0.32\textheight,keepaspectratio]{#2}\end{minipage}
+    \caption[#4]{#5}\label{fig:#3}
+  \end{figure}%
+}
+
+\begin{document}
+\hypersetup{pageanchor=false}
+\begin{titlepage}
+  \sffamily
+  \vspace*{24mm}
+  {\large Range FEA \quad / \quad 软件文档\par}
+  \vspace{9mm}
+  \rule{\linewidth}{0.65pt}\par
+  \vspace{12mm}
+  {\fontsize{41}{46}\selectfont\bfseries Range FEA\par}
+  \vspace{3mm}
+  {\fontsize{32}{40}\selectfont\bfseries 技术使用手册\par}
+  \vspace{3mm}
+  {\large Technical User's Guide\par}
+  \vspace{16mm}
+  {\normalsize 建模、有限元分析、结果核验与结构控制\par}
+  \vfill
+  \noindent\includegraphics[width=\linewidth,height=64mm,keepaspectratio]{cover-frame.png}\par
+  \vfill
+  \rule{\linewidth}{0.45pt}\par
+  \vspace{5mm}
+  {\normalsize 软件版本 1.3.0\quad 课程版第一版\par}
+  {\normalsize 2026 年 12 月 10 日\par}
+  \vspace{8mm}
+\end{titlepage}
+\frontmatter
+\hypersetup{pageanchor=true}
+\clearpage
+\markboth{目录}{目录}
+\pdfbookmark[0]{目录}{front-toc}
+\tableofcontents
+\clearpage
+\markboth{插图清单}{插图清单}
+\phantomsection\addcontentsline{toc}{chapter}{插图清单}
+{\linespread{1}\fontsize{10.8}{14}\selectfont\setlength{\parskip}{0pt}\setlength{\cftbeforefigskip}{0.75pt}\listoffigures}
+\clearpage
+\markboth{表格清单}{表格清单}
+\phantomsection\addcontentsline{toc}{chapter}{表格清单}
+{\small\setlength{\parskip}{0pt}\setlength{\cftbeforetabskip}{2pt}\listoftables}
+
+\chapter{前言}
+\markboth{前言}{前言}
+
+本手册说明如何在 Range FEA 中构建或导入有限元模型、定义物理条件、求解、核验及导出结果。读者应具备基本的有限元、工程单位和边界条件知识。操作从软件中的功能入口开始，各章均可单独查阅。\cref{workflow} 给出通用分析流程。需要连续练习时，从附录~\ref{chap:index} 查找算例及对应操作。
+
+界面名称沿用英文显示。带箭头的路径表示工作区、面板与控件的先后层级。文件名和命令以等宽字标出。有限元量使用字段所示单位，示例主要使用 SI，图表可能将位移换算为 mm、时间换算为 ms。读取不同作业的量时，先核对符号、分量、参考坐标系和统计窗口。
+
+本版以 Range FEA 1.3.0 的课程构建为对象。插图取自 Linux 桌面环境的 Range FEA 实际操作，包含已完成算例、补拍的设置与结果窗口。个别图为同系列课程构建的功能演示，图注注明其所用模型或用途。Windows 路径、可选剖分器、联网智能体和结构控制后端以已安装构建与本机配置为准。算例数值只对应表中所列输入和计算口径。
+
+封面图取自无孔双跨框架原生静力作业的位移结果。章节编号、前置目录和独立图表清单参照 NASA 工程手册的编排方式。功能章节的写法参考 Ansys Mechanical 用户指南，按适用条件、关键设置、操作和读数组织。
+\href{https://www.nasa.gov/wp-content/uploads/2018/09/nasa_systems_engineering_handbook_0.pdf}{NASA Systems Engineering Handbook，SP-2016-6105 Rev2}。
+\href{https://ansyshelp.ansys.com/public/Views/Secured/corp/v261/en/wb_sim/ds_Home.html}{Ansys Mechanical User's Guide，2026 R1}。
+
+\mainmatter
+\input{chapters/01-workflow}
+\input{chapters/02-model}
+\input{chapters/03-mesh}
+\input{chapters/04-physics}
+\input{chapters/05-study}
+\input{chapters/06-jobs}
+\input{chapters/07-results}
+\input{chapters/08-assistant}
+\input{chapters/09-piezo}
+\appendix
+\input{chapters/appendices}
+\end{document}

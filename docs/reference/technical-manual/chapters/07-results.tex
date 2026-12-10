@@ -1,0 +1,67 @@
+\chapter{结果显示、核验与导出}\label{chap:results}
+
+先确定结果文件对应的模型、工况和求解时刻，再选择变量或分量。工况比较须统一物理坐标、单位和统计规则。对于需要交付的数值，保存与原生作业对应的读数依据。
+
+\section{云图与变形}\label{sec:contours}
+
+在 \ui{Results}\sep\ui{Contours} 选择结果变量。一般结构结果可查看位移和 von Mises 应力。选择位移向量场时，默认云图给出模量 \(\lVert\mathbf u\rVert\)。若需要带符号的 \(U_Y\) 或 \(U_Z\)，选择分量或用探针读取。比较两幅云图时保持相同量名、单位、坐标方向和颜色范围。
+
+\shot{F08.png}{contour}{无孔框架的位移模量云图}{作业 2026121011190001 的静力位移结果。软件以 m 显示最大模量 0.000949283 m，换算为 0.949283 mm。}
+
+勾选 \ui{Displacement} 显示变形外形，使用 \ui{Deformation scale} 或 \ui{Fit deformation to model} 调整显示。记录倍率以及是否叠加未变形轮廓。变形倍率作用于显示位置，读数以求解结果和色标的单位为准。比较应力时说明采用的应力定义和取值位置。
+
+\section{探针、曲线与动画}\label{sec:probes}
+
+在 \ui{Results}\sep\ui{More}\sep\ui{Native job results} 选择作业、已接受的记录和通道。可用的 \ui{Probe displacement} 按物理节点 ID 读取位移和分量。支持的静力结果可用 \ui{Probe stress} 从物理单元读取应力。网格变化后节点编号可能改变，跨网格比较使用相同物理坐标或受支持的插值。需要复核当前画面时，用 \ui{Hold snapshot} 固定记录，再用 \ui{Resume display} 继续。
+
+\ui{Results}\sep\ui{Curves} 或监测点入口适合读取随时间变化的通道，选择记录、单位和时间范围后可导出 CSV。只有一个静力结果时，\ui{Results}\sep\ui{Animation}\sep\ui{Play deformation} 在显示相位之间循环查看该位移场。模态动画按选定的频率与振型显示相位变化。瞬态动画按已保存的物理时间记录播放。在报告中区分动画显示速率、振型频率和求解时间步。
+
+\shot{static-animation.png}{animation}{单个静力场的变形播放}{静力结果的变形循环。底部显示相位与显示倍率，右侧为播放设置。实际位移由同一个求解记录给出。}
+
+\shot{modal-shape.png}{modal-shape}{模态振型、频率与显示相位}{无孔框架副本的第一阶振型。作业 2026121022430001 显示固有频率约 10.0426 Hz，画布形状随相位变化，轮廓幅值为显示用。}
+
+\section{结果来源与工程核验}\label{sec:result-check}
+
+进入 \ui{Results}\sep\ui{Reliability}，检查当前显示的结果属于哪个作业及输入。对已登记的原生结果，结合可用的结果身份、具体记录和日志。另行打开的模型可能能显示场，却缺少可比对的输入身份。此时通过 \ui{Study}\sep\ui{Jobs} 找回作业及结果文件。
+
+\shot{F09.png}{results-id}{结果身份的界面核验}{查看无孔框架结果的关联作业。身份记录用于将当前结果与输入、作业联系起来。支座合力另从该作业的场和外载数据核算。}
+
+\begin{table}[H]\caption{无孔框架静力结果的核验量}\label{tab:frame-balance}
+\begin{fields}{@{}P{0.38\linewidth}L@{}}
+\toprule
+核对量 & 本例读数与定义 \\
+\midrule
+作业和输入 & 原生作业 2026121011190001，课程无孔框架，617 个 TRI2 面单元。\\
+最大位移模量 & 0.949283 mm，取整个模型的位移向量模量。\\
+机柜荷载与自重 & \(F_Y=-840\) N，离散框架自重 \(W_Y=-363\) N。\\
+竖向支座反力合计 & \(R_Y=+1203\) N，从同一作业支座的内部节点力扣除该处所分配的外载后求和。\\
+整体平衡 & \(R_Y+F_Y+W_Y\approx 0\)。受约束的分量及实际方向另行核对。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\shorttitle{核验顺序} 先检查结果身份和退出状态，再按工况做量纲、边界和反力检查。网格敏感性看同点的连续变化。动力学结果另核对保存的时刻、时间步和激励。对于只提供归一化指标或参考图的结果，注明证据来自哪个记录和哪个视图。
+
+\section{派生视图和交付}\label{sec:export}
+
+使用 \ui{Results}\sep\ui{More}\sep\ui{Create cut} 或 \ui{Create iso} 从适用结果生成截面与等值对象。设置截面位置、方向及对应量，保留其源文档与记录。根据报告目的选择下列产物。
+
+\begin{table}[H]\caption{结果交付的常用入口}\label{tab:exports}
+\begin{fields}{@{}P{0.23\linewidth}L@{}}
+\toprule
+产物 & 入口与保留的信息 \\
+\midrule
+视口图 & \ui{Results}\sep\ui{Export}\sep\ui{Save viewport image…}。保留变量、单位、色标、变形倍率和时刻。\\
+曲线和 CSV & 从 \ui{Curves}、监测点、原生接受记录或闭环比较导出。核对列名、单位与样本范围。\\
+报告 & 用 \ui{Create report} 选择 HTML、Markdown、OpenDocument 或 PDF，检查实际文件路径。\\
+研究包 & \ui{More}\sep\ui{Coursework studies} 打开受支持的研究 JSON，核对配套输入与结果，按需要查看 \ui{Plots}、\ui{Samples} 或导出数据。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\shot[.36\linewidth]{report-settings.png}{report}{报告的输出格式和文件设置}{从无孔框架副本的结果打开报告配置。选择用于交付的格式和文件，生成后确认可以打开。}
+
+\section{多工况比较}\label{sec:multi-results}
+
+比较前将输入工况、结果文件、测点坐标、物理量名和单位写入记录。对于网格方案，比较同一物理位置的同一分量，并保持材料、载荷与分析设置。对于瞬态或控制方案，采用一致的采样点和时间窗，再计算峰值、峰峰值或 RMS。导出逐点数据便于复核。压电无控、LQR 与 MPC 的对齐与典型电压读数见 \sref{piezo-compare}。
+\projectdoc{docs/reference/NATIVE_RESULTS.md}{原生作业结果、接受记录及来源}。

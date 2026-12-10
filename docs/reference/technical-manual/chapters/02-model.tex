@@ -1,0 +1,64 @@
+\chapter{模型文件、几何与实体组}\label{chap:model}
+
+按照分析对象选择建模入口。平面轮廓使用 XY 草图。一般空间模型可使用三维图元或导入已有几何。建模时先保留以后需要施加不同材料和条件的边界，剖分后再核对实体组。
+
+\section{文件、会话和项目}\label{sec:files}
+
+\ui{Model}\sep\ui{New…} 用于建立二维草图或三维模型，\ui{Model}\sep\ui{Open…} 用于打开模型。文件菜单提供 \ui{Save model}、\ui{Save model as} 和模型关闭命令。新工况用不同文件名或独立文档保存。常用快捷键为 Ctrl+N、Ctrl+O 和 Ctrl+S。
+
+\begin{table}[H]\caption{模型、会话及作业输入的关系}\label{tab:models}
+\begin{fields}{@{}P{0.25\linewidth}L@{}}
+\toprule
+对象 & 使用方法 \\
+\midrule
+工作文档与保存副本 & 在模型树确认文档后编辑。用“另存为”存放变更前基准或下一工况。\\
+会话 \file{.ras} & 在 \ui{File}\sep\ui{Session} 保存或恢复一组打开的文档。复制会话时保留引用文件。\\
+项目工作区 & 用 \ui{File}\sep\ui{Project} 创建或打开工作区，查看项目模型。切换前保存并关闭当前文档。\\
+冻结输入与作业结果 & 在项目菜单冻结选中的唯一文档。作业使用冻结时的修订。核验时保留输入、结果模型及可关联两者的作业信息。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+Range 原生二进制和文本模型分别使用 \file{.rbm} 和 \file{.ram}。求解器可能把输入文件路径更新成指向已算模型的链接。因此，复制或移交计算时应确认原始输入、链接和目标结果都能查到。项目中的模型身份与物理实体编号见附录~\ref{chap:files}。
+
+\section{二维草图}\label{sec:sketch}
+
+在 \ui{New…} 中选择 \ui{2D sketch (XY plane)}。用 \ui{Polyline}、\ui{Rectangle} 或 \ui{Circle} 添加轮廓。标注了设计尺寸的模型优先用 \ui{Coordinates…} 输入坐标。多段线依次录入顶点，按 Enter 闭合。绘制时可用 \ui{Snap} 对齐轴、网格或已有几何，录入前确认坐标以 m 计。
+
+\begin{table}[H]\caption{草图布尔操作}\label{tab:sketch}
+\begin{fields}{@{}P{0.24\linewidth}L@{}}
+\toprule
+模式 & 轮廓关系与典型用途 \\
+\midrule
+\ui{Union} & 合并新轮廓与已有区域。连续框架可直接用一条闭合折线定义整体材料域。\\
+\ui{Intersect} & 保留新轮廓与已有区域的交集，用于限定有效范围。\\
+\ui{Subtract} & 从现有区域减去新轮廓。圆孔要在提交同一草图前全部完成。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\shorttitle{无孔及双孔框架} 梁顶四段载荷区间的端点应保留为草图顶点，生成网格后分别选择。需要练习局部开孔时，在同一外轮廓内减去两个半径 0.100 m 的圆，圆心为 \((2.70,\,3.70)\) m 和 \((3.00,\,3.70)\) m。输入后核对孔内留白，切换到 \ui{Mesh}\sep\ui{Generate 2D mesh…} 指定剖分器与单元族，确认后提交。需要保持圆弧的二次网格时，见 \sref{planar-mesh}。
+\projectdoc{docs/rounds/2026-12-08-coursework-interface/README.md}{框架完整轮廓坐标与建模步骤}。
+
+\shot{first-draft.png}{sketch}{用 XY 草图建立连续框架}{双跨框架的 XY 草图。保持梁顶载荷分段端点，剖分后可对各段分别施加载荷。}
+
+\section{三维图元、变换与几何交换}\label{sec:geometry3d}
+
+新建文档时选 \ui{3D model}。从 \ui{Geometry}\sep\ui{Draw} 添加点、线、三角形、四边形、圆、椭圆、四面体、六面体、圆柱或球等图元。按工程坐标和尺寸录入。几何变换从 \ui{Scale, translate, rotate} 设置，区域运算从 \ui{Boolean operations} 进入。完成后从两个方向检查尺度、位置和面法向。
+
+打开导入文件时先检查类型和长度量纲。原生模型、旧 Range 网格、RAW 和 STL 的入口见附录~\ref{chap:files}。只有外表面的网格需检查面片围合，再生成体单元。导入后应重审材料域、受载面、约束面和可能遗失的组名。\ui{File}\sep\ui{Export} 可用于支持的表面或网格交换格式。
+
+\Needspace{.40\textheight}
+\section{实体组与几何修补}\label{sec:regions}
+
+Range 根据点、线、面和体组织有限元实体。一项约束可以赋给有多个成员的同类组。以框架为例，三个柱脚可作为三个线组选择，某些导入模型也可把柱脚节点集中成一个点组。先查看高亮和组成员，再决定约束实际作用的对象。
+
+\begin{enumerate}
+\item 在画布切换正确的选择类型，选中已有的组，或让裸节点、单元边预高亮。
+\item 需要单独赋值时，使用 \ui{Create point region} 或 \ui{Create edge region} 创建相应的实体组。用能表示物理用途的名称保存。
+\item 在模型树重新选中该组，核对画布位置。进入 \ui{Physics}\sep\ui{Boundary conditions} 后确认 \ui{Applied to}，再录入数值。
+\end{enumerate}
+
+\shot{support-scope.png}{regions}{树中线组与画布作用范围}{选取三个柱脚线组后，画布和属性栏同步显示位置及所施加的位移条件。不同输入文件可有不同分组。}
+
+\shorttitle{修补检查} 导入面不可成体、薄面出现空洞或发现重复节点时，在 \ui{Geometry} 的线面工具及 \ui{Special tools} 查找重复节点、错误面法向、相交单元和开边。按需要合并近点、统一面法向或补孔。几何修补可能改变节点、单元与组的关系。完成后重新检查载荷、约束和可追溯的测点，再提交分析。

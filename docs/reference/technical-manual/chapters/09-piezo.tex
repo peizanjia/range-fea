@@ -1,0 +1,113 @@
+\chapter{压电动力学与闭环控制}\label{chap:piezo}
+
+压电试验把器件、电极、结构状态、激励和控制律放在同一配置中。开展控制对比时，以同一宿主结构、材料、初始状态和激励为基准。将传感通道、控制更新周期、限幅及输出时窗写入工况记录，使各组结果可以直接比较。
+
+\section{建立压电模型与器件}\label{sec:piezo-device}
+
+在模型树选中一个文档，进入 \ui{Physics}\sep\ui{Piezo control}\sep\ui{Edit experiment…}。已有压电模型会读入已保存的试验配置。若要从空白建立悬臂，新建空的 \ui{3D model} 文档，在 \ui{Source / devices / materials} 的 \ui{Generate mesh in this empty document} 中选择 \file{cantileverBeam}，填写梁长、宽、厚及单元数。也可按所选模型及当前后端使用压电杆、平板或已支持的实体模板。
+
+\shot{cantilever-template.png}{piezo-template}{空文档中的压电悬臂模板}{从空模型的器件页面生成悬臂试验。示例宽厚和单元数以面板字段为准。选择其他模板时重新核对节点、电极和层合材料。}
+
+为每个器件核对宿主单元、材料、压电层厚度、偏心或覆盖、局部坐标和极性。模板中的材料可作为 SI 教学数据，具体器件应使用经核对的材料与电极数据。使用已有模型时，在预览中核对会替换的原有载荷和支承。当前入口识别指定的 TRUSS1、BEAM1、QUAD1、TETRA1 或仿射 HEXA1 模型，具体拓扑与适用性以预览为准。
+
+在 \ui{Sensors / electrodes / supports} 检查电极用途、受约束自由度和测量位置。原生悬臂示例用 \file{drive} 作动、\file{sense} 传感，节点 1 固定 \(U_X\)、\(U_Z\)、\(R_Y\)。输入从空白模板生成时，应用前核对这些节点编号在新模型中的物理位置。比较三组保存的悬臂时，分别打开无控、LQR 和 MPC 的模型副本。
+
+\shot{P01.png}{piezo-ports}{压电悬臂的电极和固定端}{已保存悬臂配置的传感、作动电极和支承。比较控制器前先核对三者的器件及边界定义。}
+
+\section{激励、状态反馈和控制器}\label{sec:piezo-settings}
+
+在 \ui{Excitation / initial state} 检查外激励、给定时间记录和初位移、速度。转到 \ui{Modes / damping / export} 检查模态和阻尼。采用降阶设计时，应同时记录预测使用的状态或保留模态与全阶有限元响应的对应关系。时间步、控制周期和保存间隔各有作用。
+
+\begin{table}[H]\caption{压电闭环比较的控制设置}\label{tab:control}
+\begin{fields}{@{}P{0.27\linewidth}L@{}}
+\toprule
+设置 & 本例的读取与核对 \\
+\midrule
+工况类型 & \ui{none} 保留同一系统及激励作为无控基准。LQR、MPC 各保存为独立试验配置。\\
+反馈来源 & 本例闭环使用 \ui{Simulation full FE state projection}。使用传感通道时，列出输出名、设备与测点。\\
+有限元步与控制周期 & 每个 FE 步为 0.2 ms。控制每 50 个 FE 步更新一次，对应 10 ms。\\
+MPC 窗口 & 预测 20 个控制周期，设置 5 个独立控制量。\\
+驱动约束 & 核对端电压上下限和可用的变化率限制。比较中同时读指令电压与实加电压。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\shot{P02.png}{piezo-controller}{MPC 参数与仿真状态来源}{悬臂的控制器面板。读数应与所选试验的步长、预测周期和控制器来源对应。}
+
+在 \ui{Controllers / state source} 选择控制律。当前配置还可选速度反馈、PI、PD、PID、离散状态空间和外部控制器等方式。调整反馈信号、预测阶数或器件后，重新审查所用状态维数、矩阵尺寸和约束，预览确认后再比较响应。
+
+\section{预览、提交与读取接受记录}\label{sec:piezo-run}
+
+\begin{enumerate}
+\item 新建或编辑配置后用 \ui{Preview experiment} 核对装置、网格、条件、激励与控制器，再用 \ui{Confirm preview} 保存试验。已有工况可直接从 \ui{Run saved} 进入提交。
+\item 在运行预检核对模型、FE 步长、步数、控制器和警告。用 \ui{Confirm run and displayed warnings} 提交作业。在对应的作业监视器确认终态。
+\item 在 \ui{Accepted results} 使用 \ui{Open native result / accepted records…}，选择此次计算的接受记录。选定通道后用 \ui{Export CSV…} 导出。记录首末样本时间和工况名。完整历史可含 \(t=0\) 初值。
+\end{enumerate}
+
+\shot[.98\linewidth]{piezo-run-preview.png}{piezo-submit}{已保存压电试验的运行预检}{MPC 预检给出 1660 个 FE 步和 0.2 ms 的时间步。核对警告后可确认提交。}
+
+\shot[.86\linewidth]{piezo-accepted.png}{piezo-accepted}{接受记录和时程导出}{压电工作台回读的短程 MPC 结果。导出前核对接受记录、通道和时间。}
+
+\section{对比控制效果}\label{sec:piezo-compare}
+
+在 \ui{Results}\sep\ui{Control comparison} 分别导入基准、LQR 和 MPC 的 CSV。用 \ui{Common displacement channel} 选相同位置与方向。本例为 \file{node:5:displacement:Z}。用 \ui{Linked plots} 检查位移、指令电压和实际电压，再用 \ui{All paired samples} 查看共享采样点。
+
+\shot{P03.png}{piezo-compare}{同一时间窗的位移与电压比较}{实际原生求解器复算三组完整记录后导入比较界面。上图为相同节点位移，下图为 MPC 指令和实加电压。}
+
+对于共同窗口中 \(N\) 个等间隔样本，计算
+\[
+       U_{\mathrm{RMS}}=\sqrt{\frac{1}{N}\sum_{i=1}^N U_Z(t_i)^2}.
+\]
+完整悬臂示例取 \(0.0002\) 至 \(0.332\) s 的 1660 个接受步。若自己的 CSV 包含 \(t=0\)，按相同窗口筛选后再复核 \tabref{piezo-values}。本例用原生求解器完成三次完整求解，再由应用的接受记录导出并导入比较界面。另一次 120 步短程计算用于逐点核对完整记录的初段。短窗的 RMS 反映初始响应，应与完整窗指标分别注明。
+
+\begin{table}[H]\caption{悬臂同点同窗的闭环读数}\label{tab:piezo-values}
+\begin{fields}{@{}L r r r@{}}
+\toprule
+工况 & 末端 \(U_Z\) RMS（mm） & 相对无控降幅 & 实加电压绝对峰值（V）\\
+\midrule
+无控 & 0.684757 & 基准 & 0\\
+LQR & 0.478869 & 30.07\% & 95.158\\
+MPC & 0.446974 & 34.73\% & 100.000\\
+\bottomrule
+\end{fields}
+\end{table}
+
+报告同一测点的振动变化时，一并注明反馈来源、时间窗、信号单位及电压限幅。表中数值属于给定激励下的全阶有限元仿真。实物控制效果由对应的传感、驱动和标定试验核验。
+
+\section{固定臂根天线工作台}\label{sec:antenna}
+
+在模型树选中兼容的 \file{antenna.rbm}，从 \ui{Physics} 打开 \ui{Control workbench…}。独立工作台可打开 \file{antenna-ringdown.rcontrol}。控制后端要求指定的参照网格、索网拓扑和固定臂根参考数据。查看当前模型和修订。材料、截面、点质量与索预张力的改动按支持范围从原生文档重新组装。
+
+\shot{C01.png}{antenna-model}{固定臂根天线与模型绑定}{从主窗口的原生模型进入固定臂根工作台。切换 Arm and attachments 可核对小臂连接及固定端。}
+
+\begin{enumerate}
+\item 在 \ui{Setup} 检查结构求解方式、执行杆、测量杆和参考测点。课堂 120 s 双杆示例使用 \ui{Full FE tangent}，执行杆 E257、E427，测量杆 E697、E832。
+\item 在 \ui{Load} 和 \ui{Controller} 核对敲击、反馈及电压限制。点击 \ui{Run}，在 \ui{Scope} 切换节点、投影方向和传感应变通道。方向向量按单位方向投影。切换观测位置时，曲线可从仿真零时刻显示到当前接受时刻。
+\item 用 \ui{Setup} 的观测节点和方向解释完成摘要，用 \ui{Scope} 选择现场读数。按需 \ui{Save project…}，再用 \ui{Export traces…} 和 \ui{Export receipt…} 保存时程与收据。
+\end{enumerate}
+
+\shot{C03.png}{antenna-live}{求解中的天线测点与应变}{运行中观测 N19 沿 \((1,0,1)\) 方向的投影位移和 E832 的应变。当前显示通道可在 Scope 中切换。}
+
+\begin{table}[H]\caption{固定臂根天线的两种控制指标}\label{tab:antenna}
+\begin{fields}{@{}L r r@{}}
+\toprule
+观察量与区间 & 开环 & 闭环 \\
+\midrule
+N5 的 \(Z\) 向位移峰峰值，90 至 120 s（mm） & 0.443221 & 0.089442\\
+前网面形误差 RMS，0 至 120 s（\(\mu\)m） & 0.015953 & 0.329068\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\shot{C04.png}{antenna-result}{固定臂根天线的全时程和尾段读数}{完成的 120 s 试验。上图观察 N5 的 \(Z\) 向位移，下图为推杆电压。尾段峰峰值取 90 至 120 s。}
+
+本例节点尾段峰峰值下降 79.82\%，前网面形误差在另一个窗口上增大。面形读数代表前网多个节点扣除拟合刚体运动后的法向误差。复核时分别使用 \tabref{antenna} 的对象、定义与窗口。导出图形时程的采样间隔为 0.02 s，摘要使用接受步，两个来源的峰峰值可有微小差异。
+\projectdoc{src/fea/examples/antenna-control/README.md}{固定臂根模型、敲击工况与工作台字段}。
+
+\section{外部载荷和控制接口}\label{sec:external}
+
+天线工作台在 \ui{Load} 选择 \ui{Force history CSV} 时，可读 \file{time_s,force_n} 或 \file{time_s,fx_n,fy_n,fz_n}。时间单位 s，非负且严格递增，力单位 N。第一种按设定方向作用，第二种沿给定全局分量作用。点间线性插值，表外力为零。窄冲击要核对步长与脉宽的比例，确认采样可捕捉脉冲。
+
+原生压电外部控制器应核对输入输出通道、量纲、程序身份和数值协议。在工作台执行 \ui{Test connection (handshake only)} 后，用已确认的配置预览并运行一段计算，核对实际载荷和响应。使用外部控制程序时保留对应版本和模型。独立 \ui{Dynamics \& control} 工作流另有主动、被动计算和比较，保留自己的来源和结果记录。
+\projectdoc{docs/reference/CONTROLLER_ADAPTERS.md}{控制器适配与版本要求}。
+\projectdoc{docs/reference/CONTROL_WORKFLOW.md}{独立杆、梁控制工作流}。
