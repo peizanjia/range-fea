@@ -4,6 +4,8 @@
 
 [使用手册初稿与功能索引](../../reference/USER_GUIDE.md) · [配图与录制清单](SCREENSHOTS.md)
 
+[功能型使用手册的调研与写作样页](FUNCTION_HELP_DESIGN.md)对照三家厂商的文档集、具体参数页和操作页，给出主手册目录、原理与例子的写法及一页“局部自适应加密”示例。课程提交版承担算例教程的角色。
+
 ## 课程提交附件
 
 [课程提交版图文手册](COURSE_ATTACHMENT.md)以实跑算例组织，包含无孔框架的首次计算、Assistant 修复与 L 形支架复算、双孔框架局部加密，以及压电悬臂的比较。固定臂根天线作为在线观测附例。每节给出入口、操作、成功判据和读数口径。
@@ -28,7 +30,7 @@
 | COMSOL Multiphysics，6.4 | 入门书先讲 Desktop，再做扳手结构和母排多物理场两个案例，其后讲应用构建、高级主题、模型管理、快捷键和文件格式。扳手依次走向导、几何、材料与定义、物理和条件、网格、Study、结果、收敛分析。参考手册则用 Model Builder 节点串起操作，Help Desk 另列安装、后处理和各物理模块。 | 用一个树节点或对象与一个可见状态对应。加密教程先让用户看到基准结果，再看标记、复算和同点比较。共用一页单位和文件格式参考。见 [入门书目录第 3–5 页](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/IntroductionToCOMSOLMultiphysics.pdf#page=3)、[母排网格与求解第 109–112 页](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/IntroductionToCOMSOLMultiphysics.pdf#page=112)、[Model Builder 操作顺序](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_modeling.19.005.html)、[Help Desk](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/helpdesk/helpdesk.html)。 |
 | SOLIDWORKS Simulation，2026 | 帮助首页提供教程、功能参考、Advisor 和验证入口。静力任务页按创建 Study、材料、约束、载荷、按需定义接触、划分与运行、结果的顺序给出右键路径。网格选项页用表列字段，并用装配图说明同一模型的网格配置。 | 常用任务页以用户目标命名，例如“怎样检查一条受载边”。步骤写明选取对象、入口、单位和成功状态。参数表放在需要查找该参数的位置。见 [帮助入口](https://help.solidworks.com/2026/English/SolidWorks/cworks/IDC_HELP_HELPTOPICS.htm?id=3a9af47aa6c6467ab201a2fd95cd655c)、[静力任务步骤 1–7](https://help.solidworks.com/2026/english/SolidWorks/Cworks/t_Performing_Static_Analysis.htm)、[网格选项与配置示例](https://help.solidworks.com/2026/English/SolidWorks/cworks/c_meshing_options.htm?id=1020b2e31467432c922680cec077446e)。 |
 
-四家都给出了从模型或 Study 到结果的操作链。章节顺序各自服从产品界面、分析类型或具体任务。例如 Abaqus 的悬臂教程在边界和载荷之后划网格，Range FEA 的课堂平面工作流则先在网格里确认面、线和点的实体组，再赋条件。建议沿 Range FEA 的五阶段界面组织通用操作，把完整案例放在前面供初学者连贯练习。
+四家都给出了从模型或 Study 到结果的操作链。章节顺序各自服从产品界面、分析类型或具体任务。例如 Abaqus 的悬臂教程在边界和载荷之后划网格，Range FEA 的课堂平面工作流则先在网格里确认面、线和点的实体组，再赋条件。主手册以 Range FEA 的五阶段界面组织通用功能，开篇提供快速入门，完整案例集中在图文教程供连续练习。
 
 ## 建议目录与必备内容
 
