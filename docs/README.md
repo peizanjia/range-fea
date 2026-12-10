@@ -7,6 +7,7 @@
 | 需求 | 入口 |
 |---|---|
 | Windows 课程演示软件与打包 | [Windows 构建、打包与上台前检查](rounds/2026-12-08-coursework-interface/WINDOWS.md)、[双跨框架上机操作](rounds/2026-12-08-coursework-interface/README.md) |
+| Range FEA 使用手册 | [使用手册与功能索引](reference/USER_GUIDE.md)、[商业软件调研和配图规划](rounds/2026-12-10-user-manual/README.md) |
 | Agent 从空项目建模、求解和局部加密 | [平面静力 Agent 两轮验收](rounds/2026-12-10-agent-planar-study/README.md) |
 | 追溯一次目标或交互轮次 | [轮次目录](history/README.md) |
 | 当前接口、SDK和GUI操作 | [持续手册](reference/README.md) |

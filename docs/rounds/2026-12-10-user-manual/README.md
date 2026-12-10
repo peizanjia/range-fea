@@ -1,0 +1,39 @@
+# Range FEA 使用手册设计
+
+2026-12-10。调研 Abaqus/CAE、Ansys Mechanical、COMSOL Multiphysics 和 SOLIDWORKS Simulation 的厂商文档。产品盘点以 `codex/coursework-gui` 的源码基线 `1d2c769` 及该提交记录的子模块为准。手册面向第一次做有限元分析的学生，也供已有模型、需要诊断或复算的用户查阅。正文用中文，菜单和控件沿用界面上的英文。
+
+[使用手册初稿与功能索引](../../reference/USER_GUIDE.md) · [配图与录制清单](SCREENSHOTS.md)
+
+## 成熟商业软件怎样组织手册
+
+| 软件与版本 | 官方文档的组织顺序 | Range FEA 可以采用的做法 |
+|---|---|---|
+| Abaqus/CAE，2025 模块参考、2026 入门 | 界面参考先解释窗口、工具箱、视口、导航和拾取。模块参考依次是部件、属性、装配、分析步、相互作用、载荷、网格、优化、作业、草图。独立悬臂教程从模块和模型树出发，按建模、材料和截面、装配、步骤、边界与载荷、网格、作业、结果走完一次计算。结果页依次展示原形、变形和 Mises 应力，并解释状态框。 | 一张图先交代模型树和选取方式。用同一个小模型演示设置、运行与读数，按软件阶段查功能时再给菜单索引。给变形图保留倍率和结果记录。见 [界面参考](https://docs.software.vt.edu/abaqusv2026/English/SIMACAECAERefMap/simacae-m-InterAbq-sb.htm)、[模块参考](https://docs.software.vt.edu/abaqusv2025/English/SIMACAECAERefMap/simacae-m-Mdl-sb.htm)、[悬臂教程目录](https://docs.software.vt.edu/abaqusv2026/English/SIMACAEGSARefMap/simagsa-m-Caebeam-sb.htm)、[结果图 1–3](https://docs.software.vt.edu/abaqusv2026/English/SIMACAEGSARefMap/simagsa-t-caebeamvismod.htm)。 |
+| Ansys Mechanical，2026 R1 | 用户指南第 2–5 章依次介绍界面、应用偏好、通用分析流程、分析类型。通用流程串联分析系统、几何或网格、材料、分析设置、载荷、求解和结果。文档集另列对象参考、声学、结构优化、显式动力学、脚本和技术案例。 | 前处理和求解的共用动作各写一次。模态、瞬态、热等类型分别说明新增输入、求解条件和结果量。把按对象查参照和写程序的内容放到附录入口。见 [用户指南目录第 2–5 章](https://ansyshelp.ansys.com/public/Views/Secured/corp/v261/en/wb_sim/ds_Home.html)、[文档集说明](https://ansyshelp.ansys.com/public/Views/Secured/corp/v261/en/ai_sinfo/mech_intro.html)、[对象参考](https://ansyshelp.ansys.com/public/Views/Secured/corp/v261/en/mech_obj/mech_obj.html)。 |
+| COMSOL Multiphysics，6.4 | 入门书先讲 Desktop，再做扳手结构和母排多物理场两个案例，其后讲应用构建、高级主题、模型管理、快捷键和文件格式。扳手依次走向导、几何、材料与定义、物理和条件、网格、Study、结果、收敛分析。参考手册则用 Model Builder 节点串起操作，Help Desk 另列安装、后处理和各物理模块。 | 用一个树节点或对象与一个可见状态对应。加密教程先让用户看到基准结果，再看标记、复算和同点比较。共用一页单位和文件格式参考。见 [入门书目录第 3–5 页](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/IntroductionToCOMSOLMultiphysics.pdf#page=3)、[母排网格与求解第 109–112 页](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/IntroductionToCOMSOLMultiphysics.pdf#page=112)、[Model Builder 操作顺序](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_modeling.19.005.html)、[Help Desk](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/helpdesk/helpdesk.html)。 |
+| SOLIDWORKS Simulation，2026 | 帮助首页提供教程、功能参考、Advisor 和验证入口。静力任务页按创建 Study、材料、约束、载荷、按需定义接触、划分与运行、结果的顺序给出右键路径。网格选项页用表列字段，并用装配图说明同一模型的网格配置。 | 常用任务页以用户目标命名，例如“怎样检查一条受载边”。步骤写明选取对象、入口、单位和成功状态。参数表放在需要查找该参数的位置。见 [帮助入口](https://help.solidworks.com/2026/English/SolidWorks/cworks/IDC_HELP_HELPTOPICS.htm?id=3a9af47aa6c6467ab201a2fd95cd655c)、[静力任务步骤 1–7](https://help.solidworks.com/2026/english/SolidWorks/Cworks/t_Performing_Static_Analysis.htm)、[网格选项与配置示例](https://help.solidworks.com/2026/English/SolidWorks/cworks/c_meshing_options.htm?id=1020b2e31467432c922680cec077446e)。 |
+
+四家都给出了从模型或 Study 到结果的操作链。章节顺序各自服从产品界面、分析类型或具体任务。例如 Abaqus 的悬臂教程在边界和载荷之后划网格，Range FEA 的课堂平面工作流则先在网格里确认面、线和点的实体组，再赋条件。建议沿 Range FEA 的五阶段界面组织通用操作，把完整案例放在前面供初学者连贯练习。
+
+## 建议目录与必备内容
+
+| 顺序 | 章节 | 读者完成的事情 |
+|---|---|---|
+| 0 | 版本、安装与启动 | 确认软件包和可选功能，打开工作区，找到求解器和随包模型。 |
+| 1 | 快速入门 | 用无孔框架跑通一次预检、求解、查看和验算。 |
+| 2 | Model · 项目、文件与几何 | 保存副本，理解模型树、实体组、单位与选取，从空白草图建立或导入几何。 |
+| 3 | Mesh · 网格与质量 | 分二维与体网格选择剖分器和单元，查看边界、尺寸与质量，进入网格敏感性或加密。 |
+| 4 | Physics · 材料与物理条件 | 用实体范围核对材料、厚度、截面、边界、初始条件和环境量。 |
+| 5 | Study · 分析设置与作业 | 区分物理任务、矩阵求解和作业状态，找到残差、预检和中断恢复入口。 |
+| 6 | Results · 后处理与交付 | 读结果量、单位、坐标分量、倍率和作业来源，生成曲线、动画、CSV、报告。 |
+| 7 | 可靠计算与可信 Assistant | 从真实失败作业读诊断并审批修复，再用 L 形支架示范从空项目到两次独立求解。 |
+| 8 | 自适应网格与工程算例 | 用双孔框架演示基准、局部标记、复算、守恒、停止条件和同点敏感性，另说明孔位筛选如何复核。 |
+| 9 | 结构动力学与压电闭环 | 分别用压电悬臂和固定臂根天线核对端口、控制、在线观测和开闭环指标。 |
+| 10 | 高级使用与故障排查 | 查找日志、恢复资格、批处理、控制器和外力接入、可复用接口。 |
+| 附录 | 版本能力矩阵、参数与索引 | 按单元、分析、平台和后端查范围，按任务、英文命令、文件扩展名和错误查文档。 |
+
+每个操作页给出使用场景、入口、模型或作业前置条件、选取对象、输入单位、点击顺序、结果判据和遇到错误时的下一步。算例附可写的起始输入、预期输出与独立验算依据。高级功能再写适用单元或后端、默认值与参数来源、产物位置和验证状态。截图集中记录界面状态变化，重复按钮和结果不明确的画面用文字解释即可。
+
+## 调研与盘点范围
+
+对照的是可查到正文的厂商选定版本，重点是目录、任务顺序、使用参考和配图。Abaqus 模块目录取 2025 版，入门取 2026 版。SOLIDWORKS 的部分直达链接可能只显示外层页面，调研使用官方帮助的索引正文。Range FEA 操作路径以当前源码、随包文件和既有验收留档交叉核对。本轮是手册设计和功能盘点，正式发布还需在目标发行包上运行教程、补拍界面、核对可选组件与平台差异。
