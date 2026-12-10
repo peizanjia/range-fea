@@ -6,6 +6,10 @@
 
 [功能型使用手册的调研与写作样页](FUNCTION_HELP_DESIGN.md)对照三家厂商的文档集、具体参数页和操作页，给出主手册目录、原理与例子的写法及一页“局部自适应加密”示例。课程提交版承担算例教程的角色。
 
+[以 Ansys Mechanical 为参照的单册技术手册目录](TECHNICAL_MANUAL_OUTLINE.md)细化为九章和三个附录，列出 Ansys 全部章级主题的取舍、Range 二级目录、实拍复用和补图位置，并给出载荷设置的排版样页。完整原目录可在 [Ansys 2026 R1](https://ansyshelp.ansys.com/public/Views/Secured/corp/v261/en/wb_sim/ds_Home.html) 展开查看。
+
+本机交付目录为 `artifacts/user-manual-20261210/technical-manual-design/`。其中 PDF 含 42 个二级主题和两页实拍样稿。HTML 和 CSV 按原编号保留 1,216 项导航记录，并给出 217 个二级条目的中文主题。细目沿用所属章或节的编排建议，判断层级在表中注明。
+
 ## 课程提交附件
 
 [课程提交版图文手册](COURSE_ATTACHMENT.md)以实跑算例组织，包含无孔框架的首次计算、Assistant 修复与 L 形支架复算、双孔框架局部加密，以及压电悬臂的比较。固定臂根天线作为在线观测附例。每节给出入口、操作、成功判据和读数口径。
