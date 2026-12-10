@@ -1526,12 +1526,19 @@ void TestSolverAuditCli::staticCablePersistsCertifiedResult()
     cable.bindToModel(model);
     const QString path = directory.filePath("cable."+RModel::getDefaultFileExtension(binary));
     model.write(path);
+    const QString resultJournalPath = directory.filePath(QStringLiteral("frames.jsonl"));
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("RANGE_NATIVE_JOB_ID"),QStringLiteral("static-cable"));
+    environment.insert(QStringLiteral("RANGE_NATIVE_RESULT_JOURNAL_PATH"),resultJournalPath);
+    environment.insert(QStringLiteral("RANGE_NATIVE_RESULT_DIRECTORY"),directory.path());
     QProcess process;
+    process.setProcessEnvironment(environment);
     process.start(solverExecutablePath(),{QStringLiteral("--file=")+path});
     QVERIFY2(process.waitForFinished(30000),qPrintable(process.errorString()));
     QCOMPARE(process.exitStatus(),QProcess::NormalExit);
     const QByteArray diagnostics = process.readAllStandardError()+process.readAllStandardOutput();
     QVERIFY2(process.exitCode() == 0,diagnostics.constData());
+    QCOMPARE(diagnostics.count(binary ? "Writing binary model file" : "Writing ascii model file"),1);
 
     RModel result;
     result.read(path);
@@ -1553,6 +1560,14 @@ void TestSolverAuditCli::staticCablePersistsCertifiedResult()
     QVERIFY(!journal.truncatedTail);
     QVERIFY(!journal.events.empty());
     QCOMPARE(journal.events.back().type,QStringLiteral("RunFinished"));
+    const auto frames = nativeResultJournalRecords(resultJournalPath);
+    QCOMPARE(frames.size(),1);
+    const QJsonObject finished = journal.events.back().payload;
+    const QString targetPath = directory.filePath(frames.first().value(QStringLiteral("relativePath")).toString());
+    QCOMPARE(finished.value(QStringLiteral("resultModelTargetPath")).toString(),targetPath);
+    QCOMPARE(finished.value(QStringLiteral("resultModelTargetSha256")).toString(),
+             frames.first().value(QStringLiteral("sha256")).toString());
+    QCOMPARE(finished.value(QStringLiteral("resultModelTargetSha256")).toString(),sha256(targetPath));
 }
 
 void TestSolverAuditCli::staticPiezoPersistsElectrodeCharge_data()

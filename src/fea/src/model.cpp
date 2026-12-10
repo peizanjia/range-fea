@@ -1,6 +1,7 @@
 #include <QString>
 #include <QCryptographicHash>
 #include <QUuid>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -38,6 +39,10 @@ const double Model::SliverElementEdgeRatio = 30.0;
 
 namespace
 {
+
+// The full intersection diagnostic can dominate large native model opens and
+// solver result reloads. It remains available through the geometry command.
+constexpr uint ImmediateIntersectionCheckElementLimit = 20000;
 
 bool canPickGroup(const REntityGroup *entity, REntityGroupType type, bool revealPlanarGroups)
 {
@@ -1796,6 +1801,12 @@ uint Model::getNIntersected() const
     return uint(this->intersectedElements.size());
 } /* Model::getNIntersected */
 
+bool Model::intersectionCheckDeferred() const
+{
+    return this->getNVolumes() == 0 && this->getNElements() > ImmediateIntersectionCheckElementLimit
+        && !(this->validConsolidationCacheMask & Model::ConsolidateIntersectedElements);
+}
+
 
 uint Model::getNHoleElements() const
 {
@@ -3272,6 +3283,20 @@ bool Model::findPickedHoleElement(const RR3Vector &position, const RR3Vector &di
 
 void Model::update(const RModel &rModel)
 {
+    const auto &current = std::as_const(*this);
+    const bool keepIntersectionCheck = this->getNElements() > ImmediateIntersectionCheckElementLimit
+        && (this->validConsolidationCacheMask & Model::ConsolidateIntersectedElements)
+        && current.getNodes() == rModel.getNodes()
+        && std::equal(current.getElements().begin(), current.getElements().end(),
+                      rModel.getElements().begin(), rModel.getElements().end(),
+                      [](const RElement &first, const RElement &second) {
+                          if (first.getType() != second.getType() || first.size() != second.size())
+                              return false;
+                          for (uint node = 0; node < first.size(); ++node)
+                              if (first.getNodeId(node) != second.getNodeId(node))
+                                  return false;
+                          return true;
+                      });
     RModel::update(rModel);
     this->resultAssociation = ResultAssociation::Unverified;
     const RTimeSolver &incomingTime = rModel.getTimeSolver();
@@ -3286,20 +3311,30 @@ void Model::update(const RModel &rModel)
     const double acceptedMaxEdgeLength = this->getProblemSetup().getMeshSetup().getMaxEdgeLength();
     this->invalidateConsolidationCache();
 
-    // Solver readback already checks intersections on the worker thread.
+    // Reuse a completed check for unchanged geometry or the checked detached result.
     // RModel::update adopts that mesh while preserving the live display settings.
-    if (const auto *prepared = dynamic_cast<const Model *>(&rModel);
+    if (keepIntersectionCheck)
+    {
+        this->validConsolidationCacheMask |= Model::ConsolidateIntersectedElements;
+    }
+    else if (const auto *prepared = dynamic_cast<const Model *>(&rModel);
         prepared && (prepared->validConsolidationCacheMask & Model::ConsolidateIntersectedElements)
         && this->surfaceNeigs.size() == this->getNElements())
     {
         this->intersectedElements = prepared->intersectedElements;
         this->validConsolidationCacheMask |= Model::ConsolidateIntersectedElements;
     }
+    else
+    {
+        this->intersectedElements.clear();
+    }
 
     int consolidateActionMask = Model::ConsolidateEdgeElements | Model::ConsolidateHoleElements;
     if (this->getNVolumes() == 0)
     {
-        consolidateActionMask |= Model::ConsolidateSliverElements | Model::ConsolidateIntersectedElements;
+        consolidateActionMask |= Model::ConsolidateSliverElements;
+        if (this->getNElements() <= ImmediateIntersectionCheckElementLimit)
+            consolidateActionMask |= Model::ConsolidateIntersectedElements;
     }
     this->consolidate(consolidateActionMask);
     // Fill missing color scales and migrate the previous embedded-resource prefix.
@@ -3342,6 +3377,7 @@ void Model::finishRead(const QString &fileName)
     const double acceptedMinEdgeLength = this->getProblemSetup().getMeshSetup().getMinEdgeLength();
     const double acceptedMaxEdgeLength = this->getProblemSetup().getMeshSetup().getMaxEdgeLength();
     this->invalidateConsolidationCache();
+    this->intersectedElements.clear();
     this->setFileName(fileName);
     if (this->getProblemTaskTree().getProblemTypeMask() & R_PROBLEM_RADIATIVE_HEAT)
     {
@@ -3361,7 +3397,9 @@ void Model::finishRead(const QString &fileName)
     int consolidateActionMask = Model::ConsolidateEdgeElements | Model::ConsolidateHoleElements;
     if (this->getNVolumes() == 0)
     {
-        consolidateActionMask |= Model::ConsolidateSliverElements | Model::ConsolidateIntersectedElements;
+        consolidateActionMask |= Model::ConsolidateSliverElements;
+        if (this->getNElements() <= ImmediateIntersectionCheckElementLimit)
+            consolidateActionMask |= Model::ConsolidateIntersectedElements;
     }
     this->consolidate(consolidateActionMask);
     // Fill missing color scales and migrate the previous embedded-resource prefix.

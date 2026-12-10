@@ -1458,6 +1458,11 @@ void SolverTask::run(void)
         QString resultJournalError;
         std::unique_ptr<NativeResultJournal> resultJournal =
             NativeResultJournal::createFromEnvironment(&resultJournalError);
+        const bool reuseStaticStressFrame = !nativeMixedMode && !nativeLayeredMode && !nativeAxialMode &&
+            model.getProblemTaskTree().getProblemTypeMask() == R_PROBLEM_STRESS &&
+            !model.getTimeSolver().getEnabled() &&
+            !model.getProblemSetup().getStructuralDynamicsSetup().getEnabled();
+        std::optional<RSolverResultFrame> committedStaticStressFrame;
         ResultFrameObserverScope resultFrameObserverScope(solver);
         bool resultJournalUnavailableReported = false;
         auto reportResultJournalUnavailable = [&]()
@@ -1486,11 +1491,15 @@ void SolverTask::run(void)
         {
             reportResultJournalUnavailable();
         }
-        if (resultJournal && resultJournal->isAvailable())
+        if (reuseStaticStressFrame || (resultJournal && resultJournal->isAvailable()))
         {
             solver.setResultFrameObserver([&](const RSolverResultFrame &frame)
             {
-                if (!resultJournal->appendFrame(frame))
+                if (reuseStaticStressFrame && frame.nativeAnalysis == QStringLiteral("static"))
+                {
+                    committedStaticStressFrame = frame;
+                }
+                if (resultJournal && resultJournal->isAvailable() && !resultJournal->appendFrame(frame))
                 {
                     reportResultJournalUnavailable();
                 }
@@ -1668,7 +1677,17 @@ void SolverTask::run(void)
                      {QStringLiteral("resultLinkPath"),QFileInfo(solverModelFileName).absoluteFilePath()}});
 
         phase = QStringLiteral("final-model-write");
-        solverModelFileName = model.write(solverModelFileName);
+        if (committedStaticStressFrame)
+        {
+            // Static stress commits the final model before reporting its result
+            // frame. A reader may already have the published file open, which
+            // prevents Windows from atomically replacing it a second time.
+            solverModelFileName = committedStaticStressFrame->logicalPath;
+        }
+        else
+        {
+            solverModelFileName = model.write(solverModelFileName);
+        }
         finalModelWritten = true;
         RLogger::info("Model has been successfully saved to file '%s'.\n",
                       qPrintable(solverModelFileName));
@@ -1677,6 +1696,12 @@ void SolverTask::run(void)
         const QString resultLinkPath = QFileInfo(solverModelFileName).absoluteFilePath();
         const QString resultLinkHash = sha256File(resultLinkPath);
         const QString resultTargetPath = resolveModelTargetPath(resultLinkPath);
+        if (committedStaticStressFrame && resultTargetPath != committedStaticStressFrame->actualRecordPath)
+        {
+            throw RError(RError::Type::InvalidFileFormat,R_ERROR_REF,
+                         "Result link '%s' no longer points to the committed model '%s'.",
+                         qPrintable(resultLinkPath),qPrintable(committedStaticStressFrame->actualRecordPath));
+        }
         const QString resultTargetHash = sha256File(resultTargetPath);
         phase = QStringLiteral("run-finished-audit");
         appendAudit(QStringLiteral("RunFinished"),QStringLiteral("finished"),

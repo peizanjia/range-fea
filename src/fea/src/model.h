@@ -332,6 +332,9 @@ class Model : public RModel
         //! Return number of intersected elements.
         uint getNIntersected() const;
 
+        //! Report when a large mesh still needs an explicit intersection check.
+        bool intersectionCheckDeferred() const;
+
         //! Return number of hole elements.
         uint getNHoleElements() const;
 

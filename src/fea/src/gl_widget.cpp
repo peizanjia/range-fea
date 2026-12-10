@@ -1295,6 +1295,10 @@ void GLWidget::drawMessageBox(QPainter &painter, bool drawBox)
     {
         messages.push_back("E: " + tr("Number of intersected elements") +": " + QLocale().toString(rModel.getNIntersected()));
     }
+    else if (rModel.intersectionCheckDeferred())
+    {
+        messages.push_back(tr("Intersection check deferred. Run Find intersected elements from the Surface menu."));
+    }
     if (rModel.getNHoleElements() > 0)
     {
         messages.push_back("E: " + tr("Number of hole elements") +": " + QLocale().toString(rModel.getNHoleElements()));
