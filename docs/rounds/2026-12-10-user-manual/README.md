@@ -4,6 +4,21 @@
 
 [使用手册初稿与功能索引](../../reference/USER_GUIDE.md) · [配图与录制清单](SCREENSHOTS.md)
 
+## 课程提交附件
+
+[课程提交版图文手册](COURSE_ATTACHMENT.md)以实跑算例组织，包含无孔框架的首次计算、Assistant 修复与 L 形支架复算、双孔框架局部加密，以及压电悬臂的比较。固定臂根天线作为在线观测附例。每节给出入口、操作、成功判据和读数口径。
+
+本轮截图在 Range FEA 1.3.0 的 Linux 课程构建中采集，使用独立的 Qt xcb 会话和软件 OpenGL。主程序 SHA-256 为 `051f11b0dec2b3f67c4df31b949d4a6fb22a2e1265bcf5e534f5ad25a0e3ac4b`，原生求解器为 `cd9ae99d7790a2e0afd3b9fb1516b9cacd4b3137f5f122b2cf4f1d6794bb2855`。以下目录位于本机仓内 `artifacts/user-manual-20261210/`。
+
+| 实跑 | 核验记录 | 对照 |
+|---|---|---|
+| 无孔框架 | `baseline/verification.json`、同一目录下的原生作业和 `force-balance.json` | 作业 2026121011190001 成功，竖向反力 1203 N，校核来自结果回读 |
+| 智能体修复 | `repair/verification.json` 记录冻结输入、独立作业及结果摘要 | 联机 DeepSeek，失败作业 2026121011200001、修复后成功作业 2026121011230001。修改和复算分别批准 |
+| 智能体平面支架 | `planar-agent/` 保存两次实际作业及截图 | 初始作业 2026121011280001，细化作业 2026121011310001。90→218 个 TRI1 |
+| 双孔自适应 | `mesh/verification.json` 与 `mesh/evidence/study.json` | 初始 604 个 TRI2，最终 688 个。第三次求解后达预算，指标为 37.67% |
+| 悬臂压电 | `piezo/full/verification.json`、`piezo/verification.json` 和原生接受记录 | 三个工况均用原生求解器完整复算 1660 步，由应用的接受记录服务导出，并在实际 GUI 中比较。时间、末端位移与请求/实加电压对随包基准逐点一致。另有 GUI 回读和导出的 120 步短程记录 |
+| 天线在线观察 | `antenna/verification.json`、`antenna/export/` | 120 s 完整运行，6001 个导出采样，尾段 N5 位移峰峰值降低 79.82% |
+
 ## 成熟商业软件怎样组织手册
 
 | 软件与版本 | 官方文档的组织顺序 | Range FEA 可以采用的做法 |

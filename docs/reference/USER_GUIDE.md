@@ -1,6 +1,8 @@
 # Range FEA 使用手册
 
-功能与操作初稿，2026-12-10。对应 `codex/coursework-gui` 的源码基线 `1d2c769`，以五阶段主窗口为主。菜单保留英文，说明采用中文。本页的操作路径来自源码和随包案例。带数值的示例引用既有验收记录。安装包、可选后端及各平台的实际能力以对应构建为准。
+功能与操作参考，2026-12-10。对应 `codex/coursework-gui` 的源码基线 `1d2c769`，以五阶段主窗口为主。菜单保留英文，说明采用中文。操作路径来自源码和随包案例，重点教程配有 12 月 10 日的实际求解和界面记录。安装包、可选后端及各平台的实际能力以对应构建为准。
+
+[课程提交版图文手册](../rounds/2026-12-10-user-manual/COURSE_ATTACHMENT.md) 使用四个可跟做的任务，附真实界面、作业结果和核对方法。
 
 ## 0. 安装、工作区与单位
 
@@ -16,6 +18,8 @@ Windows 便携版完整解压后打开 **bin/fea.exe**。当前安装器声明�
 2. **Model → Geometry** 检查面厚度 0.001 m。**Physics → Materials** 核对混凝土弹性模量 30 GPa、泊松比 0.2。分别打开 **Boundary conditions** 和 **Environment** 核对三处柱脚、四段梁顶机柜力和框架面自重。
 3. **Study → Check and solve → Start solver**。按预检提示处理错误，若出现警告，先读原因再确认。**Job monitor** 显示作业号、状态、进度、耗时和日志，关闭后可到 **Study → Jobs** 找回同一作业。
 4. 作业显示 **Succeeded** 后打开结果，进入 **Results → Contours** 看位移或 von Mises 应力。核对变量、单位和色带。用 **Results → Reliability** 读当前作业提供的核验量。无孔基准的竖向支反力为 1203 N，等于四段机柜合力 840 N 与自重 363 N 之和。[随包操作单与数值证据](../../src/fea/examples/coursework-141/README.md)
+
+![无孔框架原生作业的位移模长结果，带单位、色标与实际模型](../rounds/2026-12-10-user-manual/figures/F08.png)
 
 想练习补条件时另开 [02-assign-conditions.rbm](../../src/fea/examples/coursework-141/models/02-assign-conditions.rbm)。在柱脚点组补全 X、Y、Z 方向零位移，在框架面将重力 Y 设置为 −9.81 m/s²。按 Enter 提交后重新选中该实体，核对读数。02 与无孔基准 00 是两个算例，分别核对各自的作业与结果。
 
@@ -97,6 +101,10 @@ Windows 便携版完整解压后打开 **bin/fea.exe**。当前安装器声明�
 
 **修复失败作业。** 在 **Job monitor** 找到 **Failed**。具备修复资格时点 **Repair with Assistant**，也可从残差诊断送出诊断草稿。其他失败作业先读日志和残差，再在原模型副本核对条件。示例中的材料缺热膨胀系数是预检警告，真正造成静力失败的是 51 个柱脚节点缺少要求的固支。分别审核诊断、目标点组、约束修改与复算，最后比对两次作业号和接受结果。12 月 8 日的记录包含真实 DeepSeek 及本地复算。[课程实测与截图索引](../rounds/2026-12-08-coursework-interface/beamer/README.md)
 
+12 月 10 日实拍中，Assistant 先请求确认三向固支，修改模型与提交新作业分别审批。完整步骤见[课程手册的失败作业教程](../rounds/2026-12-10-user-manual/COURSE_ATTACHMENT.md)。
+
+![修复柱脚后的复算预览，画布中的三处固定端与右侧 Apply 按钮](../rounds/2026-12-10-user-manual/figures/A03-rerun.png)
+
 **从空项目新建、计算和检查。** 使用手册中给出的 L 形平面应力支架提示，核对轮廓、厚度、单位、材料、底边约束和右上顶点集中力。批准粗网格方案并求解，结果出现后在同一会话发送 **检查结果**。若建议局部细化，核对内角的实际位置、细化半径、单元数及独立输出文档，再批准复算。已存留的原生复算从 90 到 218 个 TRI1，离开载荷点的固定参考位置位移从 0.181308 到 0.197989 mm。细网格参考仍有差异，尖角应力峰值和过渡单元质量都要单独观察。[完整输入与工具范围](AGENT_OPERATIONS.md) · [两轮验收及参考网格](../rounds/2026-12-10-agent-planar-study/README.md)
 
 **任务管理。** 输入区选择模型、effort 和权限，查看流式活动与信息。Assistant 显示当前选中文档的已核验结果场时，主窗口可自动切到 **Results**。已有历史的构建可按会话手册使用历史、分支和只读旁路。停止 Assistant 后到作业页检查已提交计算。对结果未知的执行先查该操作及原作业，再决定是否重试。[Agent 操作](AGENT_OPERATIONS.md) · [会话](CONVERSATIONS.md) · [任务计划](TASK_PLANS.md)
@@ -107,6 +115,8 @@ Windows 便携版完整解压后打开 **bin/fea.exe**。当前安装器声明�
 2. 设 **Adaptive target** 后点 **Start adaptive**。没有核对过的基准结果时先求解基准网格。蓝色斜线标出本轮局部平衡指标贡献大的单元。细化会同时处理共享边和物理归属。受力和反力应与新网格、自重和边界对应。
 3. 查看每轮单元数、归一化指标、固定位置的位移和停止原因。08 示范在 20% 目标下从 604 增至 688 个 TRI2，指标从 51.22% 降到 37.67%，达到求解预算时停止。四段梁顶机柜力合计 840 N，三柱脚竖向反力约 1201.429 N，包含自重的贡献。通过 **Open latest result** 打开复算结果。用同一物理位置和更细网格验证位移敏感性。[算法适用范围、曲边保留与原生复算](../rounds/2026-12-08-coursework-interface/二维网格自适应.md)
 
+![达到三次求解预算时的局部自适应窗口，显示第 2 轮指标与 Open latest result](../rounds/2026-12-10-user-manual/figures/R03.png)
+
 **孔位比较。** 用随包 06、07 对比无孔和终选布局的相同档次细网格，09 查看已求解云图。梁顶最大下挠 0.945935 mm 来自正式细网格提取的节点组最大 `−Uy`，梁底 M 点下挠为 0.930521 mm。重新提交对应模型后，可对已登记作业用 **Probe displacement** 复核某个物理节点的 Y 分量。云图的 **Displacement** 默认显示位移模长。GUI 用于设置、复算和查看方案，候选生成和正式排序见课程记录。[随包模型与正式细网格数据](../../src/fea/examples/coursework-141/README.md)
 
 ## 9. 重点功能三 · 动力学、压电闭环及在线观测
@@ -115,7 +125,9 @@ Windows 便携版完整解压后打开 **bin/fea.exe**。当前安装器声明�
 
 打开带配方的悬臂 RBM，**Physics → Piezo control → Edit experiment…**。依次核对装置与材料、极化轴、电极和传感器、边界和初态、时间与激励、模态和阻尼、**Controllers / state source**。根据要研究的方案选择无控、LQR 或 MPC，并注明使用仿真全状态投影还是选定传感器信号。工作台还可按配方使用速度反馈、PI/PD/PID、离散状态空间或外部控制器。原生装置按受支持的 TRUSS1、BEAM1、QUAD1、TETRA1、仿射 HEXA1 单元族和具体拓扑核对，三维电极与网格假设见[压电外部接口与适用范围](../rounds/2026-10-12-piezo-delivery/design/PIEZO_EXTERNAL_INTERFACES_DESIGN.md)。
 
-点 **Preview experiment → Confirm preview → Run saved**，核对运行预检与警告。作业完成后用 **Open native result / accepted records…** 选接受记录并 **Export CSV…**。只比较现有结果时，用 **Results → Control comparison** 导入随包 `cantilever-none.csv`、`cantilever-LQR.csv`、`cantilever-MPC.csv`，选 `node:5:displacement:Z` 和 **All paired samples**。在同一 0.0002–0.332 s 区间，1660 个配对点的末端位移 RMS 为 0.684757、0.478869、0.446974 mm。并排检查实际电压、限幅和比较时间窗。[随包悬臂对比](../../src/fea/examples/coursework-141/README.md) · [压电配方与接口](AGENT_OPERATIONS.md)
+修改配方后用 **Preview experiment → Confirm preview** 保存，再点 **Run saved**。直接打开随包配方时，从 **Run saved** 开始。核对运行预检与警告，完成后在 **Accepted results** 用 **Open native result / accepted records…** 选接受记录并 **Export CSV…**。比较已有结果时，在 **Results → Control comparison** 导入随包 `cantilever-none.csv`、`cantilever-LQR.csv`、`cantilever-MPC.csv`。选择 `node:5:displacement:Z`，用 **Linked plots** 看曲线，用 **All paired samples** 看逐点值。在同一 0.0002–0.332 s 区间，1660 个配对点的末端位移 RMS 为 0.684757、0.478869、0.446974 mm。并排检查实际电压、限幅和比较时间窗。[随包悬臂对比](../../src/fea/examples/coursework-141/README.md) · [压电配方与接口](AGENT_OPERATIONS.md)
+
+![MPC 预设运行前的控制步、预测周期与状态来源](../rounds/2026-12-10-user-manual/figures/P02.png)
 
 ### 固定臂根索网天线
 
