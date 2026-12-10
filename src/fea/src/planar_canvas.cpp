@@ -48,11 +48,21 @@ QPointF nodePoint(const RModel &model, uint node)
     return QPointF(model.getNode(node).getX(), model.getNode(node).getY());
 }
 
-QString edgeKey(const QList<uint> &nodes)
+struct EdgeKey
 {
-    return QString::number(std::min(nodes[0],nodes[1]))+QLatin1Char(':')+
-           QString::number(std::max(nodes[0],nodes[1]))+QLatin1Char(':')+
-           (nodes.size()==3 ? QString::number(nodes[2]) : QStringLiteral("-"));
+    uint first, second, middle;
+    bool operator==(const EdgeKey &) const = default;
+};
+
+size_t qHash(const EdgeKey &key, size_t seed = 0) noexcept
+{
+    return qHashMulti(seed, key.first, key.second, key.middle);
+}
+
+EdgeKey edgeKey(const QList<uint> &nodes)
+{
+    return {std::min(nodes[0],nodes[1]), std::max(nodes[0],nodes[1]),
+            nodes.size()==3 ? nodes[2] : RConstants::eod};
 }
 
 QPainterPath edgePath(const RModel &model, const QList<uint> &nodes)
@@ -165,7 +175,7 @@ PlanarCanvas::PlanarCanvas(uint modelID, QWidget *parent)
     QAction *mesh = bottomBar->addAction(tr("Mesh"));
     mesh->setObjectName(QStringLiteral("planarMesh"));
     mesh->setCheckable(true); mesh->setChecked(true);
-    connect(mesh, &QAction::toggled, this, [this](bool value) { meshVisible=value; update(); });
+    connect(mesh, &QAction::toggled, this, [this](bool value) { meshVisible=value; modelLayer=QPixmap(); update(); });
     QAction *hidden = bottomBar->addAction(tr("Show hidden"));
     hidden->setObjectName(QStringLiteral("planarShowHidden"));
     hidden->setToolTip(tr("Display and pick hidden entities in this canvas only. This overrides the tree visibility here without changing the model or saved file."));
@@ -240,12 +250,15 @@ PlanarCanvas::PlanarCanvas(uint modelID, QWidget *parent)
                 entity.color = color;
                 changed = true;
             }
-            if (changed) update();
+            if (changed) { modelLayer=QPixmap(); update(); }
         });
-        connect(s, &Session::boundaryConditionChanged, this, [this](uint id, REntityGroupType, uint) { if (id==this->modelID) update(); });
-        connect(s, &Session::initialConditionChanged, this, [this](uint id, REntityGroupType, uint) { if (id==this->modelID) update(); });
-        connect(s, &Session::environmentConditionChanged, this, [this](uint id, REntityGroupType, uint) { if (id==this->modelID) update(); });
-        connect(s, &Session::materialChanged, this, [this](uint id, REntityGroupType, uint) { if (id==this->modelID) update(); });
+        const auto updateAnnotations = [this](uint id, REntityGroupType, uint) {
+            if (id==this->modelID && annotationsVisible) { modelLayer=QPixmap(); update(); }
+        };
+        connect(s, &Session::boundaryConditionChanged, this, updateAnnotations);
+        connect(s, &Session::initialConditionChanged, this, updateAnnotations);
+        connect(s, &Session::environmentConditionChanged, this, updateAnnotations);
+        connect(s, &Session::materialChanged, this, updateAnnotations);
         const QString documentIdentity=s->modelCommandStamp(this->modelID).first;
         connect(s, &Session::modelRemoved, this, [this,documentIdentity](uint)
         {
@@ -324,12 +337,12 @@ void PlanarCanvas::setModelID(uint value)
 void PlanarCanvas::setAnnotationsVisible(bool visible)
 {
     if (annotationsVisible==visible) return;
-    annotationsVisible=visible; update();
+    annotationsVisible=visible; modelLayer=QPixmap(); update();
 }
 
 void PlanarCanvas::rebuildGeometry()
 {
-    entities.clear(); edges.clear(); vertices.clear(); snapSegments.clear(); meshPath=QPainterPath();
+    entities.clear(); edges.clear(); vertices.clear(); meshPath=QPainterPath(); modelLayer=QPixmap();
     geometryBounds=QRectF();
     auto *s=session();
     if (!s || modelID>=s->getNModels()) return;
@@ -343,7 +356,7 @@ void PlanarCanvas::rebuildGeometry()
         const auto *group=model.getElementGroupPtr(model.getElementGroupID(id.getType(),id.getEid()));
         if (!group) continue;
         Entity entity; entity.type=id.getType(); entity.id=id.getEid();
-        QHash<QString,QPair<int,QPainterPath>> boundaryEdges;
+        QHash<EdgeKey,QPair<int,QList<uint>>> boundaryEdges;
         int r,g,b,a; group->getData().getColor(r,g,b,a); entity.color=QColor(r,g,b,a);
         entity.path.setFillRule(Qt::WindingFill);
         for (uint i=0; i<group->size(); ++i)
@@ -366,12 +379,12 @@ void PlanarCanvas::rebuildGeometry()
                 {
                     auto &edge=boundaryEdges[edgeKey(nodes)];
                     ++edge.first;
-                    if (edge.first==1) edge.second=edgePath(model,nodes);
+                    if (edge.first==1) edge.second=nodes;
                 }
         }
         // Draw only exterior group edges when Mesh is off, retaining exact curves.
         for (auto edge=boundaryEdges.cbegin();edge!=boundaryEdges.cend();++edge)
-            if (edge.value().first==1) entity.outline.addPath(edge.value().second);
+            if (edge.value().first==1) entity.outline.addPath(edgePath(model,edge.value().second));
         entities.append(entity);
     }
     // Models with no entity groups can still display their genuine mesh.
@@ -380,7 +393,7 @@ void PlanarCanvas::rebuildGeometry()
         for (uint i=0;i<model.getNElements();++i) visibleElements.insert(i);
         for (uint i=0;i<model.getNNodes();++i) visibleNodes.insert(i);
     }
-    QSet<QString> seenEdges;
+    QSet<EdgeKey> seenEdges;
     for (uint elementId : visibleElements)
     {
         const auto &element=model.getElement(elementId);
@@ -389,21 +402,11 @@ void PlanarCanvas::rebuildGeometry()
         if (!valid) continue;
         for (const auto &nodes : elementEdges(element))
         {
-            const QString key=edgeKey(nodes);
+            const EdgeKey key=edgeKey(nodes);
             if (seenEdges.contains(key)) continue;
             seenEdges.insert(key);
             const QPainterPath path=edgePath(model,nodes);
             edges.append({nodes,path}); meshPath.addPath(path);
-            QPointF previous=nodePoint(model,nodes[0]);
-            const int steps=nodes.size()==3 ? 16 : 1;
-            // Parameter sampling preserves the midside point exactly.
-            for (int i=1;i<=steps;++i)
-            {
-                const double t=double(i)/steps;
-                const QPointF next=nodes.size()==3 ?
-                    (1-t)*(1-t)*nodePoint(model,nodes[0])+2*t*(1-t)*(2.0*nodePoint(model,nodes[2])-0.5*(nodePoint(model,nodes[0])+nodePoint(model,nodes[1])))+t*t*nodePoint(model,nodes[1]) : nodePoint(model,nodes[1]);
-                snapSegments.append(QLineF(previous,next)); previous=next;
-            }
         }
     }
     bool first=true;
@@ -473,15 +476,8 @@ void PlanarCanvas::drawGrid(QPainter &painter)
     painter.restore();
 }
 
-void PlanarCanvas::paintEvent(QPaintEvent *)
+void PlanarCanvas::drawModelLayer(QPainter &painter, const Model *model, const QTransform &transform)
 {
-    QPainter painter(this); painter.fillRect(rect(),QColor(249,251,254));
-    painter.setRenderHint(QPainter::Antialiasing);
-    drawGrid(painter);
-    painter.setClipRect(canvasRect());
-    const QTransform transform=worldTransform();
-    const auto *s=session();
-    const Model *model=s && modelID<s->getNModels() ? &s->getModel(modelID) : nullptr;
     for (const Entity &entity : entities)
     {
         const bool selected=model && model->getSelected(entity.type,entity.id);
@@ -517,6 +513,51 @@ void PlanarCanvas::paintEvent(QPaintEvent *)
         for (const auto &vertex : vertices) painter.drawEllipse(transform.map(vertex.second),2,2);
     }
     if (model && annotationsVisible) PlanarAnnotations::paint(painter,*model,transform,revealHidden);
+}
+
+void PlanarCanvas::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QTransform transform=worldTransform();
+    const auto *s=session();
+    const Model *model=s && modelID<s->getNModels() ? &s->getModel(modelID) : nullptr;
+    const QColor background(249,251,254);
+    painter.fillRect(rect(),background);
+    drawGrid(painter);
+    const QRectF area=canvasRect();
+    painter.setClipRect(area);
+    if (vertices.size() >= 5000)
+    {
+        // Cursor and sketch previews can repaint without rerasterizing the
+        // fixed mesh, including high-order edges and boundary annotations.
+        QVector<bool> selected;
+        selected.reserve(entities.size());
+        for (const Entity &entity : entities)
+            selected.append(model && model->getSelected(entity.type,entity.id));
+        const qreal dpr=devicePixelRatioF();
+        const QSize rasterSize=size()*dpr;
+        if (modelLayer.size()!=rasterSize || modelLayer.devicePixelRatio()!=dpr
+            || modelLayerArea!=area || modelLayerTransform!=transform || modelLayerSelection!=selected)
+        {
+            modelLayer=QPixmap(rasterSize);
+            modelLayer.setDevicePixelRatio(dpr);
+            modelLayer.fill(Qt::transparent);
+            QPainter raster(&modelLayer);
+            raster.setFont(font());
+            raster.setRenderHint(QPainter::Antialiasing);
+            raster.setClipRect(area);
+            drawModelLayer(raster,model,transform);
+            modelLayerArea=area;
+            modelLayerTransform=transform;
+            modelLayerSelection=std::move(selected);
+        }
+        painter.drawPixmap(QPointF(0,0),modelLayer);
+    }
+    else
+    {
+        drawModelLayer(painter,model,transform);
+    }
     for (const Contour &contour : contours)
     {
         painter.setBrush(Qt::NoBrush); painter.setPen(QPen(QColor(117,128,145,150),1,Qt::DashLine));
@@ -654,7 +695,30 @@ QPointF PlanarCanvas::snap(const QPointF &position)
         if (!QRectF(segment.p1(),segment.p2()).normalized().adjusted(-tolerance,-tolerance,tolerance,tolerance).contains(world)) return;
         nearby.append(segment); candidate(nearestOnSegment(world,segment));
     };
-    for (const auto &segment : snapSegments) segmentCandidate(segment);
+    if (const auto *s=session(); s && modelID<s->getNModels())
+    {
+        const auto &model=s->getModel(modelID);
+        for (const Edge &edge : edges)
+        {
+            if (!edge.path.boundingRect().adjusted(-tolerance,-tolerance,tolerance,tolerance).contains(world)) continue;
+            const QPointF start=nodePoint(model,edge.nodes[0]), end=nodePoint(model,edge.nodes[1]);
+            if (edge.nodes.size()==2)
+            {
+                segmentCandidate(QLineF(start,end));
+                continue;
+            }
+            const QPointF control=2.0*nodePoint(model,edge.nodes[2])-0.5*(start+end);
+            QPointF previous=start;
+            // Keep the previous tessellation and exact midside sample.
+            for (int i=1; i<=16; ++i)
+            {
+                const double t=double(i)/16;
+                const QPointF next=(1-t)*(1-t)*start+2*t*(1-t)*control+t*t*end;
+                segmentCandidate(QLineF(previous,next));
+                previous=next;
+            }
+        }
+    }
     for (const auto &contour : contours)
         for (const auto &polygon : contour.path.toSubpathPolygons(worldTransform()))
         {

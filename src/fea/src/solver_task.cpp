@@ -2746,9 +2746,11 @@ int SolverTask::perform()
         this->solverProcess = new QProcess;
 #ifdef Q_OS_WIN
         // Keep the standard-stream pipes, task server and QProcess ownership
-        // while starting the worker without a console attachment.
+        // while starting without a console. Favor the interactive GUI when
+        // the Windows solver is using most of the available CPU threads.
         this->solverProcess->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *arguments) {
-            arguments->flags = (arguments->flags & ~DWORD(CREATE_NO_WINDOW)) | DETACHED_PROCESS;
+            arguments->flags = (arguments->flags & ~DWORD(CREATE_NO_WINDOW))
+                             | DETACHED_PROCESS | BELOW_NORMAL_PRIORITY_CLASS;
         });
 #endif
         QProcessEnvironment processEnvironment = QProcessEnvironment::systemEnvironment();

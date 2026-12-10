@@ -151,11 +151,11 @@ RModel dynamicModel(int recordNo,
     return model;
 }
 
-RModel staticModel()
+RModel staticModel(uint nodeCount = 2)
 {
     RModel model;
     model.setName(QStringLiteral("static-result"));
-    model.setNNodes(2);
+    model.setNNodes(nodeCount);
     model.setNode(0, RNode(0.0, 0.0, 0.0));
     model.setNode(1, RNode(1.0, 0.0, 0.0));
     model.setNElements(1);
@@ -234,6 +234,7 @@ private slots:
     void rejectsExternalLinkAndMissingUnits();
     void rejectsStaleManifestAndTamperedFrame();
     void catalogsStaticRawModelButRejectsTimeSeries();
+    void publishesLargeStaticModel();
     void catalogsModalResultAndRejectsTimeSeries();
     void extractsVerifiedStaticModalAndTransientModels();
     void parsesTheSameBytesThatWereHashedDuringPathReplacement();
@@ -614,6 +615,26 @@ void NativeResultBrokerTest::catalogsStaticRawModelButRejectsTimeSeries()
         QJsonObject{{QStringLiteral("channelId"), QStringLiteral("node:1:displacement:X")}});
     QVERIFY(!series.value(QStringLiteral("valid")).toBool());
     QCOMPARE(series.value(QStringLiteral("code")).toString(), QStringLiteral("UNSUPPORTED_ANALYSIS_MODE"));
+}
+
+void NativeResultBrokerTest::publishesLargeStaticModel()
+{
+    // The double-hole coursework model exceeds the previous 100,000-node cap.
+    constexpr uint nodeCount = 195861;
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    RModel model = staticModel(nodeCount);
+    const QString logicalPath = QDir(directory.path()).filePath(QStringLiteral("large-static.rbm"));
+    model.write(logicalPath, true);
+
+    const auto published = RNativeResultBroker::publishResult(directory.path(), logicalPath, provenance());
+    QVERIFY2(published.valid, qPrintable(published.code + QStringLiteral(": ") + published.message));
+    const QJsonObject catalog = RNativeResultBroker::query(published.manifestPath,
+        published.manifestSha256, QStringLiteral("catalog"), QJsonObject{});
+    QVERIFY2(catalog.value(QStringLiteral("valid")).toBool(), qPrintable(catalog.value(QStringLiteral("message")).toString()));
+    QCOMPARE(catalog.value(QStringLiteral("nodeCount")).toInt(), int(nodeCount));
+    QCOMPARE(catalog.value(QStringLiteral("analysis")).toObject()
+                 .value(QStringLiteral("type")).toString(), QStringLiteral("static"));
 }
 
 void NativeResultBrokerTest::catalogsModalResultAndRejectsTimeSeries()

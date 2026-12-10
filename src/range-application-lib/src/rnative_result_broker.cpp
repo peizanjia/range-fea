@@ -70,7 +70,9 @@ constexpr qint64 MaxManifestBytes = 16 * 1024 * 1024;
 constexpr qint64 MaxFrameBytes = 256 * 1024 * 1024;
 constexpr int MaxFrames = 10000;
 constexpr qint64 MaxExpandedOriginBytes = 128 * 1024 * 1024;
-constexpr uint MaxNodes = 100000;
+// Allow meshes from the planar Gmsh backend (up to 220,000 nodes) while
+// keeping the node maps bounded independently of the manifest byte limit.
+constexpr uint MaxNodes = 250000;
 constexpr int MaxPageSize = 200;
 constexpr int MaxSnapshotChannels = 16;
 constexpr qint64 MaxSnapshotBytes = 32 * 1024 * 1024;
@@ -614,7 +616,7 @@ QVector<uint> physicalNodeIds(const RModel &model)
 {
     if (model.getNNodes() == 0 || model.getNNodes() > MaxNodes)
         fail(QStringLiteral("UNSUPPORTED_NODE_LIMIT"),
-             QStringLiteral("A result model must contain between 1 and 100000 nodes."));
+             QStringLiteral("A result model must contain between 1 and %1 nodes.").arg(MaxNodes));
 
     QVector<uint> ids;
     ids.reserve(int(model.getNNodes()));

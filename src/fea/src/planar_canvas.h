@@ -2,6 +2,7 @@
 #define PLANAR_CANVAS_H
 
 #include <QPainterPath>
+#include <QPixmap>
 #include <vector>
 #include <QTransform>
 #include <QWidget>
@@ -15,6 +16,7 @@
 class QAction;
 class QLabel;
 class QToolBar;
+class Model;
 class Session;
 
 //! XY editor. Draft contours never mutate the Session; the host accepts Apply.
@@ -90,6 +92,7 @@ private:
     Session *session() const;
     void rebuildGeometry();
     void drawGrid(QPainter &painter);
+    void drawModelLayer(QPainter &painter, const Model *model, const QTransform &transform);
     void pick(const QPointF &screenPosition, Qt::KeyboardModifiers modifiers);
     QPointF snap(const QPointF &screenPosition);
     double gridStep() const;
@@ -120,10 +123,13 @@ private:
     QVector<Entity> entities;
     QVector<Edge> edges;
     QVector<QPair<uint, QPointF>> vertices;
-    QVector<QLineF> snapSegments;
     QVector<Contour> contours;
     QPainterPath combinedRegion;
     QPainterPath meshPath;
+    QPixmap modelLayer;
+    QTransform modelLayerTransform;
+    QRectF modelLayerArea;
+    QVector<bool> modelLayerSelection;
     QRectF geometryBounds;
     QVector<QPointF> gesture;
     QList<uint> pendingMeshNodes;
