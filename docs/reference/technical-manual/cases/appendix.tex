@@ -1,0 +1,40 @@
+\chapter{复现资料与计算记录}\label{chap:case-files}
+\section{模型和输入参数}
+
+解压随指南提供的课程复现资料包，保留 \file{models/} 和 \file{data/} 的目录层级。前四章可以使用自己建立的模型完成。需要排查差异时，另开对应参考文件，逐项核对几何、材料、边界条件和分析设置。
+
+\begin{table}[H]
+\caption[算例对应的模型文件]{压缩包 \file{models/} 中的参考模型与天线工程。}\label{tab:case-files-models}
+\begin{fields}{@{}P{.42\linewidth}L@{}}
+\toprule
+文件 & 用途\\
+\midrule
+\file{00-baseline-frame.rbm} & \cref{case-frame}。核对无孔框架的 617 个 TRI2 面单元、柱脚、四段载荷和面属性。\\
+\file{frame-repair-practice.rbm} & \cref{case-repair} 的细网格对照。柱脚按点组组织，收录的智能体审批画面取自这一练习。\\
+\file{08-gmsh-adaptive-seed-A.rbm} & \cref{case-adaptivity}。检查双孔位置、圆弧边界、初始曲边网格及作用于各受载段的合力。\\
+\file{cantilever-none.rbm}、\file{cantilever-LQR.rbm}、\file{cantilever-MPC.rbm} & \cref{case-piezo}。分别保存无控、线性二次型调节和模型预测控制工况，供核对设置。\\
+\file{antenna.rbm}、\file{antenna-ringdown.rcontrol} & \cref{case-antenna} 的分析起点。前者为结构模型，后者含已绑定的作动杆、传感杆、载荷与控制设置。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+目录 \file{data/piezo-input/} 下的 \file{none-recipe.json}、\file{LQR-recipe.json} 和 \file{MPC-recipe.json} 保存压电试验的数值输入。录入初位移和权重矩阵时可从中复制数值。文件中的物理节点号、自由度顺序和单位须与编辑器中的字段对应。
+
+\section{输出文件与结果核对}
+
+\begin{table}[H]
+\caption[可供复核的输出数据]{相同对象和统计条件下的结果对照。}\label{tab:case-files-data}
+\begin{fields}{@{}P{.36\linewidth}L@{}}
+\toprule
+资料位置 & 内容和使用方法\\
+\midrule
+\file{data/frame/force-balance.json} & 无孔框架的支点内力、支点等效外载和总反力，单位为 N。用于复核\cref{case-frame} 的平衡式。\\
+\file{data/mesh/levels.csv} & 双孔框架各轮的面单元数、节点数、固定测点坐标、位移与指标。位移单位为 mm，指标以百分数列出。\\
+\file{data/piezo-full/} & 三种悬臂工况的完整 CSV，包含 1660 个接受步。由 \ui{Results}\sep\ui{Control comparison} 导入，在共同的节点与时间点比较。\\
+\file{data/piezo-short/} & 120 个接受步的短程核对记录。可按时间戳核对完整记录的初段，覆盖 0.0002 至 0.024 s。\\
+\file{data/antenna/} & \file{control-traces.csv} 提供等间隔输出，\file{control-receipt.json} 保存本次完整计算的摘要、工况与统计量。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+提交计算记录时，注明软件版本、模型名、网格、载荷或控制设置、作业标识和终态。场结果附测点坐标或实体编号、分量与单位。时程结果另附采样间隔、统计窗口以及所用指标。在相同模型上重算时，可用这些字段定位差异。

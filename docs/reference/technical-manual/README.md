@@ -1,6 +1,6 @@
-# Range FEA 技术使用手册
+# Range FEA 技术使用手册与工程算例指南
 
-本目录维护单册 PDF 的源文件。正文按工作区、模型、网格、物理设置、分析、作业、结果、智能体和压电控制编排。目录、插图清单和表格清单从正文生成。
+本目录维护两册 PDF 的源稿。功能手册按工作区、模型、网格、物理设置、分析、作业、结果、智能体和压电控制编排。算例指南提供无孔静力、欠约束修复、双孔局部加密、压电悬臂、固定臂根天线五个练习。前四例从空白文档开始，第五例使用随附的天线工程。两册共用 `handbook-layout.tex`，目录、插图清单和表格清单从各自正文生成。
 
 ## 编译
 
@@ -13,7 +13,7 @@ mkdir -p "$manual_build"/{tmp,texvar,texconfig,cache}
 env TMPDIR="$manual_build/tmp" XDG_CACHE_HOME="$manual_build/cache" \
     TEXMFVAR="$manual_build/texvar" TEXMFCONFIG="$manual_build/texconfig" \
     latexmk -norc -xelatex -interaction=nonstopmode -halt-on-error \
-    -outdir="$manual_build" manual.tex
+    -outdir="$manual_build" manual.tex case-guide.tex
 ```
 
 ## 图源
@@ -30,4 +30,6 @@ env TMPDIR="$manual_build/tmp" XDG_CACHE_HOME="$manual_build/cache" \
 | `piezo-run-preview`、`piezo-accepted` | 从课程原图 P02-run、P04 裁剪，保留提交前检查和接受记录的读取界面。 |
 | `tetra-setup` | 课程版本的闭合梁表面体网格演示，截取四面体网格设置对话框。 |
 
-界面补拍使用 Linux Qt xcb 和软件 OpenGL，原图、静力及模态作业记录在本机的 `artifacts/user-manual-20261210/technical-handbook/`。手册范围、版式参考与相关课程附件见[本轮入口](../../rounds/2026-12-10-user-manual/README.md)。
+算例指南的 `case-new-document` 取自软件的新建对话框，`case-repair-failed` 取自新建无孔框架的实际失败作业，`case-adaptive-run` 为本轮双孔重建及加密实跑终态，`adaptive-result` 为相同孔位参考模型的末层云图。`case-piezo-template` 取自空白文档的四单元悬臂设置。`case-antenna-root` 和 `case-cover` 分别裁自课程原图 C01 和 P03。
+
+界面补拍使用 Linux Qt xcb 和软件 OpenGL。功能手册的原图、静力及模态作业保存在本机的 `artifacts/user-manual-20261210/technical-handbook/`。算例指南的重建、求解与版面核验保存在同一任务下的 `case-guide-20261211/`。两册的交付路径与适用范围见[本轮入口](../../rounds/2026-12-10-user-manual/README.md)。

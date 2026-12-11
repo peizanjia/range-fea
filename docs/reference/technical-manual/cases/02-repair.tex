@@ -1,0 +1,124 @@
+\chapter{欠约束框架的诊断与智能体修复}\label{chap:case-repair}
+
+本例从空白草图建立无孔双跨框架，有意留出三处柱脚的面内位移约束。在竖向荷载下，框架需要柱脚反力维持平衡。先取得欠约束模型的失败记录，再由 Assistant 根据工程条件提出修复，最后用新的静力作业检验柱脚位移和整体反力。末两节另建 L 形支架，练习用智能体建立模型、细化网格并比较同点位移。
+
+\section{建立待诊断的框架}\label{sec:case2-model}
+
+\begin{enumerate}
+\item 选择 \ui{Model\sep New…\sep 2D sketch (XY plane)}，将新文档命名为 \file{Frame-repair}。用 \ui{Polyline\sep Coordinates…} 顺序输入\tabref{case1-outline} 的 21 个顶点，以 m 为单位，按 Enter 闭合。四段梁顶受载区的端点均应出现在外轮廓上。
+\item 选择 \ui{Mesh\sep Generate 2D mesh…}。剖分器选 \ui{Native}，单元选 \ui{Six-node triangle (TRI2)}，目标边长为 0.24 m。此几何的参考网格含 617 个面单元、1446 个节点。检查梁柱交接处共用节点。
+\item 在 \ui{Model\sep Geometry} 核对连通面的厚度为 0.001 m。在 \ui{Physics\sep Materials} 给它赋等效混凝土，弹性模量 30 GPa，泊松比 0.2，密度 \(25\,000/9.81\ \mathrm{kg/m^3}\)。在 \ui{Environment} 对该面施加 \(g_Y=-9.81\ \mathrm{m/s^2}\)。梁顶四段竖向载荷用\tabref{case1-inputs} 的数值，按 \sref{case1-physics} 的边长分配方法赋 \ui{Force}。四段合力为 \(-840\) N，自重为 \(-363\) N。
+\item 将选取类型切到 \ui{Lines}，按住 Ctrl 选择三段位于 \(y=0\) 的水平柱底。三段的 \(x\) 区间分别是 \(0\) 至 \(0.4\)、\(6.4\) 至 \(6.8\)、\(12.8\) 至 \(13.2\) m。在模型树的右键菜单选 \ui{Merge selected entities}（Ctrl+M），核实清单中只有这三条线组后确认。双击合并后的线组名称，改为 \ui{Repair feet}。重选该组时，三段柱底应同时高亮。
+\end{enumerate}
+
+在 \ui{Physics\sep Boundary conditions} 选中 \ui{Repair feet}，勾选 \ui{Show available conditions}，检查 \ui{Displacement} 处于未勾选状态。合组包含 6 个二次线单元、15 个不同的节点。框架面保留平面应力模型自带的 \(U_Z=0\)。
+
+在 \ui{Study} 核对 \ui{Stress analysis} 任务。进入 \ui{Solver settings}，将 \ui{Conjugate Gradient} 的迭代次数设为 10\,000、收敛值设为 \(10^{-11}\)、\ui{Solver output frequency} 设为 500。用 \ui{Problem\sep Define monitoring points} 添加位移测点 \(M=(3.40,3.30,0)\) m，然后保存输入。
+
+\section{提交计算并定位缺失的支承}\label{sec:case2-diagnose}
+
+\begin{enumerate}
+\item 在 \ui{File\sep Application settings\sep Agent} 选用已配置的服务和模型。打开主窗口的 \ui{Assistant}，取消勾选 \ui{Allow automatic changes}，以便逐项批准本例的修改和复算。
+\item 选中当前框架，执行 \ui{Study\sep Check and solve}。如果预检提示材料缺少热膨胀系数，核实本例仅含机械荷载与自重后点 \ui{Start solver}。在 \ui{Job monitor} 记录作业号、\ui{Failed} 终态、退出码及日志末行的残差。此时的竖向合外力为 \(-1203\) N，模型尚无可提供竖向反力的支承。
+\item 在该失败作业的监视器点击 \ui{Repair with Assistant}。请求带入作业号和输入修订，服务已连接时会直接发送。若停留在草稿，核实作业号和文档后点 \ui{Send}。要求 Assistant 查看失败日志、框架面和 \ui{Repair feet} 实际启用的边界分量。若点击修复入口时提示源模型已变更，选择当前文档并重新提交，使用这次失败作业继续诊断。
+\end{enumerate}
+
+\shot[.83\linewidth]{case-repair-failed.png}{case2-failed}{自建无孔框架的失败作业与修复入口}{无孔欠约束框架的实际作业 2026121115330001。顶部显示失败终态和退出码 1，日志区显示迭代残差，底部给出 \ui{Repair with Assistant} 入口。}
+
+\section{批准支承修改并重新求解}\label{sec:case2-approve}
+
+\begin{enumerate}
+\item 若出现支承形式询问，按题设选择 \ui{Fix X, Y, and Z (full clamp)}，或直接回复“仅给当前模型的 Repair feet 线组施加全局 X、Y、Z 零位移，单位 m，请先显示修改预览”。实际对话会随所用模型和服务而变化。图中双孔框架将同一支承意图施加在名为 \ui{Clamped feet (y = 0)} 的点组上。
+\item 检查 \ui{Review proposed change} 卡片。修改命令应为 \file{entity.boundary.set}，对象应是本次文档的 \ui{Repair feet}，三项位移均为 0 m。若卡片把分量缩写为 \ui{Structured data}，回到对话核对组名、受约束方向和数值，然后点第一张卡片的 \ui{Apply}。
+\end{enumerate}
+
+\begin{figure}[H]
+\centering\includegraphics[width=.78\linewidth,trim=0 0 0 570bp,clip]{A02.png}
+\caption[确认目标实体与支承形式]{双孔细网格实跑时的支承询问。三个柱脚属于一个点组，选择 \ui{Fix X, Y, and Z (full clamp)} 确认固支。}\label{fig:case2-intent}
+\end{figure}
+
+\shot[.78\linewidth]{A03.png}{case2-condition}{位移条件的审批卡}{双孔细网格示例的第一次批准。\ui{Apply} 将审阅过的位移条件写入当前文档。}
+
+\Needspace{3\baselineskip}
+\begin{enumerate}[start=3]
+\item 在 \ui{Physics\sep Boundary conditions} 选中 \ui{Repair feet}，点 \ui{Displacement}。确认 \ui{Applied to} 显示目标线组，X、Y、Z 三个分量均启用且为 0 m。返回 Assistant 查看单独的复算卡片，核对命令 \file{analysis.run} 和更新后的文档，再点第二张卡片的 \ui{Apply}。记录新作业号。
+\item 若对话返回 \ui{Request failed}，先在边界面板查明修改是否已写入，在 \ui{Study\sep Jobs} 查明是否已提交新作业。尚未写入时，在同一对话复述目标线组、三个零值及单位，重新审阅修改卡。条件已写入而尚未提交时，只请求对当前修订复算。
+\end{enumerate}
+
+\shot[.94\linewidth]{A03-rerun.png}{case2-rerun}{柱脚约束与复算审批卡}{双孔细网格示例的第二次批准。画布上的三个支承符号和右侧的求解请求分别对应已写入的边界条件与待提交的新作业。}
+
+\section{核验复算结果}\label{sec:case2-verify}
+
+\begin{enumerate}
+\item 在 \ui{Study\sep Jobs\sep Document FE output} 选刚才记录的复算作业。打开 \ui{Job monitor}，检查 \ui{Succeeded} 和退出码 0，核对冻结输入修订已更新。
+\item 进入 \ui{Results\sep Contours}，选择 \ui{Displacement - Vector [3]}，记录位移模长最大值和单位。用 \ui{Report\sep Monitoring points} 读取预设梁底 \(M=(3.4,3.3,0)\) m 处的 \(U_Y\)。也可在 \ui{Results\sep More\sep Native job results} 选该作业，用 \ui{Probe displacement} 按物理节点号核实柱脚零位移。按 \cref{case-frame} 的反力计算口径检查三处柱脚是否平衡全部外载。
+\end{enumerate}
+
+\begin{table}[H]\caption{从空白重建的无孔框架的原生求解记录}\label{tab:case2-reference}
+\begin{fields}{@{}P{0.25\linewidth}L L@{}}
+\toprule
+检查项目 & 欠约束 & 三处柱脚固支后\\
+\midrule
+终态与未知数 & 退出码 1，2892 个未知数 & 退出码 0，2862 个未知数\\
+求解日志 & 残差 \(2.04045\times10^8\)，允许值 \(1.35433\times10^{-7}\) & CG 在第 1244 步达到设定的收敛值\\
+节点位移 & 未得到静力平衡解 & 最大模长 0.949283 mm，\(M\) 点 \(U_Y=-0.928109\) mm\\
+竖向合力 & 机柜与自重合计 \(-1203\) N & 三足竖向反力 \(+1203.000\) N\\
+\bottomrule
+\end{fields}
+\end{table}
+
+设定固支后，15 个支座节点各约束两个面内自由度，故未知数减少 30 个。\tabref{case2-reference} 记录了本章无孔模型的两次原生求解。初次求解应将本机日志的残差与其允许值对照。复算后将两次作业号、\(M\) 点位移与支反力一并登记。
+
+\shorttitle{双孔细网格的界面记录} \figref{case2-intent} 至 \figref{case2-rerun} 实拍于 \file{frame-repair-practice.rbm} 的 GUI 修复试验。初次作业 2026121011200001（输入修订 2）以退出码 1 结束，CG 终态残差为 \(1.52715\times10^{9}\)，允许值为 \(6.8177\times10^{-8}\)。对含 51 个柱脚节点的点组施加固支后，未知数由 65\,726 降至 65\,624。复算作业 2026121011230001 使用修订 3，退出码为 0，最大位移模长和最大 von Mises 应力分别为 0.786336 mm 和 5.211 MPa。
+
+\begin{figure}[H]
+\centering\includegraphics[width=.82\linewidth]{A04.png}\par
+\vspace{2pt}\includegraphics[width=.76\linewidth]{A04-job.png}
+\caption[双孔细网格修复作业的位移场与终态]{上图为双孔细网格的复算结果，右侧列出全模型节点位移模长范围，单位为 m。下图记录该作业的成功终态。}\label{fig:case2-field}
+\end{figure}
+
+\section{从空项目建立 L 形支架}\label{sec:case2-bracket}
+
+另建一个钢质平面应力支架，以右上顶点的集中力加载。此次试验考察内角附近的网格尺寸对远离加载点的位移有多大影响。
+
+\begin{enumerate}
+\item 保存框架工作并关闭当前文档。在 \ui{File\sep Project\sep Open or create project workspace…} 选择空目录，在主 \ui{Assistant} 中新建对话。
+\item 把下面的建模要求发给 Assistant。按所列次序录入轮廓，可以唯一确定底边、凹角和受载顶点。
+\end{enumerate}
+
+\begin{quote}\small
+新建 L 形平面应力支架，单位 mm。轮廓依次为 \((0,0)\)、\((40,0)\)、\((40,80)\)、\((120,80)\)、\((120,120)\)、\((0,120)\)，最后闭合。厚 5 mm，钢材 \(E=210\) GPa，\(\nu=0.3\)，\(\rho=7850\ \mathrm{kg/m^3}\)。固定第一、第二个顶点之间的底边。在 \((120,120)\) mm 顶点施加全局负 Y 向 1000 N 集中力。用原生 TRI1 网格，目标边长 15 mm。请先展示粗网格建模预览，批准后求解静力并显示 von Mises 应力。
+\end{quote}
+
+\begin{enumerate}[start=3]
+\item 在建模预览核对轮廓、厚度、目标边长与荷载位置。以 m 显示时，厚度应为 0.005、目标边长为 0.015、加载顶点为 \((0.120,0.120)\)。批准创建文档，若另外出现求解预览，核实粗网格文档后批准。等作业达到 \ui{Succeeded}，记下作业号。
+\item 在结果中查看 von Mises 应力，并请 Assistant 根据已验证的粗网格结果给出 \((120,80)\) mm 处位移模长。这个测点位于右上方水平肢的右下角，与位于 \((120,120)\) mm 的加载点相距 40 mm。
+\end{enumerate}
+
+\shot[.78\linewidth]{A05.png}{case2-coarse-field}{L 形支架的粗网格应力场}{空项目生成的 90 个 TRI1 单元。右侧显示单元 von Mises 应力，色标单位为 Pa。凹角位于材料域内边界的转折处。}
+
+\Needspace{6\baselineskip}
+\section{细化凹角并比较同点位移}\label{sec:case2-refine}
+
+\begin{enumerate}
+\item 在同一会话明确指定“使用本次粗网格作业，在 \((40,80)\) mm 凹角附近局部细化一次，半径约 40 mm，生成独立模型。沿用原支承和载荷，先给预览，复算后在 \((120,80)\) mm 处比较位移模长”。
+\item 在细化预览核对源作业、物理中心、半径和粗细网格单元数，批准细化，在新模型上计算。保存两个作业号。若云图在独立视口打开，在 \ui{Study\sep Jobs} 中核对该次求解的冻结输入及结果文件关联。
+\item 在相同物理坐标读取两次位移，并报告内角相邻单元的应力峰值。若能选择节点，分别在两张网格中按坐标确认节点，随后读其物理节点编号。
+\end{enumerate}
+
+\shot[.86\linewidth]{A06.png}{case2-bracket-fields}{L 形支架局部细化后的应力场}{凹角附近网格加密。右侧对话列出本次细化半径、单元数、复算作业与同点位移，可依次对照\tabref{case2-bracket}。}
+
+\begin{table}[H]\caption{L 形支架在两层网格下的响应}\label{tab:case2-bracket}
+\begin{fields}{@{}L r r@{}}
+\toprule
+核对量 & 粗网格 & 局部细化\\
+\midrule
+原生作业号 & 2026121011280001 & 2026121011310001\\
+TRI1 面单元数 & 90 & 218\\
+测点位移模长（mm） & 0.18131 & 0.19799\\
+内角相邻单元峰值 von Mises 应力（MPa） & 79.12 & 107.92\\
+\bottomrule
+\end{fields}
+\end{table}
+
+同一测点的位移模长增加 0.01668 mm，凹角附近的单元应力峰值也随细化增大。记录材料和支承、两个作业号、细化中心与半径、测点坐标和两层读数。若据此评估网格收敛性，还需在更细网格上继续复核相同位置和相同物理量。

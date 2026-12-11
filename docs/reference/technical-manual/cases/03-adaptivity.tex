@@ -1,0 +1,81 @@
+\chapter{双孔框架的局部自适应加密}\label{chap:case-adaptivity}
+
+本例在双跨框架的左跨梁上开两个圆孔，保持孔位、材料和载荷，考察局部细分如何改变平衡残差指标及同一点的竖向位移。基准网格与后续各层都从本次新建的框架求得。
+
+\section{新建草图与切除两个圆孔}\label{sec:case3-sketch}
+
+\begin{enumerate}
+\item 在 \ui{Model\sep New…} 输入 \file{Frame-two-holes}，选 \ui{2D sketch (XY plane)}。选 \ui{Union} 和 \ui{Polyline}，通过 \ui{Coordinates…} 按 \tabref{case1-outline} 从 1 至 21 顺次输入坐标，按 Enter 闭合。检查总宽 13.20 m、梁底高 3.30 m、梁顶高 4.10 m、三柱宽均为 0.40 m。
+\item 在同一草图中把布尔操作改为 \ui{Subtract}，选 \ui{Circle}。第一次点 \ui{Coordinates…}，填圆心 \(X=2.70\)、\(Y=3.70\) m。再次点 \ui{Coordinates…}，在 \ui{Radius (m)} 输入 0.10。用相同步骤在 \((3.00,3.70)\) m 输入第二个半径 0.10 m 的圆。
+\item 确认左跨梁中出现两个完整的空白圆孔。孔径均为 0.20 m，中心距 0.30 m，两孔间的净距为 0.10 m。保留画布上的草图，直接进入下一节的剖分设置。
+\end{enumerate}
+
+\shot{first-hole.png}{case3-holes}{左跨梁的双孔及孔间材料}{课堂试样 A 的局部网格实景。两个孔内留空，两孔之间及孔边上下均有连续的框架材料。}
+
+\section{生成曲边网格并施加机械条件}\label{sec:case3-physics}
+
+\begin{enumerate}
+\item 进入 \ui{Mesh\sep Generate 2D mesh…}。若 \ui{Mesher} 列出 \ui{Gmsh}，选用它，将 \ui{Element} 设为 \ui{Six-node triangle (TRI2)}，\ui{Target edge length (m)} 输入 0.35。确认后放大两条孔边，检查边界单元与孔间材料。此路径将完整草图圆的圆心、半径与相应的二次边关联，用于后续细分。
+\item 若构建的剖分器列表仅有 \ui{Native}，在同一草图选 \ui{Native}、TRI2、0.24 m，再继续以下设置。该路径以短弦逼近圆边，自适应沿已有边界细分。记录剖分器、实际面单元数和两个孔的位置。保存为 \file{Frame-two-holes.rbm}。
+\item 选 \ui{Surfaces} 中的连续框架面，在 \ui{Model\sep Geometry} 核对厚度 0.001 m。在 \ui{Physics\sep Materials} 赋予等效混凝土，输入 \(E=30\) GPa、\(\nu=0.20\) 和密度 \(2548.42~\mathrm{kg/m^3}\)。新建材料的方法见 \sref{case1-physics}。该等温机械算例可仅保留上述三项材料属性，若保留热膨胀系数，将其设为零。保持面外位移 \(U_Z=0\)，在 \ui{Physics\sep Environment} 将材料面的加速度设为 \((0,-9.81,0)~\mathrm{m/s^2}\)。
+\item 切换到 \ui{Lines}，在 \ui{Physics\sep Boundary conditions} 勾选 \ui{Show available conditions}，按 \tabref{case3-groups} 启用 \ui{Displacement} 和 \ui{Force}。切换线组后先核对高亮范围，再勾选对应的分量并录入数值。孔边保持自由。检查四段荷载、三处支承和框架自重。
+\end{enumerate}
+
+\begin{table}[H]\caption{双孔模型的实体选取与赋值}\label{tab:case3-groups}
+\begin{fields}{@{}P{0.25\linewidth}L@{}}
+\toprule
+实体及位置 & 赋值及核对方法\\
+\midrule
+三段柱脚，\(Y=0\) m & \(X\) 区间依次为 \([0,0.40]\)、\([6.40,6.80]\)、\([12.80,13.20]\) m。用 Ctrl 选择三段，启用 \ui{Displacement} 的 \(X,Y,Z\) 分量，均填 0 m。\\
+四段受载边，\(Y=4.10\) m & \(X\) 区间为 \([1.95,2.55]\)、\([3.55,4.15]\)、\([8.35,8.95]\)、\([9.95,10.55]\) m。每段合力 \(-210\) N。线单元 \(i\) 的 \ui{Force} 输入 \(F_{Y,i}=-350L_i\) N，其中 \(L_i\) 以 m 计。\\
+两条自由孔边 & 按圆心坐标分别核对两条内边界，检查孔内留空、孔间网格连续。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\shorttitle{机柜荷载的离散} 按 0.35 m 目标边长从空草图生成的曲边网格，每个受载区间含两个等长线单元，故每条输入 \(-105\) N。采用其他尺寸时，用本次网格的线单元数和长度分配 \(-210\) N，四段合计应为 \(-840\) N。
+
+\section{指定测点并启动自适应求解}\label{sec:case3-run}
+
+\begin{enumerate}
+\item 在 \ui{Problem\sep Problem(s) task flow} 核对单次 \ui{Stress analysis}。在 \ui{Study\sep Solver settings} 将 CG 的迭代上限设为 60000，收敛值设为 \file{1e-12}。
+\item 在 \ui{Problem\sep Define monitoring points} 点 \ui{Add}，变量选 \ui{Displacement}。在 \(X,Y,Z\) 三列输入 \(3.064059344\)、\(3.607434654\)、\(0\) m。该点位于左跨梁内靠近第二孔的材料上。保存文档。后续比较用此物理坐标对每层结果插值。
+\item 在当前文档进入 \ui{Mesh\sep Adaptive refinement}，将 \ui{Adaptive target} 设为 \(20\%\)，点 \ui{Start adaptive}。从新输入首次启动时，程序先提交基准静力求解。待窗口列出基准的 \(U_X,U_Y\) 与指标后，观察接下来的标记、细分和复算。
+\end{enumerate}
+
+\shotpair{R01.png}{R02.png}{case3-marking}{自适应目标与基准网格的标记}{参考模型 08 的操作画面。左图在初始网格上设置 20\% 目标。右图基准指标为 51.22\%，604 个面单元中有 7 个被标记。}
+
+灰线表示当前网格，蓝色斜线表示本轮选中的单元。程序按单元贡献由大到小选取，直到累计覆盖至少一半的估计误差能量，再补分必要的邻接单元，保持公共边相容。判别时同时观察孔边与梁柱交界处。此工况的圆孔附近已有较密网格，参考计算中较大的平衡残差多出现在梁柱内角。
+
+\section{比较各轮结果与停止原因}\label{sec:case3-compare}
+
+求解结束后，记录已完成的网格层数、面单元数、当前目标、指标及窗口显示的停止原因。读取 \ui{Current Ux / Uy (mm)} 中的第二个数，保留 \(Y\) 分量符号。若初始模型未显式定义测点，软件会固定基准解中位移模量最大节点的物理坐标。复核时应从表首列抄录实际坐标。
+
+\shot[.91\linewidth]{case-adaptive-run.png}{case3-stop}{新建框架的末层网格及停止状态}{自建模型在基准求解和两次细分复算后用完三次求解预算，终态指标 37.67\% 高于目标 20\%。预览中的 13 个标记是根据最后一个解提出的下一轮候选。}
+
+\begin{table}[H]\caption{从空白重建的曲边框架在同一测点的网格比较}\label{tab:case3-history}
+\begin{fields}{@{}L r r r r@{}}
+\toprule
+已求解网格 & TRI2 面单元数 & 节点数 & 归一化指标 & \(U_Y\)（mm）\\
+\midrule
+基准 & 604 & 1409 & 51.22\% & \(-0.94102\)\\
+第 1 次细分 & 636 & 1479 & 47.57\% & \(-0.94440\)\\
+第 2 次细分 & 688 & 1585 & 37.67\% & \(-0.94710\)\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\tabref{case3-history} 来自上述新建模型的 Gmsh 网格及三次原生静力求解。位移取同一点，最后两层之差按未舍入值计算为 0.00270 mm。窗口的百分比由单元和边界的平衡残差按应变能归一化得到，可用来选择下一轮细分位置。若要评价某一点的位移精度，应继续用相同工况、更细网格和同一测点作比较。\file{models/08-gmsh-adaptive-seed-A.rbm} 是同一孔位的可选核对输入，独立复算在表列精度下得到相同结果。
+
+\section{打开末层场并复核工况}\label{sec:case3-results}
+
+\begin{enumerate}
+\item 在研究窗口点 \ui{Open latest result} 打开最后一次已完成的结果。在 \ui{Results\sep Contours} 选择 \ui{Displacement - Vector [3]}，查看云图的单位、全场峰值和孔边分布。默认色标显示位移模量，测点的带符号 \(U_Y\) 取自研究窗口。
+\end{enumerate}
+
+\shot[.90\linewidth]{adaptive-result.png}{case3-field}{最近一次已求解的位移场}{从 08 的三层网格研究打开末层结果。整模型位移模量最大值约为 \(0.000948361\) m，测点的 \(U_Y\) 值见 \tabref{case3-history}。}
+
+\begin{enumerate}[start=2]
+\item 核对两条孔边的位置、三个柱脚的固支分量以及四段受载边的合力。平衡估算采用开孔后的材料面积。按理想圆孔计算，面积为 \(14.52-2\pi(0.10)^2\approx14.45717~\mathrm{m^2}\)，对应自重约 361.429 N，三柱脚的预期竖向反力合计约 \(+1201.429\) N。本次三层曲边网格分别按实际离散面积和支座节点力核算，各层反力合计均约为 \(+1201.43\) N。
+\item 用 \ui{Results\sep Export\sep Save viewport image…} 保存末层云图。随图记录输入文件、孔位、剖分器、目标边长、测点、指标、停止原因和最后两层的位移差。若独立结果视口显示 \ui{input association unverified}，可从原研究窗口重新打开其核过摘要的结果，并保留同一研究的网格与结果对应关系。
+\end{enumerate}

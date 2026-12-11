@@ -1,0 +1,78 @@
+\chapter{固定臂根天线的双推杆振动控制}\label{chap:case-antenna}
+
+本例从随包的预应力索网天线和双推杆控制工程开始。在外环节点 N5 施加一次 \(+Z\) 向冲量，用两路杆应变反馈驱动压电推杆。试验记录 120~s 内的开环与闭环响应，分别评价 N5 的尾段振幅和前网的全程面形误差。
+
+\section{载入天线与控制工程}\label{sec:case5-load}
+
+\begin{enumerate}
+\item 将复现资料中 \file{models/antenna.rbm} 和 \file{models/antenna-ringdown.rcontrol} 复制到可写目录。通过 \ui{Model}\sep\ui{Open…} 打开 \file{antenna.rbm}，在模型树中选中该文档，进入 \ui{Physics}\sep\ui{Control workbench…}。独立工作台打开后核对模型名称。
+\item 在几何视图的下拉框选择 \ui{Arm and attachments}，沿连接小臂找到固定端 N6648。模型含 6648 个节点、904 个原始梁段和 6416 个索段。臂根约束三个平移和三个转动自由度。分析从给定索预张力下的静力平衡位置开始。
+\item 在工作台点 \ui{Open project or model…}，载入自己的 \file{antenna-ringdown.rcontrol} 工程副本。进入 \ui{Setup}，核对双推杆 E257、E427，两处应变测量杆 E697、E832，以及敲击和观测节点 N5。把 \ui{Observation direction X, Y, Z} 核对为 \file{0,0,1}。此处的节点与方向确定完成摘要采用的观察量。
+\end{enumerate}
+
+\shot[.94\linewidth]{case-antenna-root.png}{case5-arm}{天线模型、小臂连接与臂根位置}{从原生模型进入独立工作台后的视图。用几何视图的 \ui{Arm and attachments} 定位小臂及固定端，再按物理编号核对推杆和传感杆。}
+
+\section{核对敲击、反馈与积分参数}\label{sec:case5-setup}
+
+打开工程后按\tabref{case5-parameters} 逐页复核。工作台在同一次运行中计算两组响应。两组共用换杆后的质量、刚度、预应力平衡、敲击和初态，闭环组按观测到的应变更新驱动电压。
+
+\begin{table}[H]\caption{固定臂根天线的双杆敲击工况}\label{tab:case5-parameters}
+\begin{fields}{@{}P{0.18\linewidth}L@{}}
+\toprule
+面板 & 字段与输入\\
+\midrule
+\ui{Setup} & \ui{Structural solution} 取 \ui{Full FE tangent}。时长 120~s，常规 FE 步长 0.005~s，控制采样 0.010~s，每两个控制采样记录一个绘图点。质量和刚度阻尼系数分别取 \(0.0064554278\ \mathrm{s}^{-1}\)、\(0.0007548952\)~s。\\
+\ui{Pushrod} & \ui{Mechanical connection} 取 \ui{Coaxial with lateral guide}，预应力倍率 1。推杆沿原梁轴线施力，保留该处的被动弯曲和扭转刚度。\\
+\ui{Load} & \ui{Hammer impulse} 沿全局 \(+Z\) 作用在 N5。冲量 0.01~N·s，从 0.020~s 开始，半正弦脉宽 0.004~s。覆盖敲击的结构步分为 5 个子步。增量初位移和初速度均为零。\\
+\ui{Controller} & \ui{Control law} 取 \ui{Modal observer}。带宽 0.15 至 0.55~Hz，增益 \(3\times10^9\)~V·s。电压上下限为 \(\pm50\)~V，偏置为零，限速 1000~V/s，驱动上升时间 0.005~s。应变噪声标准差为 \(10^{-9}\)，随机种子 123。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\shot[.94\linewidth]{C02.png}{case5-setup}{双推杆工况的设置与观测位置}{Setup 面板与几何视图同时显示所选推杆、应变测量杆、敲击点和 N5 观测位置。确认观察方向和试验时长后运行。}
+
+施加敲击期间的子步长为 0.001~s，用来分辨 4~ms 的短脉冲。控制器仍按 0.010~s 采样。两种采样间隔在导出数据中有各自的物理意义，绘图点之间的平均力可用于复核输入冲量。
+
+\section{运行并切换在线观测}\label{sec:case5-scope}
+
+\begin{enumerate}
+\item 点 \ui{Run}。在 \ui{Scope} 上图选择 \ui{Observed displacement}，点击 \ui{Use setup observation}，核对 \ui{Probe node} 为 5、方向为 \(Z\)。下图选择 \ui{Pushrod voltage} 并选 E427，观察同次敲击下两组节点位移及这一通道的实加端电压。
+\item 在计算进行中，将 \ui{Probe node} 改为 19，在 \ui{Direction} 输入 \file{1,0,1}。下图选择 \ui{Sensor strain} 和 E832。上图显示 N19 沿 \((1,0,1)/\sqrt{2}\) 的投影位移，下图显示 E832 应变实值与含噪测量。切换后可从零时刻查看该测点已计算的历史。
+\item 完成演示后，再次点 \ui{Use setup observation} 恢复 N5、\(Z\) 向。下图换回 E427 推杆电压。在 \ui{Samples} 查找选定时刻的数值，等待摘要显示试验已经覆盖 120~s。
+\end{enumerate}
+
+\shot[.94\linewidth]{C03.png}{case5-live}{运行中切换 N19 位移与 E832 应变}{图中节点探头取 N19、方向取 \((1,0,1)\)。下图显示 E832 应变。切换 Scope 的探头后，Setup 中用于完成摘要的 N5 观测定义仍可用。}
+
+\section{核验尾段振幅与前网面形}\label{sec:case5-results}
+
+完成摘要中的 \ui{N5 tail displacement (90–120 s)} 给出最后 30~s 内的峰峰值。对开环和闭环分别求 \(A_{\mathrm{pp}}=\max U_Z-\min U_Z\)，再用开环值归一化两者之差。面形误差使用前网 121 个测点，先扣除拟合的刚体平移和微小转动，再按面积加权求法向误差的空间 RMS。表中的全程 RMS 按 0.010~s 的采样间隔取值。
+
+\begin{table}[H]\caption{N5 振动与前网面形的开闭环参考值}\label{tab:case5-results}
+\begin{fields}{@{}L r r@{}}
+\toprule
+观察量及统计窗口 & 开环 & 闭环\\
+\midrule
+N5 的 \(Z\) 向位移峰峰值，90 至 120~s（mm） & 0.443221 & 0.089442\\
+N5 的 \(Z\) 向位移 RMS，0 至 120~s（mm） & 0.147571 & 0.084853\\
+前网面形误差的时间 RMS，0 至 120~s（\(\mu\)m） & 0.015953 & 0.329068\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\shot[.85\linewidth]{C04.png}{case5-response}{N5 的开闭环位移与 E427 端电压}{120~s 试验完成后的示波页。上图为 N5 的 \(Z\) 向响应，尾段峰峰值取 90 至 120~s。下图为 E427 实加电压。}
+
+参考运行中，N5 尾段振幅按峰峰值计下降 79.82\%，前网面形误差的全程 RMS 则从 0.015953 增至 0.329068~\(\mu\)m。要查看面形随时间的变化，在上图选择 \ui{Cable-net surface RMS}。E257 和 E427 的实加电压绝对峰值分别约为 32.09 和 35.23~V，在给定 \(\pm50\)~V 电压范围内。
+
+\Needspace{13\baselineskip}
+\section{导出工程、时程和运行收据}\label{sec:case5-export}
+
+\begin{enumerate}
+\item 在上图恢复 N5 的 \(Z\) 向位移。点 \ui{Save project…} 保存当前工况，再用 \ui{Export traces…} 输出 CSV，用 \ui{Export receipt…} 输出运行收据。工程文件用来重算，时程按通道记录数值，收据包含工作点、求解设置和终态统计。
+\end{enumerate}
+
+\shot[.88\linewidth]{C05.png}{case5-export}{天线控制工程及结果的导出入口}{工作台的工程保存、时程导出和收据导出按钮。工程设置及数据文件应对应同一次已完成计算。}
+
+\begin{enumerate}[start=2]
+\item 在 CSV 中检查 \file{time_s}、\file{open_probe_N5_dir_0_0_1_m} 和 \file{closed_probe_N5_dir_0_0_1_m}。时程含 \(t=0\) 在内共 6001 个采样，步距 0.02~s。在 90 至 120~s 的行内取峰峰值后由 m 转为 mm，得到开环约 0.443192~mm、闭环约 0.089442~mm。收据的尾段统计使用更密的结构积分步，按\tabref{case5-results} 对照。
+\item 在收据的 \file{force_impulse_ns} 核对三个方向的总冲量为 \((0,0,0.01)\)~N·s，\file{structural_dofs} 为 22539。提交结果时随图记录测点、方向、时间窗和统计来源。随包 \file{data/antenna/} 提供本工况的参考时程和收据。
+\end{enumerate}

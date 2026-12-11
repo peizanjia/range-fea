@@ -4,7 +4,7 @@
 
 | 手册 | 起源目标／上下文 |
 |---|---|
-| [Range FEA 技术使用手册 PDF 源稿](technical-manual/) | [目录与版式设计、课程实拍及最终交付](../rounds/2026-12-10-user-manual/README.md) |
+| [Range FEA 技术使用手册与工程算例指南](technical-manual/) | [目录与版式设计、课程实拍及交付](../rounds/2026-12-10-user-manual/README.md) |
 | [Range FEA 使用手册](USER_GUIDE.md) | [商业软件调研、目录设计与截图清单](../rounds/2026-12-10-user-manual/README.md) |
 | [AGENT_OPERATIONS.md](AGENT_OPERATIONS.md) | [共用应用服务、GUI/Agent与受控扩展v1](../rounds/2026-10-01-application-agent-v1/README.md) |
 | [APPLICATION_SERVICE.md](APPLICATION_SERVICE.md) | [共用应用服务、GUI/Agent与受控扩展v1](../rounds/2026-10-01-application-agent-v1/README.md) |

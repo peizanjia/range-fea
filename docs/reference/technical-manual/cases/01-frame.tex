@@ -1,0 +1,110 @@
+\chapter{无孔双跨框架的静力分析}\label{chap:case-frame}
+
+三根等宽柱支承一根连续梁，梁顶四段短边承受机柜荷载。采用等厚平面应力模型，计算框架在机柜荷载和自重共同作用下的位移，并用三处柱脚的竖向反力核对整体平衡。
+
+\section{新建二维模型与确定工况}\label{sec:case1-start}
+
+在 \ui{Model\sep New…} 输入名称 \file{Frame-static}，将 \ui{Model space} 设为 \ui{2D sketch (XY plane)}，确认后进入空白 XY 画布。模型坐标以 m 计，全局 \(Y\) 轴向上，\(Z\) 轴垂直于框架面。新建二维文档采用 \ui{Stress analysis}。以下操作始终选中这个文档。
+
+\shot[.47\linewidth]{case-new-document.png}{case1-new}{新建平面模型}{在 \ui{Name} 输入文档名，保留图示的 XY 草图选项。确认后，中间画布用于绘制框架轮廓。}
+
+\begin{table}[H]\caption{无孔框架的尺寸、材料与工况}\label{tab:case1-inputs}
+\begin{fields}{@{}P{0.21\linewidth}L@{}}
+\toprule
+项目 & 输入值及作用范围 \\
+\midrule
+几何 & 框架总宽 13.20 m、高 4.10 m。柱宽 0.40 m，梁底高 3.30 m，梁高 0.80 m，两跨净宽均为 6.00 m。\\
+连续体 & 单一材料面，平面应力，厚 0.001 m。等效混凝土 \(E=3.0\times10^{10}\) Pa，\(\nu=0.20\)，\(\rho=25000/9.81\approx2548.42~\mathrm{kg/m^3}\)。\\
+支承 & 三段柱底横边固支，所在高度均为 \(Y=0\)。\\
+机柜 & 梁顶四段各长 0.60 m，均布线荷载沿负 \(Y\) 方向，幅值 \(q=350~\mathrm{N/m}\)。\\
+自重 & 框架面上的重力加速度 \((0,-9.81,0)~\mathrm{m/s^2}\)。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\section{输入外轮廓坐标}\label{sec:case1-sketch}
+
+\begin{enumerate}
+\item 在画布工具栏选 \ui{Union} 和 \ui{Polyline}。用 \ui{Coordinates…} 依次录入 \tabref{case1-outline} 的 21 个顶点。按编号从小到大输入，每次确认一对坐标。
+\item 输入第 21 点后，在画布按 Enter 闭合。检查三根柱与上部梁连为一片，柱间两跨留空。梁底顶点 4 是读数点 \(M\)。梁顶与相邻直边共线的顶点划定四个受载区间，录入时应全部保留。
+\end{enumerate}
+
+\begin{table}[H]\caption{双跨框架外轮廓的顶点顺序（坐标单位为 m）}\label{tab:case1-outline}
+\begin{fields}{@{}r L r L r L@{}}
+\toprule
+点 & \((X,Y)\) & 点 & \((X,Y)\) & 点 & \((X,Y)\)\\
+\midrule
+1 & \((0,0)\) & 2 & \((0.40,0)\) & 3 & \((0.40,3.30)\)\\
+4 & \((3.40,3.30)\) & 5 & \((6.40,3.30)\) & 6 & \((6.40,0)\)\\
+7 & \((6.80,0)\) & 8 & \((6.80,3.30)\) & 9 & \((12.80,3.30)\)\\
+10 & \((12.80,0)\) & 11 & \((13.20,0)\) & 12 & \((13.20,4.10)\)\\
+13 & \((10.55,4.10)\) & 14 & \((9.95,4.10)\) & 15 & \((8.95,4.10)\)\\
+16 & \((8.35,4.10)\) & 17 & \((4.15,4.10)\) & 18 & \((3.55,4.10)\)\\
+19 & \((2.55,4.10)\) & 20 & \((1.95,4.10)\) & 21 & \((0,4.10)\)\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\shot{first-draft.png}{case1-draft}{无孔框架闭合草图}{精确输入外轮廓后的 XY 画布。填充区为梁柱连续材料域，其余区域留空。}
+
+\section{生成六节点三角形网格}\label{sec:case1-mesh}
+
+保留闭合草图，进入 \ui{Mesh\sep Generate 2D mesh…}。在 \ui{Target edge length (m)} 输入 \file{0.24}，将 \ui{Element} 设为 \ui{Six-node triangle (TRI2)}，\ui{Mesher} 设为 \ui{Native}，点 \ui{OK}。画布底部的 \ui{Mesh} 显示单元边线，\ui{Fit} 显示全框架。用 \ui{File\sep Save model as} 将文档保存为 \file{Frame-static.rbm}。
+
+在模型树展开 \ui{Surfaces}。应有一个连续框架面。切换画布的 \ui{Select} 类型到 \ui{Lines}，逐一选取三段柱脚和四段受载边，在树与画布中核对位置。草图生成的组名通常含 \ui{Planar region}。课程参考模型将相应组命名为 \ui{Connected concrete frame}、\ui{Foot} 和 \ui{Cabinet}。参考离散含 617 个 TRI2 面单元、1446 个节点。统计数量时单独记录面单元，点和边也可能计入模型的单元总数。
+
+\shot{F02.png}{case1-mesh}{无孔基准的网格及实体组}{显示单元边线后的参考框架。选取梁柱交界或柱脚，检查网格连接关系，再对相应实体组赋予条件。}
+
+\section{设置材料、支承与荷载}\label{sec:case1-physics}
+
+\begin{enumerate}
+\item 选中框架面，在 \ui{Model\sep Geometry} 核对面厚 0.001 m。在 \ui{Physics\sep Materials} 勾选 \ui{Equivalent concrete 30 GPa}。若库中尚无该材料，点 \ui{New}，选中新条目，将 \ui{Density}、\ui{Modulus of elasticity} 和 \ui{Poisson ratio} 改为 \tabref{case1-inputs} 的值。缺少的属性用 \ui{Add} 添加。再选中框架面，勾选已编辑的库条目，回读所赋属性。
+\item 保持框架面选中，在 \ui{Physics\sep Environment} 的 \ui{Gravitational acceleration} 将 \(X,Y,Z\) 设为 \(0,-9.81,0~\mathrm{m/s^2}\)。在 \ui{Boundary conditions} 核对整面仅启用面外 \(U_Z=0\)。
+\item 切到 \ui{Lines}，在 \(Y=0\) 依次选取 \(X\) 范围为 \([0,0.40]\)、\([6.40,6.80]\)、\([12.80,13.20]\) m 的三段横边，用 Ctrl 追加选取。在 \ui{Boundary conditions} 勾选 \ui{Show available conditions} 并启用 \ui{Displacement}。核对 \ui{Applied to} 的三处作用范围，启用 \(X,Y,Z\) 分量，均输入 0 m。
+\item 在 \(Y=4.10\) m 依次单选四段梁顶边。其 \(X\) 区间从左至右为 \([1.95,2.55]\)、\([3.55,4.15]\)、\([8.35,8.95]\)、\([9.95,10.55]\) m。在 \ui{Boundary conditions} 勾选 \ui{Force}，启用 \(Y\) 分量。按每个线单元的长度 \(L_i\) 计算 \(F_{Y,i}=-350L_i\) N。参考网格每段有三个等长单元，每单元输入 \(-70\) N，整段合力为 \(-210\) N。核对每段的成员数、箭头方向和竖向合力。
+\end{enumerate}
+
+\shotpair{first-material.png}{first-force.png}{case1-input}{材料属性与单个线单元的竖向力}{左图为框架面使用的材料参数。右图同时选中四段受载边，共 12 条等长线单元，每条的 \(Y\) 向合力为 \(-70\) N。}
+
+\shot{support-scope.png}{case1-support}{柱脚的选取与位移条件}{无孔参考模型中，左树选中三个柱脚线组，画布标出三处作用位置，右侧列出位移条件。}
+
+\section{配置并提交静力作业}\label{sec:case1-solve}
+
+\begin{enumerate}
+\item 在 \ui{Problem\sep Problem(s) task flow} 核对单次 \ui{Stress analysis}。在 \ui{Study\sep Solver settings} 的共轭梯度组，将 \ui{Number of iterations} 设为 60000，\ui{Convergence value} 设为 \file{1e-12}，采用静力设置。
+\item 如需直接读取梁底监测点，进入 \ui{Problem\sep Define monitoring points}，点 \ui{Add}，将变量设为 \ui{Displacement}，输入 \(M=(3.40,3.30,0)\) m。确认并保存模型。
+\item 点 \ui{Study\sep Check and solve}，核对所选文档及预检信息。参考材料仅包含三项力学属性，会提示缺少热膨胀系数。本工况只有机械荷载与自重，可在审阅该项后点 \ui{Start solver}。记录 \ui{Job monitor} 中的本次作业号，等到 \ui{Succeeded} 且退出码为 0 后再读取结果。
+\end{enumerate}
+
+\shotpair{task-flow.png}{preflight-dialog.png}{case1-job}{静力任务树与求解预检}{左图为单次应力分析的任务树。右图为无孔参考模型的预检信息，警告指向框架面材料的热膨胀系数。}
+
+\section{读取位移并校核竖向平衡}\label{sec:case1-results}
+
+打开 \ui{Results\sep Contours}，选择 \ui{Displacement - Vector [3]}，从色标读取整模型位移模量最大值。在 \ui{Results\sep Reliability} 核对当前结果的作业与输入身份。已设置 \(M\) 点时，可在 \ui{Report\sep Monitoring points} 读取其位移分量，取向下为正时，挠度为 \(-U_Y(M)\)。
+
+\shot{F08.png}{case1-field}{无孔框架静力位移场}{参考作业 2026121011190001 的位移模量。色标最大值 \(0.000949283\) m，对应 \(0.949283\) mm。}
+
+无孔框架面内面积为 \(13.20\times0.80+3\times0.40\times3.30=14.52~\mathrm{m^2}\)。计算自重应乘面厚 \(t\)，单位体积重度为 \(25000~\mathrm{N/m^3}\)。由竖向静力平衡，三柱脚合计反力的预期值为
+\[
+R_Y=4\times(350\times0.60)+25000\times0.001\times14.52=1203.000~\mathrm{N}.
+\]
+
+\begin{table}[H]\caption{无孔框架的位移与整体平衡核验}\label{tab:case1-check}
+\begin{fields}{@{}P{0.40\linewidth}L@{}}
+\toprule
+核对量 & 参考值与读取方法\\
+\midrule
+全模型最大位移模量 & \(0.949283\) mm，取节点位移向量模量。\\
+左跨梁顶节点最大下挠 & \(0.943978\) mm，取 \(Y=4.10\) m、\(0.40\le X\le6.40\) m 的节点，求 \(-U_Y\) 的最大值。\\
+梁底 \(M\) 点下挠 & \(0.928109\) mm，取 \((3.40,3.30,0)\) m 处的 \(-U_Y\)。\\
+机柜荷载与自重 & \(F_Y=-840.000\) N，\(W_Y=-363.000\) N。\\
+三柱脚反力合计 & 从结果文件汇总三段柱脚节点的 \(Y\) 向内力 \(1202.260733\) N，扣除分配到这些节点的外载 \(-0.739267\) N，得 \(+1203.000\) N。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+从空模型按上述轮廓、目标边长和力学条件重建后，以原生求解器独立复算，得到 \tabref{case1-check} 中的位移和三柱脚合力。\file{models/00-baseline-frame.rbm} 为图中参考作业的输入。若整体平衡有偏差，先核对四段梁顶的合力，再查密度、面厚和重力方向。用 \ui{Results\sep Export\sep Save viewport image…} 保存带单位和色标的云图，在分析记录中写明本次模型文件、作业号、网格和监测点坐标。
+
+\shorttitle{生成分析报告} 在 \ui{Results\sep Export} 选 \ui{Create report}，选择 PDF 或 Markdown 等所需格式，保存并打开生成的文件。附上带色标的视口图、\(M\) 点位移和竖向平衡计算，以便按作业编号复核。
+
+\shot[.55\linewidth]{report-settings.png}{case1-report}{静力分析报告的输出设置}{软件列出可选的报告格式和目标文件。将软件报告与本章的平衡核算保存于同一练习目录。}

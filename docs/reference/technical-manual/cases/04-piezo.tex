@@ -1,0 +1,121 @@
+\chapter{压电悬臂的自由振动与闭环控制}\label{chap:case-piezo}
+
+在空白文档中建立一根分层悬臂梁，在根部布置作动和传感贴片。将梁置于第一阶弯曲振型，给定末端初位移 1~mm 后释放。分别计算无控、线性二次型调节器（LQR）和模型预测控制（MPC）三种工况，用同一时间窗内的末端位移均方根和实际驱动电压评价控制效果。
+
+\section{从空白文档生成梁和根部贴片}\label{sec:case4-build}
+
+\begin{enumerate}
+\item 选择 \ui{Model}\sep\ui{New…}，输入模型名称并选择 \ui{3D model}。在模型树中仅选中新建文档。进入 \ui{Study}\sep\ui{Analysis setup}\sep\ui{Set up analysis…}，用 \ui{Add problem type} 加入 \ui{Stress analysis}，点 \ui{Apply tasks}。回到分析面板，勾选 \ui{Time stepping}，将 \ui{Start time} 设为 0.0002~s。这一字段给出压电试验的首个积分目标时刻。后面取时间步长 0.0002~s，初始状态即位于 \(t=0\)。
+\item 进入 \ui{Physics}\sep\ui{Piezo control}\sep\ui{Edit experiment…}。在 \ui{Source / devices / materials} 页的 \ui{Generate mesh in this empty document} 区域选择 \file{cantileverBeam}。将长、宽、基体厚分别设为 1、0.1、0.01~m，\ui{Elements} 设为 4。模板沿全局 \(X\) 轴依次生成 N1 至 N5，节点间距 0.25~m，N1 为固定端。局部 \(x,y,z\) 分别与全局 \(X,Y,Z\) 同向。
+\end{enumerate}
+
+\shot[.79\linewidth]{case-piezo-template.png}{case4-template}{空白文档中的悬臂模板与层表}{本例空白文档中的长度、宽度、厚度和单元数。模板初始时各段均带贴片。本算例仅在根部第一段保留作动和传感层。}
+
+\begin{enumerate}[start=3]
+\item 按 \ui{Host element} 和 \ui{Electrode} 两列定位 E2、E3、E4 的 \file{drive} 和 \file{sense} 贴片。点行号选中整行，再点 \ui{Remove selected layer}。每次删除后重新核对单元和电极，最终保留四个 \file{host} 基体层和 E1 的两个压电层。按 \tabref{case4-layers} 检查厚度、偏置、宽度和电极。
+\end{enumerate}
+
+\begin{table}[H]\caption{梁基体及根部贴片的层定义}\label{tab:case4-layers}
+\begin{fields}{@{}l l r r r L@{}}
+\toprule
+单元 & 材料 & 厚度（m） & 偏置（m） & 宽度（m） & 电极 \\
+\midrule
+E1 至 E4 & \file{host} & 0.0100 & 0 & 0.1 & 空 \\
+E1 上侧 & \file{examplePiezo} & 0.0005 & \(+0.00525\) & 0.1 & \file{drive} \\
+E1 下侧 & \file{examplePiezo} & 0.0005 & \(-0.00525\) & 0.1 & \file{sense} \\
+\bottomrule
+\end{fields}
+\end{table}
+
+\ui{Offset} 取层中面到基体中面的有符号距离。两片均覆盖 E1 全长，即 \(0\le X\le0.25\)~m。层表中两组自然坐标的上下限均为 \(-1\) 和 \(1\)，极性均为正。
+
+\section{设置材料、电极与固定端}\label{sec:case4-device}
+
+\begin{enumerate}
+\item 在同页材料区，\file{host} 采用模板的各向同性弹性矩阵，\(E=70\)~GPa，\(\nu=0.30\)，密度为 2700~kg/m³。对 \file{examplePiezo} 选 \file{stressCharge}，保留相同的弹性矩阵，密度取 7500~kg/m³。在 \(3\times6\) 压电矩阵的第 3 行、第 1 和第 2 列分别输入 8~C/m²，其余项为零。在 \(3\times3\) 介电矩阵的三个对角元分别输入 \(1.5\times10^{-8}\)~F/m，其余项为零。
+\item 两种材料均采用课程示例数据。将压电材料的 \ui{Source} 设为 \file{example}。随包 \file{data/piezo-input/none-recipe.json} 中 \file{materials} 的 \file{examplePiezo} 条目保存了原始矩阵及来源，可将其中的 \file{sourceId}、\file{sourceSha256} 和 \file{notes} 复制到同名字段。
+\item 切换至 \ui{Sensors / electrodes / supports}。将 \file{drive} 核对为 \file{actuator}，读取量为 \file{actuatorCharge}。将 \file{sense} 核对为 \file{sensor}，读取量为 \file{openCircuitVoltage}。两端口初值均取零。在支承表确认 N1 的 \file{UX}、\file{UZ} 和 \file{RY} 均为零。这三个自由度分别约束平面梁根部的轴向位移、横向位移和绕 \(Y\) 轴转动。
+\item 在同页测量输出表中核对 \file{tip_displacement}、\file{tip_velocity} 和 \file{tip_acceleration}。三行均绑定节点 N5、方向 \(Z\)，单位依次为 m、m/s 和 m/s²。后处理使用第一行的位移通道。
+\end{enumerate}
+
+\shot[.94\linewidth]{P01.png}{case4-electrodes}{悬臂的电极、读出方式和根部支承}{已保存悬臂模型的电极与支承面板。上表区分驱动电极和开路传感电极，下表按物理节点编号与自由度检查固定端。}
+
+\section{输入释放初态并保存无控基准}\label{sec:case4-release}
+
+\begin{enumerate}
+\item 在 \ui{Excitation / initial state} 中将 \ui{FE time step (s)} 设为 0.0002，\ui{FE steps} 设为 1660。背景力、时变外力和初速度均取零。每一节点的位移在 \ui{Initial displacement (m / rad)} 下用 \ui{Add node field} 添加。先选 \ui{Bound node}，再按\tabref{case4-initial} 输入 \(X\)、\(Z\) 和 \(RY\)，其余三个分量保持零。
+\item 转到 \ui{Modes / damping / export}，在 \ui{Physical damping authority} 选择 \file{rayleigh}，输入质量比例系数 \(\alpha=0.4\ \mathrm{s}^{-1}\) 和刚度比例系数 \(\beta=2\times10^{-7}\)~s。点 \ui{Compute frequencies and mode clusters from this FE draft}，核对第一阶频率约 9.05145~Hz。无控基准保留 \ui{Use all automatic modes}。
+\item 在 \ui{Controllers / state source} 选择 \file{none}。点 \ui{Preview experiment}，核对 4 个梁单元、12 个自由机械自由度以及两个电极，再点 \ui{Confirm preview} 将试验写入当前文档。回到 \ui{Study}\sep\ui{Analysis setup}，检查 \ui{Initial state} 为 0~s，\ui{Targets} 从 0.0002~s 至 0.332~s。通过 \ui{File}\sep\ui{Save model as} 保存为 \file{beam-none.rbm}。
+\end{enumerate}
+
+\begin{table}[H]\caption{释放时各节点的位移与转角输入}\label{tab:case4-initial}
+\begin{fields}{@{}L r r r@{}}
+\toprule
+节点 & \(U_X\)（m） & \(U_Z\)（m） & \(R_Y\)（rad）\\
+\midrule
+N1 & 0 & 0 & 0\\
+N2 & \texttt{-4.375963673914934e-9} & \texttt{8.668663548962374e-5} & \texttt{-6.488473932603423e-4}\\
+N3 & \texttt{-4.376048977741577e-9} & \texttt{3.20800098057631e-4} & \texttt{-1.1686592279438405e-3}\\
+N4 & \texttt{-4.376100160240013e-9} & \texttt{6.459380391932216e-4} & \texttt{-1.389782298245572e-3}\\
+N5 & \texttt{-4.376117221066912e-9} & \texttt{1e-3} & \texttt{-1.4253015343643075e-3}\\
+\bottomrule
+\end{fields}
+\end{table}
+
+该初态取第一阶弯曲振型，按自由端 \(U_Z=1\)~mm 归一化。中间节点位移和转角决定整根梁的初始弯曲形状。1660 个时间步覆盖约三个第一阶振动周期。
+
+\section{建立 LQR 和 MPC 工况}\label{sec:case4-controller}
+
+\begin{enumerate}
+\item 关闭已保存的 \file{beam-none.rbm}。通过 \ui{Model}\sep\ui{Open…} 重新打开它，用 \ui{Save model as} 另存为 \file{beam-LQR.rbm}，再进入 \ui{Edit experiment…} 配置 LQR。保存并关闭这份文档后，重新打开 \file{beam-none.rbm}，另存为 \file{beam-MPC.rbm} 并配置 MPC。
+\item 对每份闭环模型，在 \ui{Modes / damping / export} 重算模态，取消 \ui{Use all automatic modes}。在 \ui{Use} 列保留 \ui{Mode 1}，逐项取消其他模态。控制设计使用第一阶的模态坐标与模态速度，共两个状态。结构响应由全阶模型积分。
+\item 进入 \ui{Controllers / state source}，选择当前文件对应的 \file{LQR} 或 \file{MPC}，\ui{State source} 取 \ui{Simulation full FE state projection}。设置 \ui{Control every N FE steps} 为 50，即每 0.010~s 更新一次反馈。保留零状态参考。按\tabref{case4-weights} 在同名矩阵格与限值栏输入数据。
+\item 对 MPC，另将 \ui{Prediction periods} 设为 20，\ui{Independent voltage moves} 设为 5。在 0.20~s 的预测窗口内，前五个控制量可分别调整，其余周期保持最后一个控制量。分别 \ui{Preview experiment}、\ui{Confirm preview}，核对控制器类型、选中模态数和采样周期。用 Ctrl+S 保存各自的模型文件。
+\end{enumerate}
+
+\begin{table}[H]\caption{两种控制器的权重和驱动约束}\label{tab:case4-weights}
+\begin{fields}{@{}P{0.27\linewidth}L@{}}
+\toprule
+字段 & 输入值及含义\\
+\midrule
+\file{Q}（两工况） & \(2\times2\) 对角矩阵，依次输入 3234.4193943750265 和 1，非对角元为零。\\
+\file{R}（两工况） & \(1\times1\) 矩阵，输入 \texttt{3.4486033304493576e-7}。\\
+\file{Qf}（MPC） & \(2\times2\) 对称终端权重矩阵。第一行输入 109198.5320245366、52.376738702720175，第二行输入 52.376738702720175、33.67979006780046。\\
+\file{voltageLower}、\file{voltageUpper} & 单作动端口的电压下限为 \(-100\)~V，上限为 \(+100\)~V。\\
+\file{deltaVoltageLimits} & 100~V。保留这一电压变化约束，并在结果中同时读取请求电压和实加电压。\\
+\bottomrule
+\end{fields}
+\end{table}
+
+\shot[.94\linewidth]{P02.png}{case4-feedback}{单模态 MPC 的反馈来源和预测设置}{课件 MPC 工况的控制器设置。矩阵 \(Q\) 为两行两列，单个作动电极对应一项电压输入。上方列出控制更新间隔、预测周期数和独立控制量数。}
+
+\section{运行三组试验并核验末端响应}\label{sec:case4-results}
+
+\begin{enumerate}
+\item 依次打开自己生成的三份输入，选中对应模型，进入压电试验的 \ui{Run saved}。预检应分别列出 \file{none}、\file{LQR}、\file{MPC}，三者的 FE 步数、步长和时长完全一致。审阅所列警告，点 \ui{Confirm run and displayed warnings}。记录工况名称和作业编号，待各作业显示 \ui{Succeeded}。
+\item 回到相应工况的 \ui{Accepted results}，用 \ui{Open native result / accepted records…} 读取该作业的完整接受记录。核对模型、步数和末时刻，通过 \ui{Export CSV…} 分别保存为 \file{beam-none.csv}、\file{beam-LQR.csv}、\file{beam-MPC.csv}。
+\end{enumerate}
+
+\shotpair{piezo-run-preview.png}{piezo-accepted.png}{case4-accept}{提交预检与接受记录读取}{左图为 1660 步 MPC 试验的运行预检。右图以单独完成的 120 步 MPC 核对试验示范读取与导出入口。正式对照使用三份 1660 步记录。}
+
+\begin{enumerate}[start=3]
+\item 打开 \ui{Results}\sep\ui{Control comparison}，分别用 \ui{Import Baseline CSV…}、\ui{Import LQR CSV…}、\ui{Import MPC CSV…} 导入相应文件。在 \ui{Common displacement channel} 选 \file{node:5:displacement:Z}。用 \ui{Linked plots} 对齐位移与驱动电压，用 \ui{All paired samples} 逐点核对时间和单位。
+\item 只取 \(0.0002\leq t\leq0.332\)~s 内 1660 个共同的接受步。完整历史若另含 \(t=0\) 的初始行，计算表中指标时跳过该行。位移按 \(U_{\mathrm{RMS}}=\sqrt{\sum_{i=1}^{1660}U_{Z,i}^{\,2}/1660}\) 计算，并由 m 换算为 mm。用无控与闭环的 RMS 差值除以无控 RMS 得到相对降幅。电压取 \file{drive} 的实加电压绝对值最大值。
+\end{enumerate}
+
+\Needspace{.66\textheight}
+\shot{P03.png}{case4-comparison}{末端位移与 MPC 实加电压的同窗比较}{三组完整原生求解记录导入同一比较页。上图为 N5 的 \(Z\) 向位移，下图保留 MPC 的请求电压和实加电压。}
+
+\begin{table}[H]\caption{悬臂三种工况在 1660 个共同接受步上的参考结果}\label{tab:case4-results}
+\begin{fields}{@{}L r r r@{}}
+\toprule
+工况 & N5 的 \(U_Z\) RMS（mm） & 相对无控降幅 & 实加电压绝对峰值（V）\\
+\midrule
+无控 & 0.684757 & 基准 & 0\\
+LQR & 0.478869 & 30.07\% & 95.158\\
+MPC & 0.446974 & 34.73\% & 100.000\\
+\bottomrule
+\end{fields}
+\end{table}
+
+参考运行从三份原生模型分别求解，完整记录保存在随包 \file{data/piezo-full/}。比较时先复核自己的位移通道、首末时刻和样本数。若三组曲线均为零，回查\tabref{case4-initial} 的节点绑定及初始位移。若无控曲线吻合而闭环差异明显，依次核对保留模态、50 步更新间隔、权重和电压约束。此工况下 MPC 的末端位移 RMS 最低，同时实加电压已达到设定限值。
